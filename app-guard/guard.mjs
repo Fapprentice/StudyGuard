@@ -6559,7 +6559,11 @@ function startUi(port) {
         const validSec = (VALIDT.summary() || {}).validSec || 0;
         const sr = GROWTH.startSession(mainTop.id, { validSec });
         if (sr.ok) {
-          actionTaken = { type: 'start_session', label: `已启动主线倒计时：「${mainTop.title}」（已同步手表/手机）` };
+          actionTaken = {
+            type: 'start_session',
+            label: `已在本机启动主线倒计时：「${mainTop.title}」（跨端同步已异步派发，以设备回执为准）`,
+            delivery: { local: 'confirmed', remote: 'pending' },
+          };
           MOBILE.publishQuota().catch(() => {});
           emitSystemPulse('copilot_action', actionTaken.label, { fromCopilot: true });
         }

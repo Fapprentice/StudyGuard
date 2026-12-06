@@ -917,3 +917,45 @@ test('autoCompleteDailies settles sleep daily from watch sleep hours even when d
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('main quest nextStep persists independently from ambient/git auto notes and completeQuest returns 3-layer receipt', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-growth-receipt-'));
+  try {
+    const g = createGrowthEngine({ dataDir: dir, nowFn: () => new Date('2026-12-06T20:10:00+08:00') });
+    const quest = g.createQuest({
+      kind: 'main',
+      title: '拆解表格报告工作流',
+      attrId: 'craft',
+      nextStep: '下次先核对日期清洗边界用例',
+    });
+    assert.equal(quest.nextStep, '下次先核对日期清洗边界用例');
+
+    // 无感推进与 Git 留痕更新 lastNote，但绝不覆盖用户确认的 nextStep
+    const ambient = g.settleAmbientBlock({ currentValidSec: 1500, blockMin: 25, contextLabel: 'VS Code 写脚本' });
+    assert.equal(ambient.settled, true);
+    g.settleGitCommit({ hash: '1111111', message: 'init baseline' });
+    g.settleGitCommit({ hash: '2222222', message: 'feat: add date cleaner' });
+    const afterAuto = g.loadQuests().main.find((item) => item.id === quest.id);
+    assert.equal(afterAuto.nextStep, '下次先核对日期清洗边界用例');
+    assert.match(afterAuto.lastNote, /2222222/);
+
+    // 结算返回投入 / 产出 / 掌握三层回执并更新用户断点
+    const done = g.completeQuest(quest.id, {
+      evidenceType: 'artifact',
+      note: '完成两种日期格式清洗并输出分组汇总表',
+      nextStep: '明天换一份陌生字段表做迁移复测',
+      sessionValidSec: 1200,
+      feynmanPassed: false,
+      forceCrit: false,
+    });
+    assert.equal(done.ok, true);
+    assert.equal(done.item.nextStep, '明天换一份陌生字段表做迁移复测');
+    assert.equal(done.receipt.input.source, 'os_valid_time');
+    assert.equal(done.receipt.input.validSec, 1200);
+    assert.equal(done.receipt.output.confirmed, true);
+    assert.equal(done.receipt.mastery.status, 'unverified');
+    assert.match(done.receipt.mastery.summary, /待验证/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

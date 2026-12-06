@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 const FILE = 'learning-path.json';
-const EMPTY = { profile: {}, stage: 'profile', candidates: [], direction: null, tasks: [], outcomes: [], signals: [], updatedAt: null };
+const ASSIST_MODES = ['independent', 'reference', 'ai_assisted', 'unobserved'];
+const MASTERY_STATES = ['pending', 'guided', 'independent_pass', 'transfer_pass'];
+const PROMPT_LEVELS = ['example', 'guided', 'independent', 'transfer', 'delayed_check'];
+const EMPTY = { profile: {}, stage: 'profile', candidates: [], direction: null, previousDirection: null, previousTasks: [], tasks: [], outcomes: [], signals: [], updatedAt: null };
 
 export function redactSensitiveText(value) {
   if (typeof value !== 'string') throw new TypeError('value must be text');
@@ -131,6 +134,85 @@ export function validateGeneratedLearningTasks(tasks, weeklyHours) {
   return tasks;
 }
 
+export function computeAdaptiveAdjustment(state) {
+  if (!state || typeof state !== 'object' || Array.isArray(state) || !Array.isArray(state.outcomes)) {
+    throw new TypeError('adaptive adjustment requires a state object with outcomes array');
+  }
+  const nonSkipped = state.outcomes.filter((item) => item && item.result !== 'skipped');
+  const comparable = nonSkipped.filter((item) => Number.isInteger(item.actualMinutes) && item.actualMinutes > 0 && Number(item.task?.minutes) > 0);
+  const recentComparable = comparable.slice(-3);
+  const sufficient = recentComparable.length >= 3;
+  const rawRatio = sufficient
+    ? recentComparable.reduce((sum, item) => sum + (item.actualMinutes / Number(item.task.minutes)), 0) / recentComparable.length
+    : null;
+  const timeRatio = rawRatio === null ? null : Number(Math.max(0.65, Math.min(1.6, rawRatio)).toFixed(2));
+  const latest = nonSkipped[nonSkipped.length - 1] || null;
+  if (latest && (latest.result === 'blocked' || latest.result === 'partial')) {
+    return {
+      sampleCount: recentComparable.length,
+      requiredSamples: 3,
+      sufficient,
+      timeRatio,
+      axis: 'prompt_level',
+      action: 'add_scaffold_or_split',
+      reason: '最近一次有效尝试受阻或未完全完成，下一轮仅调整一个尺度：增加分步提示或缩小任务粒度，保留原方向与已结案记录。',
+    };
+  }
+  if (latest && latest.result === 'completed' && latest.masteryState === 'independent_pass') {
+    return {
+      sampleCount: recentComparable.length,
+      requiredSamples: 3,
+      sufficient,
+      timeRatio,
+      axis: 'transfer',
+      action: 'schedule_transfer_check',
+      reason: '最近一次已独立通过，下一轮建议安排换题迁移或延迟复测以确认真正掌握。',
+    };
+  }
+  if (sufficient && timeRatio >= 1.25) {
+    return {
+      sampleCount: recentComparable.length,
+      requiredSamples: 3,
+      sufficient: true,
+      timeRatio,
+      axis: 'granularity',
+      action: 'shorten_tasks',
+      reason: `近 3 次可比尝试实际耗时约为估时的 ${timeRatio} 倍，下一轮建议缩小单任务粒度并放宽估时。`,
+    };
+  }
+  if (sufficient && timeRatio <= 0.75) {
+    return {
+      sampleCount: recentComparable.length,
+      requiredSamples: 3,
+      sufficient: true,
+      timeRatio,
+      axis: 'granularity',
+      action: 'advance_challenge',
+      reason: `近 3 次可比尝试实际耗时仅为估时的 ${timeRatio} 倍，下一轮可适度减少提示或推进后继技能。`,
+    };
+  }
+  return {
+    sampleCount: recentComparable.length,
+    requiredSamples: 3,
+    sufficient,
+    timeRatio,
+    axis: 'steady',
+    action: sufficient ? 'keep_pace' : 'keep_range',
+    reason: sufficient
+      ? `近 3 次可比尝试耗时比约 ${timeRatio}，节奏平稳，保持当前任务粒度与估时区间。`
+      : `可比实际耗时样本仅 ${recentComparable.length}/3 次，继续保留原估时区间。`,
+  };
+}
+
+export function summarizeSignals(signals) {
+  if (!Array.isArray(signals)) throw new TypeError('signals must be an array');
+  const groups = { effective: [], published: [], proposed: [], superseded: [] };
+  for (const signal of signals) {
+    if (signal && Object.hasOwn(groups, signal.status)) groups[signal.status].push(signal);
+  }
+  return groups;
+}
+
 export function createLearningPath(dataDir) {
   if (typeof dataDir !== 'string' || !dataDir.trim()) throw new TypeError('dataDir is required');
   const file = path.join(dataDir, FILE);
@@ -155,12 +237,24 @@ export function createLearningPath(dataDir) {
       if (!task || typeof task.title !== 'string' || !task.title.trim() || typeof task.deliverable !== 'string' || !task.deliverable.trim()) throw new TypeError('each task requires title and deliverable');
       if (!Number.isInteger(task.minutes) || task.minutes < 5 || task.minutes > 180) throw new RangeError('task minutes must be 5-180');
       if (task.rubric !== undefined && !Array.isArray(task.rubric)) throw new TypeError('task rubric must be an array');
+      if (task.promptLevel !== undefined && !PROMPT_LEVELS.includes(task.promptLevel)) {
+        throw new TypeError(`task promptLevel must be one of ${PROMPT_LEVELS.join(', ')}`);
+      }
       const source = String(task.source || '').trim();
       if (source) {
         const parsed = new URL(source);
         if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new TypeError('task source must be a public HTTPS URL');
       }
-      return { title: task.title.trim().slice(0, 120), deliverable: task.deliverable.trim().slice(0, 500), minutes: task.minutes, source, rubric: (task.rubric || []).map(String).slice(0, 5) };
+      return {
+        title: task.title.trim().slice(0, 120),
+        deliverable: task.deliverable.trim().slice(0, 500),
+        minutes: task.minutes,
+        source,
+        rubric: (task.rubric || []).map(String).slice(0, 5),
+        skill: String(task.skill || '').trim().slice(0, 80),
+        promptLevel: task.promptLevel || 'guided',
+        scheduleReason: String(task.scheduleReason || '').trim().slice(0, 240),
+      };
     });
   };
   return {
@@ -209,9 +303,23 @@ export function createLearningPath(dataDir) {
       const candidate = state.candidates.find((item) => item.id === id);
       if (!candidate) throw new Error('candidate not found');
       if (state.direction?.id === candidate.id) return state;
+      if (state.direction) {
+        state.previousDirection = state.direction;
+        state.previousTasks = state.tasks;
+      }
       state.direction = { ...candidate, chosenAt: new Date().toISOString(), reviewAt: new Date(Date.now() + 14 * 86400000).toISOString(), revision: (state.direction?.revision || 0) + 1 };
       state.stage = 'active';
       state.tasks = [];
+      return write(state);
+    },
+    rollbackDirection() {
+      const state = read();
+      if (!state.previousDirection) throw new Error('no previous direction to rollback to');
+      state.direction = state.previousDirection;
+      state.tasks = Array.isArray(state.previousTasks) ? state.previousTasks : [];
+      state.previousDirection = null;
+      state.previousTasks = [];
+      state.stage = 'active';
       return write(state);
     },
     saveReview(review, evidence, expectedSnapshot) {
@@ -239,7 +347,10 @@ export function createLearningPath(dataDir) {
         error.code = 'LEARNING_TASK_CONTEXT_CHANGED';
         throw error;
       }
-      state.tasks = prepared.map((task, index) => ({ id: randomUUID(), directionId: snapshot.direction.id, directionRevision: snapshot.direction.revision, ...task, status: 'pending', questId: questIds === undefined ? null : questIds[index], createdAt: new Date().toISOString() }));
+      // 锁住已开始或已结案的任务，只重排/替换未开始（pending）的后续任务
+      const lockedTasks = state.tasks.filter((item) => item.status !== 'pending');
+      const nextPending = prepared.map((task, index) => ({ id: randomUUID(), directionId: snapshot.direction.id, directionRevision: snapshot.direction.revision, ...task, status: 'pending', questId: questIds === undefined ? null : questIds[index], createdAt: new Date().toISOString() }));
+      state.tasks = [...lockedTasks, ...nextPending];
       return write(state);
     },
     linkQuests(links) {
@@ -252,13 +363,48 @@ export function createLearningPath(dataDir) {
       }
       return write(state);
     },
-    recordOutcome({ taskId, questId, result, difficulty }) {
+    recordOutcome({ taskId, questId, result, difficulty, actualMinutes, assistMode, masteryState, artifactSummary }) {
       if ((!taskId && !questId) || !['completed', 'partial', 'blocked', 'skipped'].includes(result)) throw new TypeError('taskId or questId and valid result are required');
+      const hasActualMinutes = actualMinutes !== undefined && actualMinutes !== null && actualMinutes !== '';
+      const parsedMinutes = hasActualMinutes ? Number(actualMinutes) : null;
+      if (hasActualMinutes && (!Number.isInteger(parsedMinutes) || parsedMinutes < 1 || parsedMinutes > 360)) {
+        throw new RangeError('actualMinutes must be an integer from 1 to 360');
+      }
+      if (assistMode !== undefined && !ASSIST_MODES.includes(assistMode)) {
+        throw new TypeError(`assistMode must be one of ${ASSIST_MODES.join(', ')}`);
+      }
+      if (masteryState !== undefined && !MASTERY_STATES.includes(masteryState)) {
+        throw new TypeError(`masteryState must be one of ${MASTERY_STATES.join(', ')}`);
+      }
+      if (result === 'skipped' && (masteryState === 'independent_pass' || masteryState === 'transfer_pass')) {
+        throw new RangeError('skipped task cannot be marked as passed mastery');
+      }
       const state = read();
       const task = state.tasks.find((item) => taskId ? item.id === taskId : item.questId === questId);
       if (!task) throw new Error('task not found');
+      const resolvedAssist = assistMode || (result === 'skipped' ? 'unobserved' : 'independent');
+      const cleanArtifact = String(artifactSummary || '').trim().slice(0, 500);
+      const resolvedMastery = masteryState || (
+        result === 'completed'
+          ? (resolvedAssist === 'independent' && cleanArtifact ? 'independent_pass' : (resolvedAssist === 'ai_assisted' || resolvedAssist === 'reference' ? 'guided' : 'pending'))
+          : 'pending'
+      );
       task.status = result;
-      const outcome = { taskId: task.id, questId: task.questId, task: { title: task.title, deliverable: task.deliverable, minutes: task.minutes }, result, difficulty: String(difficulty || '').slice(0, 800), recordedAt: new Date().toISOString() };
+      task.masteryState = resolvedMastery;
+      task.assistMode = resolvedAssist;
+      if (parsedMinutes !== null) task.actualMinutes = parsedMinutes;
+      const outcome = {
+        taskId: task.id,
+        questId: task.questId,
+        task: { title: task.title, deliverable: task.deliverable, minutes: task.minutes },
+        result,
+        difficulty: String(difficulty || '').slice(0, 800),
+        actualMinutes: parsedMinutes,
+        assistMode: resolvedAssist,
+        masteryState: resolvedMastery,
+        artifactSummary: cleanArtifact,
+        recordedAt: new Date().toISOString(),
+      };
       state.outcomes.push(outcome);
       state.outcomes = state.outcomes.slice(-120);
       return write(state);
@@ -269,8 +415,45 @@ export function createLearningPath(dataDir) {
       const parsed = new URL(signal.url);
       if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new TypeError('signal source must be a public HTTPS URL');
       decodeURIComponent(parsed.pathname);
+      const normalizedUrl = parsed.toString();
       const state = read();
-      state.signals.push({ id: randomUUID(), title: signal.title.trim().slice(0, 180), url: parsed.toString(), source: String(signal.source || '').slice(0, 100), jurisdiction: String(signal.jurisdiction || '').slice(0, 80), status: signal.status, publishedAt: String(signal.publishedAt || '').slice(0, 40), effectiveAt: String(signal.effectiveAt || '').slice(0, 40), summary: String(signal.summary || '').slice(0, 1200), verifiedAt: new Date().toISOString(), recordedAt: new Date().toISOString() });
+      if (signal.supersedesSignalId !== undefined && signal.supersedesSignalId !== '') {
+        const prev = state.signals.find((item) => item.id === signal.supersedesSignalId);
+        if (!prev) throw new Error('superseded signal not found');
+        prev.status = 'superseded';
+      }
+      const nowIso = new Date().toISOString();
+      const existing = state.signals.find((item) => item.url === normalizedUrl);
+      if (existing) {
+        existing.title = signal.title.trim().slice(0, 180);
+        existing.source = String(signal.source || '').slice(0, 100);
+        existing.jurisdiction = String(signal.jurisdiction || '').slice(0, 80);
+        existing.status = signal.status;
+        existing.publishedAt = String(signal.publishedAt || '').slice(0, 40);
+        existing.effectiveAt = String(signal.effectiveAt || '').slice(0, 40);
+        existing.summary = String(signal.summary || '').slice(0, 1200);
+        existing.verifiedAt = nowIso;
+      } else {
+        const id = randomUUID();
+        if (signal.supersedesSignalId) {
+          const prev = state.signals.find((item) => item.id === signal.supersedesSignalId);
+          if (prev) prev.supersededBy = id;
+        }
+        state.signals.push({
+          id,
+          title: signal.title.trim().slice(0, 180),
+          url: normalizedUrl,
+          source: String(signal.source || '').slice(0, 100),
+          jurisdiction: String(signal.jurisdiction || '').slice(0, 80),
+          status: signal.status,
+          publishedAt: String(signal.publishedAt || '').slice(0, 40),
+          effectiveAt: String(signal.effectiveAt || '').slice(0, 40),
+          summary: String(signal.summary || '').slice(0, 1200),
+          supersedesSignalId: String(signal.supersedesSignalId || '').slice(0, 80),
+          verifiedAt: nowIso,
+          recordedAt: nowIso,
+        });
+      }
       state.signals = state.signals.slice(-100);
       delete state.review;
       return write(state);

@@ -971,8 +971,9 @@
             <label>现实限制（必填）<input id="lpConstraints" required placeholder="设备、预算、时间、照护等" /></label>
             <label>地区/就业市场（必填）<input id="lpRegion" required placeholder="如：中国大陆 / 江苏" /></label>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;"><button class="primary" onclick="saveLearningProfile()">保存档案</button><button id="lpAnalyzeBtn" disabled title="请先补齐并保存必填资料" onclick="analyzeLearningDirections()">第一阶段：分析方向</button><button id="lpReviewBtn" disabled title="请先生成候选方向" onclick="reviewLearningDirections()">云端复核</button><button id="lpTasksBtn" disabled title="请先确认一个学习方向" onclick="generateLearningTasks()">第二阶段：生成本周任务</button><button onclick="resetLearningPath()">清空此学习档案</button></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;"><button class="primary" onclick="saveLearningProfile()">保存档案</button><button id="lpAnalyzeBtn" disabled title="请先补齐并保存必填资料" onclick="analyzeLearningDirections()">第一阶段：分析方向</button><button id="lpReviewBtn" disabled title="请先生成候选方向" onclick="reviewLearningDirections()">云端复核</button><button id="lpTasksBtn" disabled title="请先确认一个学习方向" onclick="generateLearningTasks()">第二阶段：生成本周任务</button><button id="lpRollbackBtn" disabled title="切换过方向后可一键恢复上一方向与任务" onclick="rollbackLearningDirection()">恢复上一方向</button><button onclick="resetLearningPath()">清空此学习档案</button></div>
           <label style="display:flex;gap:7px;align-items:flex-start;font-size:11px;color:var(--muted);margin:8px 0;"><input id="lpCloudConsent" type="checkbox" style="width:auto;margin:2px 0 0;">仅授权本次云端复核：发送候选方向与公开信号。发送前过滤常见姓名写法、电话、邮箱、证件号、详细地址及 URL 查询参数；自由文本里的未标记姓名可能漏识别，请先检查内容。个人档案原文、学习记录、体征不发送。</label>
+          <div id="learningAdjustment" class="muted" style="font-size:12px;margin:8px 0;"></div>
           <div id="learningDirection" style="margin:8px 0;"></div><div id="learningTasks" style="display:grid;gap:8px;"></div>
           <details style="margin-top:12px;"><summary style="cursor:pointer;color:var(--muted);font-size:12px;">技术与政策信号（记录原始来源、地区和生效状态）</summary>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin:10px 0;">
@@ -1335,6 +1336,8 @@
     </div>
 
     <div id="cmpResumeWrap">
+      <label for="cmpNextStep">离开前留一句「下次先做」（独立断点，不会被自动备注覆盖）</label>
+      <input id="cmpNextStep" placeholder="例：下次先核对第二条证据，或直接跑通边界测试" />
       <label for="cmpResume">下次接续入口（可选：网页链接 / 本地路径 / 章节）</label>
       <input id="cmpResume" placeholder="例：D:\notes\ch3.md 或 https://..." />
     </div>
@@ -1571,13 +1574,25 @@
       const hasDirection = Boolean(r.state.direction);
       const analyzeButton = document.getElementById('lpAnalyzeBtn');
       const tasksButton = document.getElementById('lpTasksBtn');
+      const rollbackButton = document.getElementById('lpRollbackBtn');
       analyzeButton.disabled = !canAnalyze;
       analyzeButton.title = canAnalyze ? '使用本地模型分析学习方向' : `请先补齐并保存：${r.readiness.missing.join('、')}`;
       syncLearningReviewButton();
       tasksButton.disabled = !hasDirection;
+      if (rollbackButton) {
+        const hasPrev = Boolean(r.state.previousDirection);
+        rollbackButton.disabled = !hasPrev;
+        rollbackButton.title = hasPrev ? `恢复上一方向：${r.state.previousDirection.title}` : '切换过方向后可一键恢复上一方向与任务';
+      }
+      const adjEl = document.getElementById('learningAdjustment');
+      if (adjEl && r.adjustment) {
+        adjEl.textContent = `自适应节奏（可比样本 ${r.adjustment.sampleCount}/${r.adjustment.requiredSamples}）：${r.adjustment.reason}`;
+      }
       const stageText = { profile: canAnalyze ? '可开始分析' : `还缺 ${r.readiness.missing.length} 项资料`, analysis: '可开始分析', 'choose-direction': '等待确认方向', active: '方向已确认 · 执行中' };
       document.getElementById('learningStage').textContent = stageText[r.state.stage] || r.state.stage;
       const confidenceLabels = { low: '偏低', medium: '中等', high: '较高' };
+      const promptLevelLabels = { example: '示例', guided: '有提示', independent: '独立任务', transfer: '新情境迁移', delayed_check: '延迟复查' };
+      const masteryLabels = { pending: '待观察', guided: '需提示', independent_pass: '独立通过', transfer_pass: '换题复测通过' };
       document.getElementById('learningDirection').innerHTML = (r.state.candidates || []).map((c) => {
         const demandSignals = c.demandSignals.length
           ? `<p class="muted" style="font-size:11px;">待核实的技术/政策信号：${esc(c.demandSignals.join('；'))}</p>`
@@ -1585,7 +1600,7 @@
         return `<article style="border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0;"><strong>${esc(c.title)}</strong><p class="muted" style="font-size:12px;">${esc(c.summary)}</p><p class="muted" style="font-size:11px;">模型自评把握度（非统计概率）：${confidenceLabels[c.confidence]}</p><div style="font-size:12px;">${(c.rationale || []).map((x) => `<div>• ${esc(x)}</div>`).join('')}</div>${demandSignals}<p class="muted" style="font-size:11px;">待验证风险：${esc((c.risks || []).join('；'))}</p><p style="font-size:12px;">首个验证项目：${esc((c.firstProjects || []).join('；'))}</p><button onclick="chooseLearningDirection('${esc(c.id)}')">确认选择此方向</button></article>`;
       }).join('');
       if (r.state.review) document.getElementById('learningDirection').insertAdjacentHTML('afterbegin', `<aside class="pill" style="display:block;white-space:normal;margin:8px 0;">云端复核：${esc(r.state.review.review)}<br>核验项：${esc((r.state.review.checks || []).join('；'))}</aside>`);
-      document.getElementById('learningTasks').innerHTML = (r.state.tasks || []).map((t) => `<article style="border:1px solid var(--line);border-radius:9px;padding:9px;font-size:12px;"><strong>${esc(t.title)}</strong> · ${t.minutes} 分钟 <span class="pill">${esc(t.status)}</span><div>交付：${esc(t.deliverable)}</div><div class="muted">验收：${esc((t.rubric || []).join('；'))}</div>${t.source ? `<a href="${esc(t.source)}" target="_blank" rel="noreferrer">学习材料</a>` : ''}<div style="display:flex;gap:6px;margin-top:7px;"><select id="lpResult-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的完成情况" required><option value="" disabled ${t.status === 'pending' ? 'selected' : ''}>选择完成情况</option><option value="completed" ${t.status === 'completed' ? 'selected' : ''}>完成</option><option value="partial" ${t.status === 'partial' ? 'selected' : ''}>部分完成</option><option value="blocked" ${t.status === 'blocked' ? 'selected' : ''}>受阻</option><option value="skipped" ${t.status === 'skipped' ? 'selected' : ''}>跳过</option></select><input id="lpDifficulty-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的难度、卡点或实际耗时" placeholder="难度/卡点/实际耗时" /><button onclick="recordLearningOutcome('${esc(t.id)}')">记录反馈</button></div></article>`).join('');
+      document.getElementById('learningTasks').innerHTML = (r.state.tasks || []).map((t) => `<article style="border:1px solid var(--line);border-radius:9px;padding:9px;font-size:12px;"><strong>${esc(t.title)}</strong> · ${t.minutes} 分钟 <span class="pill">${esc(t.status)}</span>${t.promptLevel ? ` <span class="pill">${esc(promptLevelLabels[t.promptLevel] || t.promptLevel)}</span>` : ''}${t.masteryState ? ` <span class="pill">${esc(masteryLabels[t.masteryState] || t.masteryState)}</span>` : ''}<div>交付：${esc(t.deliverable)}</div>${t.scheduleReason ? `<div class="muted">调度理由：${esc(t.scheduleReason)}</div>` : ''}<div class="muted">验收：${esc((t.rubric || []).join('；'))}</div>${t.source ? `<a href="${esc(t.source)}" target="_blank" rel="noreferrer">学习材料</a>` : ''}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;"><select id="lpResult-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的完成情况" required><option value="" disabled ${t.status === 'pending' ? 'selected' : ''}>选择完成情况</option><option value="completed" ${t.status === 'completed' ? 'selected' : ''}>完成</option><option value="partial" ${t.status === 'partial' ? 'selected' : ''}>部分完成</option><option value="blocked" ${t.status === 'blocked' ? 'selected' : ''}>受阻</option><option value="skipped" ${t.status === 'skipped' ? 'selected' : ''}>跳过</option></select><select id="lpAssist-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的工具与提示条件"><option value="independent" ${t.assistMode === 'independent' ? 'selected' : ''}>独立作答</option><option value="reference" ${t.assistMode === 'reference' ? 'selected' : ''}>允许查资料</option><option value="ai_assisted" ${t.assistMode === 'ai_assisted' ? 'selected' : ''}>用了 AI 提示</option><option value="unobserved" ${t.assistMode === 'unobserved' ? 'selected' : ''}>跳过/未观察</option></select><select id="lpMastery-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的掌握状态"><option value="" ${!t.masteryState ? 'selected' : ''}>自动判定掌握</option><option value="pending" ${t.masteryState === 'pending' ? 'selected' : ''}>待观察</option><option value="guided" ${t.masteryState === 'guided' ? 'selected' : ''}>需提示</option><option value="independent_pass" ${t.masteryState === 'independent_pass' ? 'selected' : ''}>独立通过</option><option value="transfer_pass" ${t.masteryState === 'transfer_pass' ? 'selected' : ''}>换题复测通过</option></select><input id="lpActualMin-${esc(t.id)}" type="number" min="1" max="360" style="width:92px;" aria-label="实际耗时分钟" placeholder="实际分钟" value="${t.actualMinutes || ''}" /><input id="lpDifficulty-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的难度、卡点或产出摘要" placeholder="产出/难度/卡点" /><button onclick="recordLearningOutcome('${esc(t.id)}')">记录反馈</button></div></article>`).join('');
       document.getElementById('learningSignals').innerHTML = (r.state.signals || []).slice(-8).reverse().map((s) => `<div class="muted" style="font-size:11px;padding:4px 0;">[${esc(s.status)} · ${esc(s.jurisdiction)}] <a href="${esc(s.url)}" target="_blank" rel="noreferrer">${esc(s.title)}</a> · ${esc(s.source)} ${s.effectiveAt ? '· 生效 ' + esc(s.effectiveAt) : ''}</div>`).join('');
     };
     window.saveLearningProfile = async () => {
@@ -1596,6 +1611,7 @@
     window.analyzeLearningDirections = async () => { const r = await learningPathAction('/api/learning-path/analyze', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('本地模型已生成方向候选'); await loadLearningPath(); };
     window.reviewLearningDirections = async () => { const consent = document.getElementById('lpCloudConsent'); if (!consent.checked) return showToast('请勾选本次云端复核授权'); consent.checked = false; syncLearningReviewButton(); const r = await learningPathAction('/api/learning-path/review', { method: 'POST', body: JSON.stringify({ consent: true }) }); if (!r.ok) return showToast(r.error); const counts = r.state?.review?.evidence?.redactions || {}; const total = Object.values(counts).reduce((sum, value) => sum + Number(value), 0); showToast(`云端复核完成，已自动脱敏 ${total} 项；请留意未标记姓名可能漏识别`); await loadLearningPath(); };
     window.chooseLearningDirection = async (id) => { const r = await learningPathAction('/api/learning-path/choose', { method: 'POST', body: JSON.stringify({ id }) }); if (!r.ok) return showToast(r.error); showToast('方向已确认，可以生成本周任务'); await loadLearningPath(); };
+    window.rollbackLearningDirection = async () => { const r = await learningPathAction('/api/learning-path/rollback', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('已恢复上一方向与任务计划'); await loadLearningPath(); };
     window.generateLearningTasks = async () => {
       const button = document.getElementById('lpTasksBtn');
       if (button.disabled) return;
@@ -1614,7 +1630,22 @@
         button.removeAttribute('aria-busy');
       }
     };
-    window.recordLearningOutcome = async (id) => { const result = document.getElementById(`lpResult-${id}`).value; if (!result) return showToast('请先选择完成情况'); const difficulty = document.getElementById(`lpDifficulty-${id}`).value; const r = await learningPathAction('/api/learning-path/outcome', { method: 'POST', body: JSON.stringify({ taskId: id, result, difficulty }) }); if (!r.ok) return showToast(r.error); showToast('反馈已记录；重新生成任务时会据此调整'); await loadLearningPath(); };
+    window.recordLearningOutcome = async (id) => {
+      const result = document.getElementById(`lpResult-${id}`).value;
+      if (!result) return showToast('请先选择完成情况');
+      const difficulty = document.getElementById(`lpDifficulty-${id}`).value;
+      const assistMode = document.getElementById(`lpAssist-${id}`)?.value || undefined;
+      const masteryState = document.getElementById(`lpMastery-${id}`)?.value || undefined;
+      const rawMin = document.getElementById(`lpActualMin-${id}`)?.value;
+      const payload = { taskId: id, result, difficulty, artifactSummary: difficulty };
+      if (assistMode) payload.assistMode = assistMode;
+      if (masteryState) payload.masteryState = masteryState;
+      if (rawMin !== undefined && String(rawMin).trim() !== '') payload.actualMinutes = Number(rawMin);
+      const r = await learningPathAction('/api/learning-path/outcome', { method: 'POST', body: JSON.stringify(payload) });
+      if (!r.ok) return showToast(r.error);
+      showToast('反馈已记录；仅后续未开始任务会据此调整');
+      await loadLearningPath();
+    };
     window.addLearningSignal = async () => { const r = await learningPathAction('/api/learning-path/signals', { method: 'POST', body: JSON.stringify({ title: document.getElementById('lpSignalTitle').value, source: document.getElementById('lpSignalSource').value, url: document.getElementById('lpSignalUrl').value, jurisdiction: document.getElementById('lpSignalRegion').value, status: document.getElementById('lpSignalStatus').value, publishedAt: document.getElementById('lpSignalPublished').value, effectiveAt: document.getElementById('lpSignalEffective').value, summary: document.getElementById('lpSignalSummary').value }) }); if (!r.ok) return showToast(r.error); showToast('技术/政策信号已记录'); await loadLearningPath(); };
     window.resetLearningPath = async () => { if (!window.confirm('清空方向档案、候选、任务反馈和外部信号？已同步到成长主线的任务不会删除。')) return; const r = await learningPathAction('/api/learning-path/reset', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('方向档案已清空，成长主线保留'); await loadLearningPath(); };
     function esc(s) {
@@ -2412,7 +2443,9 @@
           <div class="quest-head">
             <div>
               <div class="quest-title">${esc(m.title)}</div>
+              ${m.nextStep ? `<div style="font-size:12.5px; color:var(--ink); margin-top:3px;"><strong>下次先做：</strong>${esc(m.nextStep)}</div>` : ''}
               <div class="muted">${resumeHtml} · ${esc(m.lastNote || '准备就绪')}</div>
+              ${m.lastReceipt ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">最近回执｜投入：${esc(m.lastReceipt.input?.summary || '')} · 产出：${esc(m.lastReceipt.output?.summary || '')} · 掌握：${esc(m.lastReceipt.mastery?.summary || '')}</div>` : ''}
             </div>
             <div style="display:flex; gap:5px; flex-shrink:0;">
               <button class="icon-btn" aria-label="编辑主线：${esc(m.title)}" onclick="openQuestEditor('main', '${esc(m.id)}')">编辑</button>
@@ -2714,6 +2747,7 @@
         ? `结算：${m.title}${elapsedMin ? `（${elapsedMin} 分）` : ''}`
         : '结算本次推进';
       document.getElementById('cmpNote').value = '';
+      document.getElementById('cmpNextStep').value = (m && m.nextStep) || '';
       document.getElementById('cmpResume').value = (m && m.resumeTarget) || '';
       document.getElementById('cmpResumeWrap').style.display = kind === 'main' ? 'block' : 'none';
       document.getElementById('feynmanBox').style.display = 'none';
@@ -2790,6 +2824,7 @@
           id: activeQuestId,
           evidenceType: document.getElementById('cmpEvidence').value,
           note: document.getElementById('cmpNote').value,
+          nextStep: document.getElementById('cmpNextStep').value,
           resumeTarget: document.getElementById('cmpResume').value,
           durationMin: dur,
           feynmanPassed: !!feynmanState.passed,
@@ -2801,7 +2836,9 @@
       }
       document.getElementById('completeDlg').close();
       await refresh();
-      if (res && res.trustTier === 'self_report') {
+      if (res && res.receipt) {
+        showToast(`进展回执｜投入：${res.receipt.input.summary}；产出：${res.receipt.output.summary}；掌握：${res.receipt.mastery.summary}`, 6000);
+      } else if (res && res.trustTier === 'self_report') {
         showToast('口头勾选已记录（无实测/成果，娱乐预算 +0 分）', 5000);
       } else if (res && res.ok) {
         const coinTxt = res.rewardCoins ? ` · +${res.rewardCoins} 成长币` : '';
@@ -3805,13 +3842,15 @@
         if (!cache || !cache.ok) throw new Error(cache?.error || '副脑同步响应无效');
         if (sbHistory.length > 0) return;
         if (cache.icebreaker && cache.icebreaker.microStep) {
+          const genTime = cache.icebreaker.generatedAt ? ` · 生成于 ${fmtTime(cache.icebreaker.generatedAt)}` : '';
           renderSubBrainStream({
-            meta: 'AMBIENT · 备选微步',
+            meta: `AMBIENT · 备选微步${genTime}`,
             body: `${cache.icebreaker.contextual === true ? '' : '若当前适用：'}${cache.icebreaker.nudge} ${cache.icebreaker.microStep}`,
           });
         } else if (cache.briefing && cache.briefing.briefing) {
+          const genTime = cache.briefing.generatedAt ? ` · 生成于 ${fmtTime(cache.briefing.generatedAt)}` : '';
           renderSubBrainStream({
-            meta: 'AMBIENT · 实时直觉',
+            meta: `AMBIENT · 缓存简报${genTime}`,
             body: cache.briefing.briefing,
           });
         } else {

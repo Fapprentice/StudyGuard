@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createLearningPath, learningTaskSnapshot, parseLearningJson, profileReadiness, redactCloudReviewData, redactSensitiveText, validateGeneratedLearningTasks } from './learning-path.mjs';
+import { computeAdaptiveAdjustment, createLearningPath, learningTaskSnapshot, parseLearningJson, profileReadiness, redactCloudReviewData, redactSensitiveText, summarizeSignals, validateGeneratedLearningTasks } from './learning-path.mjs';
 
 function analysisSnapshot(pathStore) {
   const state = pathStore.get();
@@ -213,6 +213,82 @@ test('late direction analysis is rejected when the technology or policy signal s
     pathStore.addSignal({ title: '新政策信号', url: 'https://example.com/policy', status: 'published' });
     assert.throws(() => pathStore.saveCandidates(candidates, {}, snapshot), (error) => error.code === 'LEARNING_ANALYSIS_STALE');
     assert.deepEqual(pathStore.get().candidates, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('adaptive learning path locks settled tasks, computes 3-sample time calibration, supports direction rollback and signal deduplication/superseding', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'studyguard-learning-adaptive-'));
+  try {
+    const pathStore = createLearningPath(dir);
+    pathStore.saveProfile({ interests: ['自动化'], experience: '表格脚本', goal: '独立做可重跑报告', weeklyHours: '6', constraints: '晚间', region: '中国' });
+    const analyzed = pathStore.saveCandidates([
+      { title: '表格报告自动化', rationale: ['已有基础'], risks: ['边界缺失'], firstProjects: ['清洗日期并汇总'], confidence: 'medium' },
+      { title: '数据分析可视化', rationale: ['相邻方向'], risks: ['样本少'], firstProjects: ['指标看板'], confidence: 'low' },
+    ], {}, analysisSnapshot(pathStore));
+
+    // 选择方向 A 并生成任务
+    pathStore.chooseDirection(analyzed.candidates[0].id);
+    const snap1 = learningTaskSnapshot(pathStore.get());
+    const planned1 = pathStore.setTasks([
+      { title: '任务 1', deliverable: '清洗规则', minutes: 20, skill: '数据清洗', promptLevel: 'guided', scheduleReason: '建立基线' },
+      { title: '任务 2', deliverable: '汇总脚本', minutes: 20, skill: '数据汇总', promptLevel: 'independent' },
+    ], snap1);
+    assert.equal(planned1.tasks.length, 2);
+
+    // 完成任务 1（记录实际耗时、工具条件与产出）
+    const after1 = pathStore.recordOutcome({
+      taskId: planned1.tasks[0].id,
+      result: 'completed',
+      actualMinutes: 30,
+      assistMode: 'ai_assisted',
+      artifactSummary: '完成样例表日期清洗',
+      difficulty: '边界日期多',
+    });
+    assert.equal(after1.tasks[0].masteryState, 'guided');
+    assert.equal(after1.outcomes[0].actualMinutes, 30);
+
+    // 重新生成任务时锁住已结案的任务 1，只替换未开始的 pending 任务 2
+    const snap2 = learningTaskSnapshot(pathStore.get());
+    const replanned = pathStore.setTasks([
+      { title: '任务 2B', deliverable: '独立复现表', minutes: 20, skill: '迁移复测', promptLevel: 'transfer' },
+      { title: '任务 3', deliverable: '边界说明', minutes: 20, skill: '异常处理', promptLevel: 'independent' },
+    ], snap2);
+    assert.equal(replanned.tasks.length, 3);
+    assert.equal(replanned.tasks[0].id, planned1.tasks[0].id);
+    assert.equal(replanned.tasks[0].status, 'completed');
+    assert.equal(replanned.tasks[1].title, '任务 2B');
+
+    // 累计 3 次可比耗时（30/20, 28/20, 26/20 -> 均值 1.4x）触发缩小粒度建议
+    pathStore.recordOutcome({ taskId: replanned.tasks[1].id, result: 'completed', actualMinutes: 28, assistMode: 'reference', artifactSummary: '完成复现' });
+    pathStore.recordOutcome({ taskId: replanned.tasks[2].id, result: 'completed', actualMinutes: 26, assistMode: 'reference', artifactSummary: '补充边界' });
+    const adj = computeAdaptiveAdjustment(pathStore.get());
+    assert.equal(adj.sufficient, true);
+    assert.equal(adj.sampleCount, 3);
+    assert.equal(adj.axis, 'granularity');
+    assert.equal(adj.action, 'shorten_tasks');
+    assert.ok(adj.timeRatio >= 1.25);
+
+    // 可逆试跑：切换到方向 B 后可一键回滚到方向 A 与原任务
+    pathStore.chooseDirection(analyzed.candidates[1].id);
+    assert.equal(pathStore.get().direction.title, '数据分析可视化');
+    assert.equal(pathStore.get().previousDirection.title, '表格报告自动化');
+    const rolledBack = pathStore.rollbackDirection();
+    assert.equal(rolledBack.direction.title, '表格报告自动化');
+    assert.equal(rolledBack.tasks.length, 3);
+    assert.equal(rolledBack.previousDirection, null);
+
+    // 外部信号去重与替代关系
+    const s1 = pathStore.addSignal({ title: '旧版规范', url: 'https://example.com/spec-v1', status: 'effective', jurisdiction: '中国' });
+    const oldId = s1.signals[0].id;
+    pathStore.addSignal({ title: '旧版规范（修订）', url: 'https://example.com/spec-v1', status: 'effective', jurisdiction: '中国' });
+    assert.equal(pathStore.get().signals.length, 1);
+    pathStore.addSignal({ title: '新版规范', url: 'https://example.com/spec-v2', status: 'effective', jurisdiction: '中国', supersedesSignalId: oldId });
+    const summary = summarizeSignals(pathStore.get().signals);
+    assert.equal(summary.superseded.length, 1);
+    assert.equal(summary.effective.length, 1);
+    assert.equal(summary.effective[0].title, '新版规范');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

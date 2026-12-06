@@ -759,6 +759,8 @@ export function createGrowthEngine({
       rewardExp: Math.max(5, Math.min(200, Math.round(Number(input.rewardExp) || 30))),
       resumeTarget: String(input.resumeTarget || ''),
       lastNote: String(input.lastNote || ''),
+      nextStep: String(input.nextStep || '').trim().slice(0, 240),
+      nextStepUpdatedAt: String(input.nextStep || '').trim() ? nowFn().toISOString() : '',
       status: 'active',
       progressCount: 0,
       date: ymd(nowFn()),
@@ -785,6 +787,10 @@ export function createGrowthEngine({
     if (patch.rewardExp != null) item.rewardExp = Math.max(5, Math.min(200, Math.round(Number(patch.rewardExp) || 30)));
     if (patch.resumeTarget != null) item.resumeTarget = String(patch.resumeTarget).trim();
     if (patch.lastNote != null) item.lastNote = String(patch.lastNote).trim();
+    if (patch.nextStep != null) {
+      item.nextStep = String(patch.nextStep).trim().slice(0, 240);
+      item.nextStepUpdatedAt = item.nextStep ? nowFn().toISOString() : '';
+    }
     if (patch.status != null && ['active', 'done', 'archived'].includes(patch.status)) item.status = patch.status;
     item.updatedAt = nowFn().toISOString();
     saveQuests(q);
@@ -862,12 +868,18 @@ export function createGrowthEngine({
     const evidenceType = ['process', 'artifact', 'check'].includes(opts.evidenceType) ? opts.evidenceType : 'process';
     const note = String(opts.note || '').trim();
     const resumeTarget = opts.resumeTarget != null ? String(opts.resumeTarget).trim() : item.resumeTarget;
+    const hasNextStepInput = opts.nextStep !== undefined;
+    const nextStep = hasNextStepInput ? String(opts.nextStep || '').trim().slice(0, 240) : undefined;
     const pendingReview = opts.status === 'pending_review';
 
     // 主线支持持续多轮推进；日常/事件标记当日完成
     if (bucket === 'main') {
       item.progressCount = (Number(item.progressCount) || 0) + 1;
       if (note) item.lastNote = note;
+      if (hasNextStepInput) {
+        item.nextStep = nextStep;
+        item.nextStepUpdatedAt = nextStep ? nowFn().toISOString() : '';
+      }
       if (resumeTarget !== undefined) item.resumeTarget = resumeTarget;
       item.status = pendingReview ? 'pending_review' : (opts.markFinished ? 'done' : 'active');
     } else if (bucket === 'daily') {
@@ -933,6 +945,34 @@ export function createGrowthEngine({
       0,
       Math.round(Number(opts.durationMin) || sessElapsedMin || (sessionValidSec > 0 ? Math.round(sessionValidSec / 60) : 0))
     );
+    const receipt = {
+      recordedAt: nowFn().toISOString(),
+      input: {
+        validSec: sessionValidSec,
+        durationMin: autoDurationMin,
+        source: sessionValidSec > 0 ? 'os_valid_time' : (sessElapsedMin > 0 ? 'session_timer' : (Number(opts.durationMin) > 0 ? 'manual_duration' : 'none')),
+        summary: sessionValidSec > 0
+          ? `实测有效学习 ${Math.max(1, Math.round(sessionValidSec / 60))} 分钟（${sessionValidSec} 秒）`
+          : (autoDurationMin > 0 ? `记录会话时长 ${autoDurationMin} 分钟（待 OS 有效时长核验）` : '未记录有效学习时长'),
+      },
+      output: {
+        confirmed: Boolean(note && evidenceType !== 'process'),
+        note,
+        fileChanged,
+        resumeTarget: item.resumeTarget || '',
+        summary: note
+          ? `${fileChanged ? '关联文件有改动 · ' : ''}用户确认产出：${note.slice(0, 80)}`
+          : (fileChanged ? '仅检测到关联文件时间变化（尚未提交用户确认产出）' : '未提交明确作品产出'),
+      },
+      mastery: {
+        status: pendingReview ? 'pending_review' : (opts.feynmanPassed ? 'verified_check' : 'unverified'),
+        feynmanPassed: Boolean(opts.feynmanPassed),
+        trialMatch: null,
+        summary: pendingReview
+          ? '待核对（尚未计入掌握）'
+          : (opts.feynmanPassed ? '通过费曼口述抽查（已形成掌握证据）' : '掌握度待验证（需通过独立抽查或新题复测）'),
+      },
+    };
     const artifact = {
       id: 'art_' + randomUUID().replace(/-/g, '').slice(0, 10),
       questId: item.id,
@@ -943,6 +983,7 @@ export function createGrowthEngine({
       trustTier: pendingReview ? 'pending_review' : ev.trustTier,
       trustLabel: pendingReview ? '待核对' : ev.label,
       proofs: ev.proofs,
+      receipt,
       note: note || (ev.trustTier === 'self_report' ? '仅口头勾选（未兑换娱乐预算）' : '已完成实测推进'),
       resumeTarget: item.resumeTarget || '',
       estMin: Math.max(0, Math.round(Number(item.estMin) || 0)),
@@ -954,6 +995,7 @@ export function createGrowthEngine({
       crit,
       ts: nowFn().toISOString(),
     };
+    if (bucket === 'main') item.lastReceipt = receipt;
     q.artifacts.unshift(artifact);
 
     let attrResult = null;
@@ -979,11 +1021,30 @@ export function createGrowthEngine({
     let trialAdvance = null;
     if (!pendingReview && artifact.trustTier !== 'self_report') {
       trialAdvance = autoAdvanceMatchingTrialStep(item.title);
+      if (trialAdvance && trialAdvance.ok) {
+        receipt.mastery.trialMatch = {
+          trialId: trialAdvance.trial?.id || '',
+          trialTitle: trialAdvance.trial?.title || '',
+          stepTitle: trialAdvance.step?.title || '',
+          matchKind: 'candidate_title_match',
+        };
+        if (!opts.feynmanPassed) {
+          receipt.mastery.status = 'candidate_trial_match';
+          receipt.mastery.summary = `命中试炼候选节点「${trialAdvance.step?.title || ''}」（标题候选关联，建议以独立作品或抽查复核）`;
+        }
+        const latestQ = loadQuests();
+        const latestArt = latestQ.artifacts.find((a) => a.id === artifact.id);
+        if (latestArt) latestArt.receipt = receipt;
+        const latestHit = findQuest(latestQ, item.id);
+        if (latestHit && latestHit.bucket === 'main') latestHit.item.lastReceipt = receipt;
+        saveQuests(latestQ);
+      }
     }
     return {
       ok: true,
       item,
       artifact,
+      receipt,
       trustTier: artifact.trustTier,
       trustLabel: artifact.trustLabel,
       proofs: ev.proofs,

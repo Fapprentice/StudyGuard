@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureToken } from './agent.mjs';
+import { computeAdaptiveAdjustment, createLearningPath, learningTaskSnapshot, summarizeSignals } from './learning-path.mjs';
 import { createSecretStore } from './secret-store.mjs';
 import { expectedSignature, verifySignedRequest } from '../relay/src/auth.mjs';
 import { validateDateRange, validateHealth, validateHealthRange, validateIngest } from '../relay/src/validate.mjs';
@@ -183,4 +184,40 @@ test('fail-fast contract: verifySignedRequest rejects missing token or headers w
   });
   assert.equal(missingHeaders.ok, false);
   assert.equal(missingHeaders.code, 'bad_request');
+});
+
+test('fail-fast contract: learning-path adaptive helpers, outcome contracts, and rollback reject invalid inputs', () => {
+  assert.throws(() => computeAdaptiveAdjustment(null), { name: 'TypeError' });
+  assert.throws(() => computeAdaptiveAdjustment({}), { name: 'TypeError' });
+  assert.throws(() => summarizeSignals('not-an-array'), { name: 'TypeError' });
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-lp-failfast-'));
+  try {
+    const store = createLearningPath(dir);
+    assert.throws(() => store.rollbackDirection(), /no previous direction/);
+
+    store.saveProfile({ interests: ['编程'], experience: '基础', goal: '做项目', weeklyHours: '5', constraints: '晚间', region: '中国' });
+    const analyzed = store.saveCandidates([
+      { title: '方向 A', rationale: ['理由'], risks: [], firstProjects: ['项目 A'], confidence: 'medium' },
+      { title: '方向 B', rationale: ['理由'], risks: [], firstProjects: ['项目 B'], confidence: 'low' },
+    ], {}, { profile: store.get().profile, signalIds: [] });
+    store.chooseDirection(analyzed.candidates[0].id);
+    const snap = learningTaskSnapshot(store.get());
+    assert.throws(
+      () => store.prepareTasks([{ title: '坏提示级别', deliverable: '报告', minutes: 20, promptLevel: 'magic' }], snap),
+      { name: 'TypeError' },
+    );
+    const planned = store.setTasks([{ title: '任务 1', deliverable: '报告', minutes: 20 }], snap);
+    const taskId = planned.tasks[0].id;
+    assert.throws(() => store.recordOutcome({ taskId, result: 'completed', actualMinutes: 0 }), { name: 'RangeError' });
+    assert.throws(() => store.recordOutcome({ taskId, result: 'completed', assistMode: 'telepathy' }), { name: 'TypeError' });
+    assert.throws(() => store.recordOutcome({ taskId, result: 'completed', masteryState: 'godlike' }), { name: 'TypeError' });
+    assert.throws(() => store.recordOutcome({ taskId, result: 'skipped', masteryState: 'independent_pass' }), { name: 'RangeError' });
+    assert.throws(
+      () => store.addSignal({ title: '无效替代', url: 'https://example.com/s', status: 'effective', supersedesSignalId: 'missing-id' }),
+      /superseded signal not found/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
