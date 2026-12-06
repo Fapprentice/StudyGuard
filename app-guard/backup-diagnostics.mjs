@@ -34,6 +34,10 @@ export const BACKUP_WHITELIST = [
   'pageoverride.json',
   'devices.json',
   'obsidian-bridge.json',
+  'evolution-state.json',
+  'evolution-log.jsonl',
+  'learning-path.json',
+  'ai-autopilot.json',
 ];
 
 const SECRET_KEY_RE = /(token|secret|apikey|api_key|password|passphrase|cookie|ssecurity|bindkey|authorization)/i;
@@ -88,7 +92,7 @@ export function exportBackupArchive({
   dataDir,
   passphrase = '',
   includeSecrets = false,
-  appVersion = '3.1.0',
+  appVersion = '4.0.0',
 } = {}) {
   if (!dataDir) throw new Error('dataDir 不能为空');
   const files = {};

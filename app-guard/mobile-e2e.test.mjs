@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -45,14 +46,25 @@ function freePort() {
 
 async function waitFor(url, timeoutMs = 15000) {
   const end = Date.now() + timeoutMs;
+  let lastError;
   while (Date.now() < end) {
     try {
       const r = await fetch(url);
       if (r.ok) return;
-    } catch {}
+      lastError = new Error(`HTTP ${r.status} waiting for ${url}`);
+    } catch (error) {
+      lastError = error;
+    }
     await new Promise((r) => setTimeout(r, 200));
   }
-  throw new Error('timeout waiting for ' + url);
+  throw new Error('timeout waiting for ' + url, { cause: lastError });
+}
+
+async function stopChild(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, 'exit');
+  child.kill();
+  await exited;
 }
 
 test('e2e: phone report to relay charges the PC monthly pool once', async () => {
@@ -70,7 +82,7 @@ test('e2e: phone report to relay charges the PC monthly pool once', async () => 
   const guardPort = await freePort();
   const child = spawn(process.execPath, ['app-guard/guard.mjs', '--ui', String(guardPort)], {
     cwd: ROOT,
-    env: { ...process.env, GUARD_DATA_DIR: guardDir, STUDYGUARD_SHOT: '' },
+    env: { ...process.env, GUARD_DATA_DIR: guardDir, GUARD_NO_OPEN: '1', STUDYGUARD_SHOT: '' },
     stdio: 'ignore',
   });
 
@@ -136,7 +148,7 @@ test('e2e: phone report to relay charges the PC monthly pool once', async () => 
     const audit2 = await (await fetch(`${guardBase}/api/quota/audit?limit=10`)).json();
     assert.equal(audit2.entries.filter((e) => e.kind === 'consume_mobile').length, 1);
   } finally {
-    child.kill();
+    await stopChild(child);
     await new Promise((resolve) => relay.close(resolve));
     relayDb.close();
     rmSync(dir, { recursive: true, force: true });

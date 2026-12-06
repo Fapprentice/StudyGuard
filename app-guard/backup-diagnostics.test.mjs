@@ -29,6 +29,17 @@ test('backup-diagnostics: encrypted export & restore round-trip and wrong passph
   try {
     writeFileSync(path.join(dir, 'profile.json'), JSON.stringify({ hostName: '测试宿主', onboarded: true }), 'utf8');
     writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ apiKey: 'sk-super-secret-1234567890', port: 39100 }), 'utf8');
+    const v4Files = {
+      'evolution-state.json': JSON.stringify({ version: 4, selected: 'focus' }),
+      'evolution-log.jsonl': '{"at":"2026-12-06T10:00:00Z","action":"focus"}\n',
+      'learning-path.json': JSON.stringify({ direction: { id: 'direction-1' }, tasks: [{ id: 'task-1' }] }),
+      'ai-autopilot.json': JSON.stringify({ lastRunAt: '2026-12-06T10:00:00Z', enabled: true }),
+    };
+    for (const [name, content] of Object.entries(v4Files)) writeFileSync(path.join(dir, name), content, 'utf8');
+
+    const plainExport = exportBackupArchive({ dataDir: dir });
+    assert.equal(plainExport.archive.appVersion, '4.0.0');
+    for (const [name, content] of Object.entries(v4Files)) assert.equal(plainExport.archive.files[name], content);
 
     const exp = exportBackupArchive({ dataDir: dir, passphrase: 'my-strong-passphrase' });
     assert.equal(exp.ok, true);
@@ -49,6 +60,9 @@ test('backup-diagnostics: encrypted export & restore round-trip and wrong passph
     assert.ok(ok.restored.includes('profile.json'));
     assert.equal(JSON.parse(readFileSync(path.join(dir, 'profile.json'), 'utf8')).hostName, '测试宿主');
     assert.equal(JSON.parse(readFileSync(path.join(dir, 'config.json'), 'utf8')).apiKey, '<REDACTED>');
+    for (const [name, content] of Object.entries(v4Files)) {
+      assert.equal(readFileSync(path.join(dir, name), 'utf8'), content);
+    }
     assert.equal(existsSync(path.join(ok.preRestoreDir, 'snapshot.json')), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
