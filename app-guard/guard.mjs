@@ -53,7 +53,7 @@ import {
   TASK2_DEFAULT, allocateDailyProgress, judgeOne as judgeTask2, rewardOf as rewardTask2,
 } from './taskv2.mjs';
 // 给外部 agent（Codex / DSH / 脚本）用的接口层：工具清单、鉴权、审计
-import { ensureToken, tokenOk, originOk, audit, scrub, manifest as agentManifest, runTool as agentRunTool, readAudit, profileOf, PROFILE_KEYS, PROFILES } from './agent.mjs';
+import { ensureToken, tokenOk, originOk, resolveListenHost, audit, scrub, manifest as agentManifest, runTool as agentRunTool, readAudit, profileOf, PROFILE_KEYS, PROFILES } from './agent.mjs';
 // 系统人格层：决定「该不该开口、开口说什么」。只产出文字，不产生动作
 import { decide as brainDecide, DEFAULT_BRAIN, PERSONAS, PERSONA_KEYS, looksLikeReport, modelCfgOf } from './brain.mjs';
 // 手机用量同步：云端只传累计秒数，本机负责分类与扣池
@@ -69,7 +69,7 @@ import { createObsidianBridge } from './obsidian-bridge.mjs';
 // 统一子系统健康诊断、DPAPI 凭据加密存储与外部集成路由模块
 import { createHealthMonitor } from './health-monitor.mjs';
 import { createSecretStore } from './secret-store.mjs';
-import { handleIntegrationRoutes } from './routes-integration.mjs';
+import { handleIntegrationRoutes, isAllowedLanRequest } from './routes-integration.mjs';
 import { launchDetachedProcess } from './process-launch.mjs';
 import { buildFullObsidianContext } from './local-ai.mjs';
 import { createAiAutopilot } from './ai-autopilot.mjs';
@@ -5541,15 +5541,7 @@ function startUi(port) {
     const remoteIp = String((req.socket && req.socket.remoteAddress) || '');
     const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
     if (!isLoopback) {
-      const allowedLan = (url === '/api/devices/schema' && req.method === 'GET')
-        || ((url === '/download/mobile.apk' || url === '/download/watch.apk') && (req.method === 'GET' || req.method === 'HEAD'))
-        || (url === '/mobile-snap' && req.method === 'GET')
-        || (url === '/api/devices/ingest' && req.method === 'POST' && tokenOk(req, AGENT.token))
-        || (url === '/api/mobile/lan-sync' && req.method === 'POST' && tokenOk(req, AGENT.token))
-        || (url === '/api/mobile/complete-pair' && req.method === 'POST')
-        || (url === '/api/mobile/jitai-policy' && req.method === 'GET' && tokenOk(req, AGENT.token))
-        || (url === '/api/ai/vision-note' && req.method === 'POST' && tokenOk(req, AGENT.token))
-        || (url === '/api/ai/icebreaker' && req.method === 'POST' && tokenOk(req, AGENT.token));
+      const allowedLan = isAllowedLanRequest({ url, method: req.method, req, lanToken: AGENT.lanToken, tokenOk });
       if (!allowedLan) {
         res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
         return res.end(JSON.stringify({ ok: false, error: 'lan_forbidden' }));
@@ -5565,7 +5557,7 @@ function startUi(port) {
       url === '/api/mobile/jitai-policy' ||
       url === '/api/ai/vision-note' ||
       url === '/api/ai/icebreaker'
-    ) && tokenOk(req, AGENT.token);
+    ) && tokenOk(req, AGENT.lanToken);
     const isMutating = req.method !== 'GET' && req.method !== 'HEAD';
     const isSensitiveGet = req.method === 'GET' && SENSITIVE_GET_PREFIXES.some((p) => url === p || url.startsWith(p + '/'));
     if (!isAgentApi && !isDeviceIngestWithToken && !isPairExchange && (isMutating || isSensitiveGet)) {
@@ -7603,7 +7595,7 @@ function startUi(port) {
   ACTIVE_UI_PORT = port;
   server.headersTimeout = 10_000;
   server.keepAliveTimeout = 5_000;
-  server.listen(port, '0.0.0.0', () => {
+  server.listen(port, resolveListenHost(cfg), () => {
     const url = `http://127.0.0.1:${port}/`;
     console.log(`界面已启动：${url}`);
     console.log('按 Ctrl+C 关闭。面板本身不计时（计时由守护循环负责），学习页面通过它的接口换额度。');

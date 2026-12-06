@@ -82,7 +82,6 @@ export function createSecretStore({ dataDir, useDpapi = process.platform === 'wi
         throw new Error(`DPAPI secret storage unavailable: ${error.message}`);
       }
     }
-    if (useDpapi && process.platform === 'win32') throw new Error('DPAPI secret storage unavailable');
     masterKey = fallbackMachineKey(dataDir);
     mode = 'fallback';
     return masterKey;
@@ -104,18 +103,18 @@ export function createSecretStore({ dataDir, useDpapi = process.platform === 'wi
     const text = String(value ?? '');
     if (!text) return '';
     if (!text.startsWith(PREFIX)) return text; // 自动兼容旧版明文
+    const raw = Buffer.from(text.slice(PREFIX.length), 'base64');
+    if (raw.length < 28) throw new Error('Invalid enc:v1: ciphertext: too short');
     try {
       const key = loadOrInitMasterKey();
-      const raw = Buffer.from(text.slice(PREFIX.length), 'base64');
-      if (raw.length < 28) return '';
       const iv = raw.subarray(0, 12);
       const tag = raw.subarray(12, 28);
       const enc = raw.subarray(28);
       const decipher = createDecipheriv('aes-256-gcm', key, iv);
       decipher.setAuthTag(tag);
       return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
-    } catch {
-      return '';
+    } catch (error) {
+      throw new Error(`Failed to decrypt enc:v1: value: ${error.message}`, { cause: error });
     }
   }
 

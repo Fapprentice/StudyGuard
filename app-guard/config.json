@@ -1,6 +1,9 @@
 {
   "_说明": "mode=quota 时白名单和 Windows 系统进程随便用，其余共用 quota2.monthlyMinutes 月度池；dailyQuotaMinutes 是旧版兼容字段。mode=lock 时用下面的 apps 黑名单。intervalSec 是采样间隔，建议 4~5 秒。idleSkipSec 是「多少秒无操作就暂停计费」，防止挂机烧额度。",
   "mode": "quota",
+  "network": {
+    "lanEnabled": false
+  },
   "intervalSec": 4,
   "dailyQuotaMinutes": 60,
   "bonusMinutes": 15,

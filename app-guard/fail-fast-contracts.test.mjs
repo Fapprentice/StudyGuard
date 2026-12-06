@@ -29,6 +29,36 @@ test('ensureToken preserves malformed credentials and exposes file I/O errors', 
   }
 });
 
+test('ensureToken adds a distinct persisted lanToken without changing existing agent credentials', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-lan-agent-'));
+  const agentPath = path.join(dir, 'agent.json');
+  const original = { token: 'agent-secret', profile: 'coach', custom: true };
+  writeFileSync(agentPath, JSON.stringify(original));
+  try {
+    const agent = ensureToken(dir);
+    assert.match(agent.lanToken, /^[a-f0-9]{48}$/);
+    assert.notEqual(agent.lanToken, agent.token);
+    assert.deepEqual(JSON.parse(readFileSync(agentPath, 'utf8')), agent);
+    assert.deepEqual({ ...agent, lanToken: undefined }, { ...original, lanToken: undefined });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('decryptString rejects truncated and tampered encrypted values', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-invalid-cipher-'));
+  try {
+    const store = createSecretStore({ dataDir: dir, useDpapi: false });
+    assert.throws(() => store.decryptString('enc:v1:AA=='), /too short/);
+    const encrypted = store.encryptString('secret');
+    const bytes = Buffer.from(encrypted.slice('enc:v1:'.length), 'base64');
+    bytes[bytes.length - 1] ^= 0xff;
+    assert.throws(() => store.decryptString(`enc:v1:${bytes.toString('base64')}`), /Failed to decrypt/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('guard startup fails on a data path that is a file instead of masking it as missing config', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-invalid-data-dir-'));
   const filePath = path.join(dir, 'data');

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { originOk } from './agent.mjs';
+import { originOk, resolveListenHost, tokenOk } from './agent.mjs';
+import { isAllowedLanRequest, isPathInsideVault } from './routes-integration.mjs';
 import { createQuota2 } from './quota2.mjs';
 import { createMobileSync } from './mobile.mjs';
 import { createWatchSync } from './watch.mjs';
@@ -15,6 +16,44 @@ test('security: originOk rejects Origin: null and mismatched ports', () => {
   assert.equal(originOk({ headers: { origin: 'http://127.0.0.1:39100' } }, 39100), true);
   assert.equal(originOk({ headers: { origin: 'http://127.0.0.1:9999' } }, 39100), false);
   assert.equal(originOk({ headers: {} }, 39100), true);
+});
+
+test('security: LAN listener binds locally by default and opens only by explicit opt-in', () => {
+  assert.equal(resolveListenHost({}, {}), '127.0.0.1');
+  assert.equal(resolveListenHost({ network: { lanEnabled: true } }, {}), '0.0.0.0');
+  assert.equal(resolveListenHost({}, { STUDYGUARD_LAN: '1' }), '0.0.0.0');
+  assert.equal(resolveListenHost({ network: { lanEnabled: false } }, { STUDYGUARD_LAN: '0' }), '127.0.0.1');
+});
+
+test('security: LAN credentials grant only mobile routes and authenticated or paired APK downloads', () => {
+  const lanToken = 'lan-secret';
+  const reqFor = (url, authorization = '') => ({
+    url,
+    headers: { host: '192.168.1.20:39100', authorization },
+  });
+  const allowed = (url, method, req) => isAllowedLanRequest({ url, method, req, lanToken, tokenOk });
+
+  const bearer = reqFor('/api/mobile/lan-sync', 'Bearer lan-secret');
+  assert.equal(allowed('/api/mobile/lan-sync', 'POST', bearer), true);
+  assert.equal(allowed('/api/mobile/jitai-policy', 'GET', reqFor('/api/mobile/jitai-policy', 'Bearer lan-secret')), true);
+  for (const [url, method] of [
+    ['/api/agent/manifest', 'GET'],
+    ['/api/agent/call', 'POST'],
+    ['/api/study/add', 'POST'],
+  ]) {
+    assert.equal(allowed(url, method, reqFor(url, 'Bearer lan-secret')), false, `${url} must reject lanToken`);
+  }
+
+  assert.equal(allowed('/download/mobile.apk', 'GET', reqFor('/download/mobile.apk')), false);
+  assert.equal(allowed('/download/mobile.apk', 'GET', reqFor('/download/mobile.apk', 'Bearer lan-secret')), true);
+});
+
+test('security: vault path containment rejects prefix siblings and traversal', () => {
+  const root = path.join(os.tmpdir(), 'sg-vault-boundary', 'vault');
+  assert.equal(isPathInsideVault(root, path.join(root, 'note.md')), true);
+  assert.equal(isPathInsideVault(root, path.join(os.tmpdir(), 'sg-vault-boundary', 'vault-evil', 'note.md')), false);
+  assert.equal(isPathInsideVault(root, path.resolve(root, '..', 'vault-evil', 'note.md')), false);
+  assert.equal(isPathInsideVault(root, root), false);
 });
 
 test('quota2 regression: rejects negative deltaSec, rolls back failed resetPool, preserves fractional minutes', () => {

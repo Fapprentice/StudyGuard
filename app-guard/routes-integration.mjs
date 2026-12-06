@@ -42,6 +42,30 @@ function sendJson(res, status, obj, cors = {}) {
 
 const pendingPairTokens = new Map();
 
+export function validPairToken(token) {
+  return pendingPairTokens.has(token) && pendingPairTokens.get(token) > Date.now();
+}
+
+export function isAllowedLanRequest({ url, method, req, lanToken, tokenOk }) {
+  const lanAuthorized = tokenOk(req, lanToken);
+  const apkDownload = url === '/download/mobile.apk' || url === '/download/watch.apk';
+  const pairToken = new URL(req.url, `http://${req.headers.host || 'localhost'}`).searchParams.get('pairToken') || '';
+  return (url === '/api/devices/schema' && method === 'GET')
+    || (apkDownload && (method === 'GET' || method === 'HEAD') && (lanAuthorized || validPairToken(pairToken)))
+    || (url === '/mobile-snap' && method === 'GET')
+    || (url === '/api/devices/ingest' && method === 'POST' && lanAuthorized)
+    || (url === '/api/mobile/lan-sync' && method === 'POST' && lanAuthorized)
+    || (url === '/api/mobile/complete-pair' && method === 'POST')
+    || (url === '/api/mobile/jitai-policy' && method === 'GET' && lanAuthorized)
+    || (url === '/api/ai/vision-note' && method === 'POST' && lanAuthorized)
+    || (url === '/api/ai/icebreaker' && method === 'POST' && lanAuthorized);
+}
+
+export function isPathInsideVault(vaultPath, targetPath) {
+  const relative = path.relative(path.resolve(vaultPath), path.resolve(targetPath));
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
 function findLatestApk(projectRoot, kind = 'mobile') {
   if (!projectRoot) return null;
   const androidDir = path.join(projectRoot, 'android');
@@ -396,7 +420,7 @@ export async function handleIntegrationRoutes(req, res, {
   }
 
   if (url === '/api/devices/ingest' && req.method === 'POST') {
-    if (!originOk(req, port) && !tokenOk(req, AGENT.token)) {
+    if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) {
       return sendJson(res, 403, { ok: false, msg: '需要本机来源或 Bearer Token（见 agent.json）' }, cors);
     }
     const body = await readBody(req);
@@ -456,7 +480,7 @@ export async function handleIntegrationRoutes(req, res, {
 
   // 5) 本地多模态识图入库 & AI 费曼考官路由（面向本地 STRATA / OpenAI 兼容模型）
   if (url === '/api/ai/vision-note' && req.method === 'POST') {
-    if (!originOk(req, port) && !tokenOk(req, AGENT.token)) return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
+    if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
     const body = await readBody(req, 8 * 1024 * 1024);
     const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
     if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
@@ -816,6 +840,8 @@ export async function handleIntegrationRoutes(req, res, {
       syncUrl: `${lanUrl}/api/mobile/lan-sync`,
       policyUrl: `${lanUrl}/api/mobile/jitai-policy`,
       snapUrl,
+      mobileApkUrl: `${lanUrl}/download/mobile.apk?pairToken=${encodeURIComponent(pairToken)}`,
+      watchApkUrl: `${lanUrl}/download/watch.apk?pairToken=${encodeURIComponent(pairToken)}`,
       pairUri,
       pairExpiresInSec: 60,
       note: '同 Wi-Fi 下手机可直接扫码或粘贴配对码直连本机，无需部署云 Relay 服务器。',
@@ -831,11 +857,11 @@ export async function handleIntegrationRoutes(req, res, {
       return sendJson(res, 403, { ok: false, error: '配对码无效或已过期，请重新扫码' }, { ...cors, 'Cache-Control': 'no-store' });
     }
     pendingPairTokens.delete(pairToken);
-    return sendJson(res, 200, { ok: true, lanUrl: `http://${detectBestLanIp()}:${port}`, token: AGENT.token || '' }, { ...cors, 'Cache-Control': 'no-store' });
+    return sendJson(res, 200, { ok: true, lanUrl: `http://${detectBestLanIp()}:${port}`, token: AGENT.lanToken }, { ...cors, 'Cache-Control': 'no-store' });
   }
 
   if (url === '/api/mobile/jitai-policy' && req.method === 'GET') {
-    if (!originOk(req, port) && !tokenOk(req, AGENT.token)) {
+    if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) {
       return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
     }
     const qSum = QUOTA2.summary() || {};
@@ -880,7 +906,7 @@ export async function handleIntegrationRoutes(req, res, {
   }
 
   if (url === '/api/mobile/lan-sync' && req.method === 'POST') {
-    if (!originOk(req, port) && !tokenOk(req, AGENT.token)) {
+    if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) {
       return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
     }
     const body = await readBody(req);
@@ -1116,7 +1142,7 @@ export async function handleIntegrationRoutes(req, res, {
         return sendJson(res, 400, { ok: false, error: '缺少 Obsidian 仓库或有效笔记路径' }, cors);
       }
       const abs = path.resolve(vaultPath, relPath);
-      if (!abs.toLowerCase().startsWith(path.resolve(vaultPath).toLowerCase()) || !existsSync(abs)) {
+      if (!isPathInsideVault(vaultPath, abs) || !existsSync(abs)) {
         return sendJson(res, 404, { ok: false, error: '目标 Obsidian 笔记不存在' }, cors);
       }
       const existing = readFileSync(abs, 'utf8');
@@ -1348,7 +1374,7 @@ export async function handleIntegrationRoutes(req, res, {
   }
 
   if (url === '/api/ai/icebreaker' && req.method === 'POST') {
-    if (!originOk(req, port) && !tokenOk(req, AGENT.token)) {
+    if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) {
       return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
     }
     const body = await readBody(req);

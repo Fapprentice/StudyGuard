@@ -23,6 +23,10 @@ import path from 'node:path';
 
 export const AGENT_FILE = 'agent.json';
 
+export function resolveListenHost(cfg, env = process.env) {
+  return cfg.network?.lanEnabled === true || env.STUDYGUARD_LAN === '1' ? '0.0.0.0' : '127.0.0.1';
+}
+
 // 首次运行自动生成 token。返回整个配置对象
 export function ensureToken(dir) {
   const p = path.join(dir, AGENT_FILE);
@@ -40,6 +44,10 @@ export function ensureToken(dir) {
       allowDanger: false,
       _说明: '外部 agent 调 /api/agent/* 时用 Authorization: Bearer <token>。profile 决定它能用哪些工具：observer 只读 / coach 只读+说话（默认）/ admin 全权。admin 下还要把 allowDanger 改成 true 才开放改密码与重置数据。',
     };
+    writeFileSync(p, JSON.stringify(j, null, 2));
+  }
+  if (!j.lanToken) {
+    j.lanToken = randomBytes(24).toString('hex');
     writeFileSync(p, JSON.stringify(j, null, 2));
   }
   return j;

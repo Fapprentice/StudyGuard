@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { handleIntegrationRoutes } from './routes-integration.mjs';
+import { handleIntegrationRoutes, isAllowedLanRequest } from './routes-integration.mjs';
 import { createLearningPath, learningTaskSnapshot } from './learning-path.mjs';
 import { createHealthMonitor } from './health-monitor.mjs';
 import { createGrowthEngine } from './growth.mjs';
@@ -167,6 +167,7 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
   try {
     writeFileSync(path.join(dir, 'profile.json'), JSON.stringify({ hostName: '集成测试宿主', onboarded: true }), 'utf8');
     const HEALTH = createHealthMonitor();
+    const vaultPath = path.join(dir, 'vault');
     const QUOTA2 = createQuota2({
       file: path.join(dir, 'monthly.json'),
       cfg: { quota2: { monthlyMinutes: 60 } },
@@ -186,13 +187,13 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
       port: 39100,
       cors: {},
       originOk: () => true,
-      tokenOk: () => true,
+      tokenOk: (req, token) => req.headers.authorization === `Bearer ${token}`,
       detectBestLanIp: () => '192.168.1.88',
       emitSystemPulse: () => {},
-      AGENT: { token: 'test-token-123' },
+      AGENT: { token: 'test-token-123', lanToken: 'lan-test-token-456' },
       SENSOR_BUS: { listDevices: () => ({ online: 0, total: 0, devices: [] }) },
       MIJIA: { status: () => ({ bound: false }) },
-      OBSIDIAN: { status: () => ({ vaultName: 'MyVault', watching: true }) },
+      OBSIDIAN: { status: () => ({ vaultName: 'MyVault', vaultPath, watching: true }) },
       HEALTH,
       GROWTH,
       QUOTA2,
@@ -205,10 +206,10 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
       pollMijiaAndBroadcast: async () => ({ ok: true }),
     };
 
-    const call = async (method, url, body = null) => {
+    const call = async (method, url, body = null, headers = {}) => {
       const res = mockRes();
       const handled = await handleIntegrationRoutes(
-        { method, url, headers: {} },
+        { method, url, headers },
         res,
         { ...ctxBase, url: url.split('?')[0], readBody: async () => body },
       );
@@ -264,9 +265,13 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
     assert.equal(pairRes.status, 200);
     const pairUri = pairRes.json().pairUri;
     assert.ok(pairUri.startsWith('studyguard://pair?'));
+    assert.match(pairRes.json().mobileApkUrl, /mobile\.apk\?pairToken=/);
+    assert.match(pairRes.json().watchApkUrl, /watch\.apk\?pairToken=/);
     assert.equal(pairRes.json().token, undefined);
     const pairToken = new URL(pairUri).searchParams.get('pairToken');
     assert.ok(pairToken);
+    const mobileApk = new URL(pairRes.json().mobileApkUrl);
+    assert.equal(isAllowedLanRequest({ url: mobileApk.pathname, method: 'GET', req: { url: `${mobileApk.pathname}${mobileApk.search}`, headers: { host: mobileApk.host } }, lanToken: ctxBase.AGENT.lanToken, tokenOk: ctxBase.tokenOk }), true);
     const qr = encodeQrMatrix(pairUri);
     assert.ok(qr.version >= 4 && qr.version <= 10);
     assert.equal(qr.matrix[0][0], 1);
@@ -276,10 +281,11 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
     assert.ok(svg.startsWith('<svg ') && svg.includes('</svg>'));
     const exchange = await call('POST', '/api/mobile/complete-pair', { pairToken });
     assert.equal(exchange.status, 200);
-    assert.ok(exchange.json().token);
+    assert.equal(exchange.json().token, ctxBase.AGENT.lanToken);
+    assert.notEqual(exchange.json().token, ctxBase.AGENT.token);
     assert.equal((await call('POST', '/api/mobile/complete-pair', { pairToken })).status, 403);
 
-    const polRes = await call('GET', '/api/mobile/jitai-policy');
+    const polRes = await call('GET', '/api/mobile/jitai-policy', null, { authorization: `Bearer ${exchange.json().token}` });
     assert.equal(polRes.status, 200);
     assert.ok(Array.isArray(polRes.json().entertainPackages));
 
@@ -287,9 +293,18 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
       deviceId: 'pixel-test',
       batchId: 'batch-1',
       rows: [{ pkg: 'com.ss.android.ugc.aweme', deltaSec: 60 }],
-    });
+    }, { authorization: `Bearer ${exchange.json().token}` });
     assert.equal(syncRes.status, 200);
     assert.equal(syncRes.json().ok, true);
+
+    const siblingPath = path.join(dir, 'vault-evil');
+    mkdirSync(vaultPath);
+    mkdirSync(siblingPath);
+    const siblingNote = path.join(siblingPath, 'note.md');
+    writeFileSync(siblingNote, 'unchanged', 'utf8');
+    const traversal = await call('POST', '/api/ai/semantic-links', { apply: true, fromRelPath: '../vault-evil/note.md', concept: 'link' });
+    assert.equal(traversal.status, 400);
+    assert.equal(readFileSync(siblingNote, 'utf8'), 'unchanged');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
