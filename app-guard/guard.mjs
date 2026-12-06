@@ -70,6 +70,9 @@ import { createObsidianBridge } from './obsidian-bridge.mjs';
 import { createHealthMonitor } from './health-monitor.mjs';
 import { createSecretStore } from './secret-store.mjs';
 import { handleIntegrationRoutes, isAllowedLanRequest } from './routes-integration.mjs';
+import { buildTree, descendantsOf, blockedAncestor } from './guard-process-tree.mjs';
+import { cliArgs } from './guard-cli.mjs';
+import { classify, groupApps } from './guard-app-classifier.mjs';
 import { launchDetachedProcess } from './process-launch.mjs';
 import { buildFullObsidianContext } from './local-ai.mjs';
 import { createAiAutopilot } from './ai-autopilot.mjs';
@@ -4339,166 +4342,6 @@ async function buildProtect() {
 
 // ---------- 进程树 ----------
 
-function buildTree(rows) {
-  const byId = new Map();
-  const children = new Map();
-  for (const r of rows) {
-    byId.set(r.id, r);
-    if (!children.has(r.ppid)) children.set(r.ppid, []);
-    children.get(r.ppid).push(r.id);
-  }
-  return { byId, children };
-}
-
-function descendantsOf(tree, rootPid) {
-  const out = [];
-  const seen = new Set([rootPid]);
-  const q = [rootPid];
-  let guard = 0;
-  while (q.length && guard++ < 5000) {
-    const cur = q.shift();
-    for (const kid of tree.children.get(cur) || []) {
-      if (seen.has(kid)) continue;
-      seen.add(kid);
-      out.push(kid);
-      q.push(kid);
-    }
-  }
-  return out;
-}
-
-function blockedAncestor(tree, pid) {
-  let cur = pid;
-  for (let i = 0; i < 10; i++) {
-    const node = tree.byId.get(cur);
-    if (!node || !node.ppid || node.ppid === cur) return null;
-    cur = node.ppid;
-    const n = tree.byId.get(cur);
-    if (!n) return null;
-    const k = norm(n.name);
-    if (MATCH.has(k)) return MATCH.get(k);
-  }
-  return null;
-}
-
-// ---------- 额度分类 ----------
-
-// 返回 null 表示「放行」，返回字符串表示「计入额度」及原因
-function classify(proc) {
-  const name = norm(proc.name);
-  const p = String(proc.path || '').toLowerCase();
-
-  if (PROTECT_NAMES.has(name)) return null;
-  if (ALLOW_NAMES.has(name)) return null;
-  if (p && ALLOW_PATHS.some((w) => p.startsWith(w))) return null;
-
-  if (AUTO_SYSTEM) {
-    if (p && p.startsWith(WIN_DIR)) return null;
-    if (SYSTEM_NAMES.has(name)) return null;
-  }
-
-  return p || name || '未知进程';
-}
-
-// ---------- 按应用归组（界面用，底层仍按 PID 执行） ----------
-
-// Windows 商店应用的路径里带版本号和发布者哈希，必须截到包名，否则升级后会被当成两个应用
-function uwpPackage(p) {
-  const i = p.indexOf('\\windowsapps\\');
-  if (i < 0) return null;
-  const rest = p.slice(i + '\\windowsapps\\'.length);
-  const first = rest.split('\\')[0] || '';
-  return first
-    .replace(/_\d+(\.\d+)*_[a-z0-9]+$/i, '')
-    .replace(/_[a-z0-9]{13}$/i, '')
-    .replace(/_\d+(\.\d+)*$/, '');
-}
-
-// 应用的安装根目录：把 bin\cef\xxx 这类子目录收回上一级，
-// 这样 steam.exe 和 steamwebhelper.exe 会归到同一个「Steam」
-const ROOT_MARKS = ['\\program files (x86)\\', '\\program files\\', '\\local\\programs\\', '\\appdata\\roaming\\'];
-function appRoot(dir) {
-  const d = String(dir || '').toLowerCase();
-  for (const m of ROOT_MARKS) {
-    const i = d.indexOf(m);
-    if (i < 0) continue;
-    const rest = d.slice(i + m.length);
-    const first = rest.split('\\')[0];
-    if (first) return d.slice(0, i + m.length) + first;
-  }
-  return d;
-}
-
-function appKeyOf(proc) {
-  const p = String(proc.path || '').toLowerCase();
-  const n = norm(proc.name);
-  if (!p) return 'n:' + n;
-  // 系统目录里的程序按进程名分组，否则会把 system32 下互不相关的程序合成一个
-  if (p.startsWith(WIN_DIR)) return 'n:' + n;
-  const pkg = uwpPackage(p);
-  if (pkg) return 'u:' + pkg;
-  return 'd:' + appRoot(p.replace(/\\[^\\]+$/, ''));
-}
-
-// 产品名清理：去掉商标符号和 "Client WebHelper" 这类后缀
-function cleanProd(s) {
-  let v = String(s || '').replace(/[®™©]/g, '').replace(/\s+/g, ' ').trim();
-  if (!v) return '';
-  if (/windows.*operating system/i.test(v)) return '';
-  if (/^(microsoft|system|unknown)$/i.test(v)) return '';
-  v = v.replace(/\s*(client\s*)?(web\s*)?helper$/i, '')
-       .replace(/\s*(renderer|crashpad|updater|service)s?$/i, '')
-       .trim();
-  return v;
-}
-
-function pretty(s) {
-  return String(s || '')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\b\w/g, (c) => c.toUpperCase())
-    .trim();
-}
-
-function labelOf(proc, key) {
-  const prod = cleanProd(proc.prod);
-  if (prod) return prod;
-
-  if (key.startsWith('d:')) {
-    const seg = key.slice(2).split('\\').filter(Boolean).pop() || '';
-    if (seg) return pretty(seg);
-  }
-  return pretty(String(proc.name || key));
-}
-
-// 把一次采样的行聚成应用组
-function groupApps(rows) {
-  const map = new Map();
-  for (const r of rows) {
-    const key = appKeyOf(r);
-    if (!map.has(key)) {
-      map.set(key, {
-        key,
-        label: labelOf(r, key),
-        procs: [],
-        counting: false,
-        why: '',
-        hasPath: !!r.path,
-      });
-    }
-    const g = map.get(key);
-    g.procs.push({ pid: r.pid, name: r.name, path: r.path || '', prod: r.prod || '' });
-    if (r.counting) {
-      g.counting = true;
-      if (!g.why) g.why = r.why;
-    }
-    if (r.path) g.hasPath = true;
-  }
-  return [...map.values()].sort((a, b) => {
-    if (a.counting !== b.counting) return a.counting ? -1 : 1;
-    return a.label.localeCompare(b.label, 'zh');
-  });
-}
-
 // 界面加白 / 取消加白：写入 config.json，守护会在下一轮自动重载
 function setWhitelist(key, allow) {
   const orig = (cfg.whitelist || []).map((x) => String(x));
@@ -4729,7 +4572,7 @@ async function snapshot() {
   const raw = await runProbe('snap');
   if (!raw || !Array.isArray(raw.procs)) return null;
   const rows = raw.procs.map((p) => {
-    const why = classify(p);
+    const why = classify(p, { protectNames: PROTECT_NAMES, allowNames: ALLOW_NAMES, allowPaths: ALLOW_PATHS, autoSystem: AUTO_SYSTEM, winDir: WIN_DIR, systemNames: SYSTEM_NAMES });
     return { ...p, pid: p.id, counting: why !== null, why: why || '' };
   });
   return { idleMs: Number(raw.idle) || 0, rows };
@@ -4985,7 +4828,7 @@ async function uiSnapshot(force = false) {
   const snap = await snapshot();
   if (!snap) return null;
 
-  lastGroups = groupApps(snap.rows);
+  lastGroups = groupApps(snap.rows, WIN_DIR);
   const st = readState();
   const quota2 = QUOTA2.summary();
   const totalSec = quota2.totalMin * 60;
@@ -7727,14 +7570,7 @@ function setPause(m) {
   console.log(`已暂停计费 ${m} 分钟。`);
 }
 
-const args = process.argv.slice(2);
-const idx = (f) => args.indexOf(f);
-const val = (f, def) => {
-  const i = idx(f);
-  if (i < 0) return def;
-  const v = Number(args[i + 1]);
-  return Number.isFinite(v) ? v : def;
-};
+const { idx, val } = cliArgs(process.argv.slice(2));
 
 // ---------- 单例 ----------
 //

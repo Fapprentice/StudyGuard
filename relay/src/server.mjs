@@ -1,7 +1,7 @@
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb, upsertUsage, recordBatch, pullUsage, rememberNonce, prune, upsertQuota, getQuota, recordHealth, pullHealth } from './db.mjs';
+import { openDb, upsertUsage, recordBatch, pullUsage, rememberNonce, prune, upsertQuota, getQuota, recordHealth, pullHealth, enqueueCommand, pullCommands } from './db.mjs';
 import { parseDeviceTokens, verifySignedRequest } from './auth.mjs';
 import { validateIngest, validateDateRange, validateHealth, validateHealthRange } from './validate.mjs';
 
@@ -52,7 +52,6 @@ export function createRelay({
   authFailLimit = 15,
   log = () => {},
 }) {
-  const pendingCommands = [];
   const rateBuckets = new Map();
   const authFailBuckets = new Map();
   const resolveClientIp = (req) => {
@@ -100,10 +99,6 @@ export function createRelay({
     }
     b.count += 1;
     return b.count <= rateLimitPerMin;
-  };
-  const pruneCommands = () => {
-    const cutoff = Date.now() - 24 * 3600_000;
-    while (pendingCommands.length && pendingCommands[0].tsMs < cutoff) pendingCommands.shift();
   };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://relay.local');
@@ -400,18 +395,10 @@ export function createRelay({
           try { db.exec('ROLLBACK'); } catch {}
           throw e;
         }
-        pruneCommands();
-        const cmd = {
-          id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-          device,
-          action,
-          payload: payloadObj,
-          ts: new Date().toISOString(),
-          tsMs: Date.now(),
-        };
-        pendingCommands.push(cmd);
-        if (pendingCommands.length > 50) pendingCommands.shift();
-        return json(res, 200, { ok: true, id: cmd.id, action: cmd.action });
+        const tsMs = Date.now();
+        const id = `cmd_${tsMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        enqueueCommand(db, { id, cmd: action, payload: payloadObj, deviceId: device, tsMs });
+        return json(res, 200, { ok: true, id, action });
       }
 
       if (req.method === 'GET' && url.pathname === '/v1/commands') {
@@ -437,8 +424,7 @@ export function createRelay({
           try { db.exec('ROLLBACK'); } catch {}
           throw e;
         }
-        pruneCommands();
-        const commands = pendingCommands.splice(0, pendingCommands.length).map(({ tsMs, ...rest }) => rest);
+        const commands = pullCommands(db, { sinceMs: 0, cutoffMs: Date.now() });
         return json(res, 200, { ok: true, commands, serverTime: new Date().toISOString() });
       }
 

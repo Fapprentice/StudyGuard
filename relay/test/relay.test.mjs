@@ -245,6 +245,46 @@ test('relay: bidirectional /v1/command enqueue and single-consume /v1/commands p
   }
 });
 
+test('relay: queued remote command survives relay restart and is consumed once', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'studyguard-relay-restart-'));
+  const dbFile = path.join(dir, 'relay.sqlite');
+  const start = async () => {
+    const db = openDb(dbFile);
+    const server = createRelay({ db, deviceTokens: new Map([[DEVICE, DEVICE_TOKEN]]), pcToken: PC_TOKEN });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+      base: `http://127.0.0.1:${server.address().port}`,
+      async close() {
+        await new Promise((resolve) => server.close(resolve));
+        db.close();
+      },
+    };
+  };
+  let app = await start();
+  try {
+    const body = Buffer.from(JSON.stringify({ action: 'restart_test', payload: { value: 7 } }));
+    const queued = await fetch(`${app.base}/v1/command`, {
+      method: 'POST', headers: { ...sign({ token: DEVICE_TOKEN, device: DEVICE, body }), 'Content-Type': 'application/json' }, body,
+    });
+    assert.equal(queued.status, 200);
+    await app.close();
+
+    app = await start();
+    const pull = async () => fetch(`${app.base}/v1/commands`, { headers: sign({ token: PC_TOKEN, device: 'pc', body: Buffer.alloc(0) }) });
+    const first = await pull();
+    const firstData = await first.json();
+    assert.equal(first.status, 200);
+    assert.equal(firstData.commands.length, 1);
+    assert.equal(firstData.commands[0].action, 'restart_test');
+    assert.deepEqual(firstData.commands[0].payload, { value: 7 });
+    const second = await pull();
+    assert.deepEqual((await second.json()).commands, []);
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 
 test('relay: trustProxy isolates client IPs and authFailLimit throttles brute-force scanners', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-relay-proxy-'));

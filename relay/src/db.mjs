@@ -44,9 +44,17 @@ export function openDb(file) {
       payload TEXT NOT NULL,
       received_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS pending_commands (
+      id TEXT PRIMARY KEY,
+      cmd TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      ts_ms INTEGER NOT NULL
+    );
     CREATE INDEX IF NOT EXISTS usage_by_date ON usage(date);
     CREATE INDEX IF NOT EXISTS batches_by_time ON batches(received_at);
     CREATE INDEX IF NOT EXISTS health_by_device_time ON health(device_id, captured_at);
+    CREATE INDEX IF NOT EXISTS commands_by_time ON pending_commands(ts_ms);
   `);
   return db;
 }
@@ -154,6 +162,32 @@ export function pullHealth(db, { since, until, device, limit = 200 }) {
   });
 }
 
+export function enqueueCommand(db, { id, cmd, payload, deviceId, tsMs }) {
+  db.prepare('INSERT INTO pending_commands (id, cmd, payload, device_id, ts_ms) VALUES (?, ?, ?, ?, ?)')
+    .run(id, cmd, JSON.stringify(payload), deviceId, tsMs);
+  db.prepare('DELETE FROM pending_commands WHERE id IN (SELECT id FROM pending_commands ORDER BY ts_ms DESC, rowid DESC LIMIT -1 OFFSET 50)').run();
+}
+
+export function pullCommands(db, { sinceMs, cutoffMs }) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const rows = db.prepare('SELECT id, cmd, payload, device_id, ts_ms FROM pending_commands WHERE ts_ms >= ? AND ts_ms <= ? ORDER BY ts_ms, rowid').all(sinceMs, cutoffMs);
+    const remove = db.prepare('DELETE FROM pending_commands WHERE id = ?');
+    for (const row of rows) remove.run(row.id);
+    db.exec('COMMIT');
+    return rows.map((row) => ({
+      id: row.id,
+      device: row.device_id,
+      action: row.cmd,
+      payload: JSON.parse(row.payload),
+      ts: new Date(row.ts_ms).toISOString(),
+    }));
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export function prune(db, retentionDays = 45, clockSkewSec = 300) {
   const cutoffDate = new Date(Date.now() - retentionDays * 86400000).toISOString().slice(0, 10);
   const cutoffTime = new Date(Date.now() - retentionDays * 86400000).toISOString();
@@ -163,4 +197,5 @@ export function prune(db, retentionDays = 45, clockSkewSec = 300) {
   db.prepare('DELETE FROM batches WHERE received_at < ?').run(cutoffTime);
   db.prepare('DELETE FROM health WHERE captured_at < ?').run(cutoffTime);
   db.prepare('DELETE FROM nonces WHERE seen_at < ?').run(nonceCutoff);
+  db.prepare('DELETE FROM pending_commands WHERE ts_ms < ?').run(Date.now() - 24 * 3600_000);
 }
