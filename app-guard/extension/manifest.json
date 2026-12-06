@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "页面类型上报",
+  "version": "1.2.0",
+  "description": "把当前网页的标题与标签上报给本地额度守护，并支持右键划词由本地 AI 拆解大白话写入 Obsidian",
+  "minimum_chrome_version": "102",
+  "permissions": ["storage", "contextMenus"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src http://127.0.0.1:39100 http://localhost:39100 http://127.0.0.1:39101 http://localhost:39101"
+  },
+  "host_permissions": [
+    "http://127.0.0.1:39100/*",
+    "http://localhost:39100/*",
+    "http://127.0.0.1:39101/*",
+    "http://localhost:39101/*"
+  ],
+  "background": { "service_worker": "bg.js" },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["cs.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": { "default_popup": "popup.html", "default_title": "页面类型" }
+}

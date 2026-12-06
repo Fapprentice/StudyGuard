@@ -1,0 +1,139 @@
+/* StudyGuard 3.1 模块化工具抽屉样式（与 host3 原生 Zen Mode 协同） */
+body.zen-mode .sg31-dock {
+  opacity: 0.45;
+  transition: opacity 0.2s ease;
+}
+body.zen-mode .sg31-dock:hover {
+  opacity: 1;
+}
+
+.sg31-dock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.sg31-pill {
+  border: 1px solid var(--hairline, rgba(24, 24, 27, 0.12));
+  background: var(--surface-subtle, #faf9f5);
+  color: var(--ink, #18181b);
+  border-radius: 999px;
+  padding: 5px 11px;
+  cursor: pointer;
+  font-weight: 600;
+  transition: all 0.15s ease;
+}
+
+.sg31-pill:hover {
+  border-color: var(--gold, #b88a3e);
+  background: var(--gold-soft, rgba(184, 138, 62, 0.12));
+}
+
+.sg31-pill.active {
+  background: var(--ink, #18181b);
+  color: var(--surface, #fff);
+  border-color: var(--ink, #18181b);
+}
+
+.sg31-modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(16, 16, 18, 0.56);
+  backdrop-filter: blur(4px);
+  z-index: 9500;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.sg31-modal-mask.open {
+  display: flex;
+}
+
+.sg31-modal {
+  width: min(760px, 95vw);
+  max-height: 86vh;
+  overflow: auto;
+  background: var(--surface, #fff);
+  color: var(--ink, #18181b);
+  border: 1px solid var(--hairline-strong, rgba(24, 24, 27, 0.16));
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg, 0 18px 44px rgba(0, 0, 0, 0.22));
+  padding: 20px 22px;
+}
+
+.sg31-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hairline, rgba(24, 24, 27, 0.1));
+  margin-bottom: 14px;
+}
+
+.sg31-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.sg31-card {
+  background: var(--surface-subtle, #faf9f5);
+  border: 1px solid var(--hairline, rgba(24, 24, 27, 0.1));
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+
+.sg31-input, .sg31-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--hairline-strong, rgba(24, 24, 27, 0.18));
+  border-radius: 8px;
+  background: var(--surface, #fff);
+  color: var(--ink, #18181b);
+  padding: 8px 10px;
+  font-size: 13px;
+  margin: 6px 0 10px;
+}
+
+.sg31-textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.sg31-btn {
+  border: 1px solid var(--hairline-strong, rgba(24, 24, 27, 0.18));
+  background: var(--ink, #18181b);
+  color: var(--surface, #fff);
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sg31-btn.secondary {
+  background: var(--surface, #fff);
+  color: var(--ink, #18181b);
+}
+
+.sg31-muted {
+  color: var(--muted, #76767f);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.sg31-code {
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  background: var(--surface-2, #f4f2ec);
+  padding: 8px 10px;
+  border-radius: 8px;
+  word-break: break-all;
+}

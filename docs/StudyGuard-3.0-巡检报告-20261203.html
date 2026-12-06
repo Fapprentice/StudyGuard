@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>StudyGuard 3.0 巡检报告 · 2026-12-03</title>
+<style>
+:root{
+  --bg:#f5f7fa; --panel:#fff; --ink:#1c2431; --ink2:#4d5a6d; --ink3:#8794a6;
+  --line:#e3e8ef; --line2:#eef2f7; --brand:#2f4fd8; --brand-l:#eef2ff;
+  --p0:#d92d20; --p0-l:#fef3f2; --p1:#e47a1f; --p1-l:#fff7ed;
+  --p2:#b7950b; --p2-l:#fefce8; --ok:#0f9d58; --ok-l:#ecfdf3;
+  --sh:0 1px 2px rgba(16,24,40,.05),0 4px 16px rgba(16,24,40,.06);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  font-size:15px;line-height:1.68;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1000px;margin:0 auto;padding:0 24px 72px}
+.hero{background:linear-gradient(135deg,#1e2a52 0%,#2f4fd8 62%,#3f74e8 100%);color:#fff;
+  border-radius:0 0 28px 28px;padding:42px 0 38px;margin-bottom:28px;position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;right:-80px;top:-100px;width:360px;height:360px;border-radius:50%;
+  background:radial-gradient(circle,rgba(255,255,255,.15),transparent 68%)}
+.hero .wrap{padding-bottom:0}
+.eyebrow{font-size:12.5px;letter-spacing:.16em;text-transform:uppercase;opacity:.78;margin-bottom:10px}
+.hero h1{font-size:28px;line-height:1.35;margin:0 0 8px;font-weight:700}
+.hero .sub{font-size:14.5px;opacity:.9;margin:0}
+.meta{display:flex;flex-wrap:wrap;gap:9px;margin-top:20px}
+.meta span{font-size:12.5px;padding:5px 12px;border-radius:999px;background:rgba(255,255,255,.14);
+  border:1px solid rgba(255,255,255,.2)}
+.verdict{display:inline-flex;align-items:center;gap:9px;margin-top:20px;background:rgba(255,255,255,.13);
+  border:1px solid rgba(255,255,255,.28);padding:10px 18px;border-radius:12px;font-size:14.5px;font-weight:600}
+.verdict i{width:9px;height:9px;border-radius:50%;background:#ffce4d;box-shadow:0 0 0 4px rgba(255,206,77,.24)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin-bottom:30px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:15px;padding:16px 17px;box-shadow:var(--sh);position:relative;overflow:hidden}
+.stat::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--c)}
+.stat .k{font-size:12.5px;color:var(--ink3)}
+.stat .v{font-size:27px;font-weight:700;line-height:1.25;margin:2px 0 0;color:var(--c)}
+.stat .d{font-size:12px;color:var(--ink3)}
+h2{font-size:20px;margin:34px 0 6px}
+.lead{color:var(--ink2);font-size:14px;margin:0 0 14px}
+.card{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:14px;
+  padding:16px 18px;margin:13px 0;box-shadow:var(--sh)}
+.card.p0{--c:var(--p0)} .card.p1{--c:var(--p1)} .card.p2{--c:var(--p2)} .card.ok{--c:var(--ok)}
+.ch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px}
+.tag{font-size:11.5px;font-weight:700;padding:2px 9px;border-radius:999px}
+.tag.p0{background:var(--p0-l);color:var(--p0)} .tag.p1{background:var(--p1-l);color:var(--p1)}
+.tag.p2{background:var(--p2-l);color:var(--p2)} .tag.ok{background:var(--ok-l);color:var(--ok)}
+.id{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--ink3)}
+.card h3{font-size:16px;margin:2px 0 10px;line-height:1.5}
+.card dl{margin:0;display:grid;grid-template-columns:56px 1fr;gap:7px 12px;font-size:13.8px;color:var(--ink2)}
+.card dt{font-size:12.5px;color:var(--ink3);padding-top:1px}
+.card dd{margin:0}
+.card dd.act{color:var(--ink);background:var(--line2);border-radius:8px;padding:6px 10px}
+code{font-family:ui-monospace,Consolas,monospace;font-size:12.8px;background:#f2f5f9;color:#2b3a4d;
+  padding:1px 5px;border-radius:5px}
+.logbox{font-family:ui-monospace,Consolas,monospace;font-size:12.3px;background:#0f172a;color:#cbd5e1;
+  border-radius:10px;padding:11px 14px;overflow-x:auto;line-height:1.75;margin:6px 0}
+.logbox b{color:#ffd479;font-weight:600}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;
+  box-shadow:var(--sh);font-size:13.6px}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line2);vertical-align:top}
+th{background:#f8fafc;font-size:12.5px;color:var(--ink2);font-weight:600}
+.ledger{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:var(--sh)}
+.bar{display:flex;height:26px;border-radius:7px;overflow:hidden;margin:12px 0 8px}
+.bar span{display:flex;align-items:center;justify-content:center;font-size:11.5px;color:#fff;white-space:nowrap}
+.bar .b1{background:#4c7cf3}.bar .b2{background:#22b573}.bar .b3{background:#e0533d;opacity:.85}
+.lg{display:flex;flex-wrap:wrap;gap:16px;font-size:12.5px;color:var(--ink2)}
+.lg i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px}
+.note{font-size:12.8px;color:var(--ink3);margin-top:8px}
+@media(max-width:720px){.stats{grid-template-columns:repeat(2,1fr)}.card dl{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="wrap">
+    <div class="eyebrow">StudyGuard 3.0 · 巡检报告</div>
+    <h1>StudyGuard 3.0 运行巡检与问题梳理</h1>
+    <p class="sub">只读检查，未改动任何代码与配置 · 覆盖账本、任务、设备同步、日志四层</p>
+    <div class="meta">
+      <span>检查时间 2026-12-03 11:52</span>
+      <span>守护 PID 55044</span>
+      <span>版本 3.0.0</span>
+      <span>运行 15 小时</span>
+    </div>
+    <div class="verdict"><i></i>结论：系统健康，但「任务派发」与「惩罚强度」错配，正在持续扣额度</div>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="stats">
+    <div class="stat" style="--c:var(--p0)"><div class="k">P0 待处理</div><div class="v">2</div><div class="d">直接影响每日额度</div></div>
+    <div class="stat" style="--c:var(--p1)"><div class="k">P1 待评估</div><div class="v">1</div><div class="d">跨设备账本一致性</div></div>
+    <div class="stat" style="--c:var(--p2)"><div class="k">P2 体验项</div><div class="v">3</div><div class="d">日志 / 成本 / 稳定性</div></div>
+    <div class="stat" style="--c:var(--ok)"><div class="k">本月已罚</div><div class="v">60<small style="font-size:14px">分</small></div><div class="d">12 月前 2 天累计</div></div>
+  </div>
+
+  <h2>账本现状</h2>
+  <p class="lead">数字本身对得上，问题出在结构：基础额度只占三分之二，惩罚吃掉的比例比学习换来的还多。</p>
+  <div class="ledger">
+    <div class="bar">
+      <span class="b1" style="width:46.5%">基础 100 分</span>
+      <span class="b2" style="width:25.6%">兑换 +55</span>
+      <span class="b3" style="width:27.9%">惩罚 −60</span>
+    </div>
+    <div class="lg">
+      <span><i style="background:#4c7cf3"></i>月度基础 100 分钟</span>
+      <span><i style="background:#22b573"></i>学习兑换 +55 分钟</span>
+      <span><i style="background:#e0533d"></i>惩罚扣减 −60 分钟</span>
+      <span><b>剩余 95 分钟</b>（已用 0）</span>
+    </div>
+    <div class="note">兑换比例当前被压在 1:0.5（惩罚期），意味着学 1 分钟只换 0.5 分钟额度，是正常值的四分之一。</div>
+  </div>
+
+  <h2>问题清单</h2>
+  <p class="lead">按影响排序，前两条是同一根因的两头。</p>
+
+  <div class="card p0">
+    <div class="ch"><span class="tag p0">P0</span><span class="id">I-01</span><span class="id" style="margin-left:auto">任务系统</span></div>
+    <h3>随机任务长期无人回填，每天实际只剩 1 条任务</h3>
+    <dl>
+      <dt>现象</dt><dd>每天 23:00 排队的 Agent 随机任务 <code>j5</code>、<code>j6</code>、<code>j7</code> 全部停留在 pending，一次都没被消费。本地固定任务「学习 30 分钟」正常发布，所以每天只有 1 条。</dd>
+      <dt>证据</dt><dd><div class="logbox">TASK-RANDOM-QUEUED,Agent,2026-12-01｜j5<br>TASK-RANDOM-QUEUED,Agent,2026-12-02｜j6<br>TASK-RANDOM-QUEUED,Agent,2026-12-03｜j7<br><b>（无任何 jobs_answer / 回填记录）</b></div></dd>
+      <dt>影响</dt><dd>设计是「固定 + 随机」两条腿，现在只有一条。任务总量减少一半，而惩罚仍按「当日未完成」整条计算。</dd>
+      <dt>改法</dt><dd class="act">二选一：① 让 Agent 定期轮询 <code>jobs_pending</code> 并回填；② 给随机项加本地兜底——到点未回填就从固定池随机取一条，保证每天稳定 2 条。后者不依赖外部，更稳。</dd>
+    </dl>
+  </div>
+
+  <div class="card p0">
+    <div class="ch"><span class="tag p0">P0</span><span class="id">I-02</span><span class="id" style="margin-left:auto">惩罚规则</span></div>
+    <h3>惩罚连续触发，12 月前 2 天已扣 60 分钟</h3>
+    <dl>
+      <dt>现象</dt><dd>连续 4 天任务 0/1，进入「连续第 3 天起追加」档位，每天固定扣 30：压额度 −20 + 连续追加 −10。照此速度，12 月 5 日前后额度就会见底。</dd>
+      <dt>证据</dt><dd><div class="logbox">2026-12-01T16:00,TASK-MISS,压额度 −20；连续第 3 天追加 −10 → <b>扣 30，本月剩 70</b><br>2026-12-02T16:00,TASK-MISS,压额度 −20；连续第 4 天追加 −10 → <b>扣 30，本月剩 85</b></div></dd>
+      <dt>影响</dt><dd>惩罚本意是督促，现在是「越完不成越扣、越扣越没额度学习」的负向螺旋。而且固定任务门槛 30 分钟，对当前实际学习状态偏高。</dd>
+      <dt>改法</dt><dd class="act">三个旋钮任选：① 固定任务降到 15 分钟（先能完成，再谈强度）；② 连续追加封顶（最多 −10 一次，不再叠加）；③ 连续 N 天未完成后改为「冻结兑换比例」而非直接扣池。建议先做 ①，最小改动，当天可见效。</dd>
+    </dl>
+  </div>
+
+  <div class="card p1">
+    <div class="ch"><span class="tag p1">P1</span><span class="id">I-03</span><span class="id" style="margin-left:auto">跨设备账本</span></div>
+    <h3>手机侧 67 分钟用量被「暂停」直接跳过</h3>
+    <dl>
+      <dt>现象</dt><dd>额度暂停期间，手机端积压的用量没有入账，也没有记欠账。</dd>
+      <dt>证据</dt><dd><div class="logbox">MOBILE-PAUSE,,额度已暂停，跳过手机补扣 <b>67 分钟</b><br>MOBILE-PAUSE,,额度已暂停，跳过手机补扣 1 分钟</div></dd>
+      <dt>影响</dt><dd>跨设备账本出现「看不见的消费」。暂停本是临时态，用量却被永久丢弃，账本完整性受损。</dd>
+      <dt>改法</dt><dd class="act">暂停不等于豁免：把跳过部分记为 <code>deferredSec</code>（欠账），恢复后补扣；或在 UI 上明确标注「暂停期间手机用量未计入」。</dd>
+    </dl>
+  </div>
+
+  <div class="card p2">
+    <div class="ch"><span class="tag p2">P2</span><span class="id">I-04</span><span class="id" style="margin-left:auto">日志</span></div>
+    <h3>WATCH-SYNC 每分钟一条，占全部日志 83%</h3>
+    <dl>
+      <dt>数据</dt><dd>日志共 4045 条，其中 <code>WATCH-SYNC</code> 3352 条；其余事件（任务、惩罚、错误）被稀释到很难翻。</dd>
+      <dt>改法</dt><dd class="act">降频为每 10 分钟一条，或只在「设备切换 / 数据变化 / 出错」时记录；保留一个日内汇总计数即可。</dd>
+    </dl>
+  </div>
+
+  <div class="card p2">
+    <div class="ch"><span class="tag p2">P2</span><span class="id">I-05</span><span class="id" style="margin-left:auto">成本</span></div>
+    <h3>人格层每 5 分钟调一次模型，156 次全部判定「不说」</h3>
+    <dl>
+      <dt>数据</dt><dd><code>BRAIN-SILENT</code> 156 条，单次耗时 1.8–2.5 秒；真正的播报（BRAIN-SAY）只有 12 条。</dd>
+      <dt>改法</dt><dd class="act">加沉默退避：连续 N 次判定「不说」后，把检查间隔从 5 分钟拉长到 15/30 分钟；有话可说时再恢复。可省约 80% 调用。</dd>
+    </dl>
+  </div>
+
+  <div class="card p2">
+    <div class="ch"><span class="tag p2">P2</span><span class="id">I-06</span><span class="id" style="margin-left:auto">稳定性</span></div>
+    <h3>设备同步历史超时（已恢复）</h3>
+    <dl>
+      <dt>数据</dt><dd><code>MOBILE-ERROR</code> 23 次、<code>WATCH-ERR</code> 11 次，集中在 12-02，全部是 60 秒级 timeout。今天手机 11:53、手表 06:40 均同步成功，无残留错误。</dd>
+      <dt>改法</dt><dd class="act">暂不处理，观察是否周期性复发；若复发再考虑把 relay 超时从默认值上调到 90 秒并加一次重试。</dd>
+    </dl>
+  </div>
+
+  <h2>已确认正常</h2>
+  <p class="lead">这些项核过数据，不用管。</p>
+  <table>
+    <thead><tr><th style="width:26%">项</th><th>核实结果</th></tr></thead>
+    <tbody>
+      <tr><td>账本算术</td><td>100 + 55 − 60 = 95，与 <code>remainSec 5700</code> 一致，无对不上</td></tr>
+      <tr><td>有效分钟判定</td><td>今日分钟桶为 0、<code>frontSec 0</code>，说明从未进入学习上下文——0 分钟是真实没学，不是误判</td></tr>
+      <tr><td>手表接入</td><td><code>watch-grasslte</code> 已连，161 批数据，最后同步今天 06:40，<code>lastError</code> 为空</td></tr>
+      <tr><td>手机接入</td><td><code>24129pn74c</code> 经 relay <code>lianyue.fun/studyguard</code> 同步，最后 11:53 成功</td></tr>
+      <tr><td>成长系统</td><td>Lv1「初醒宿主」，EXP 145，最强「精力作息」Lv2、最弱「专业技能」Lv1；12-02 年鉴已写入 <code>vault/</code></td></tr>
+      <tr><td>消耗分档</td><td>日常 ×1 / 游戏 ×2 的 charge 规则仍在，未被 3.0 重构破坏</td></tr>
+      <tr><td>跨日结算</td><td>12-01 出现过 22:07 与 00:00 两次结算记录，核对后是分别结算 11-30 与 12-01 两个不同日期，<b>不是重复扣减</b></td></tr>
+    </tbody>
+  </table>
+
+  <h2>建议动作顺序</h2>
+  <table>
+    <thead><tr><th style="width:64px">顺序</th><th style="width:34%">动作</th><th>理由</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>固定任务 30 分钟 → 15 分钟</td><td>改一个配置值，当天就能把「完不成」变成「能完成」，立即止住惩罚螺旋</td></tr>
+      <tr><td>2</td><td>随机任务加本地兜底</td><td>不依赖 Agent 在线，恢复每天 2 条的原始设计</td></tr>
+      <tr><td>3</td><td>连续追加惩罚封顶</td><td>防止月中额度归零导致完全放弃</td></tr>
+      <tr><td>4</td><td>手机欠账记 <code>deferredSec</code></td><td>补上跨设备账本唯一的口径漏洞</td></tr>
+      <tr><td>5</td><td>日志降噪 + 模型退避</td><td>纯体验与成本，随时可做，不影响功能</td></tr>
+    </tbody>
+  </table>
+
+  <p class="note" style="margin-top:22px">本报告基于只读检查：API 快照、<code>guard.log</code> 4045 行、<code>monthly.json</code> / <code>tasks.json</code> / <code>validtime.json</code> 与源码结构阅读。未运行测试、未修改任何文件。</p>
+</div>
+</body>
+</html>

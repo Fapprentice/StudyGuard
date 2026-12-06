@@ -1,0 +1,492 @@
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openDb, upsertUsage, recordBatch, pullUsage, rememberNonce, prune, upsertQuota, getQuota, recordHealth, pullHealth } from './db.mjs';
+import { parseDeviceTokens, verifySignedRequest } from './auth.mjs';
+import { validateIngest, validateDateRange, validateHealth, validateHealthRange } from './validate.mjs';
+
+function json(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function readBody(req, maxBody) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBody) {
+        const err = new Error('body_too_large');
+        err.code = 'body_too_large';
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function authStatus(code) {
+  if (code === 'unauthorized') return 401;
+  if (code === 'bad_request') return 400;
+  return 401;
+}
+
+export function createRelay({
+  db,
+  deviceTokens,
+  pcToken,
+  clockSkewSec = 300,
+  maxBody = 262144,
+  rateLimitPerMin = 180,
+  trustProxy = false,
+  authFailLimit = 15,
+  log = () => {},
+}) {
+  const pendingCommands = [];
+  const rateBuckets = new Map();
+  const authFailBuckets = new Map();
+  const resolveClientIp = (req) => {
+    if (trustProxy) {
+      const realIp = String(req.headers['x-real-ip'] || '').trim();
+      if (realIp) return realIp.slice(0, 64);
+      const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      if (xff) return xff.slice(0, 64);
+    }
+    return String((req.socket && req.socket.remoteAddress) || 'unknown');
+  };
+  const checkAuthThrottle = (ip) => {
+    if (!authFailLimit || authFailLimit <= 0) return true;
+    const b = authFailBuckets.get(ip);
+    if (!b) return true;
+    const now = Date.now();
+    if (b.blockedUntil > now) return false;
+    if (now - b.start >= 5 * 60_000) {
+      authFailBuckets.delete(ip);
+      return true;
+    }
+    return true;
+  };
+  const noteAuthFail = (ip) => {
+    if (!authFailLimit || authFailLimit <= 0) return;
+    const now = Date.now();
+    let b = authFailBuckets.get(ip);
+    if (!b || now - b.start >= 5 * 60_000) {
+      b = { start: now, count: 0, blockedUntil: 0 };
+      authFailBuckets.set(ip, b);
+    }
+    b.count += 1;
+    if (b.count >= authFailLimit) b.blockedUntil = now + 60_000;
+  };
+  const checkRateLimit = (ip) => {
+    if (!rateLimitPerMin || rateLimitPerMin <= 0) return true;
+    const now = Date.now();
+    let b = rateBuckets.get(ip);
+    if (!b || now - b.start >= 60_000) {
+      b = { start: now, count: 0 };
+      rateBuckets.set(ip, b);
+      if (rateBuckets.size > 1000) {
+        for (const [k, v] of rateBuckets) if (now - v.start >= 60_000) rateBuckets.delete(k);
+      }
+    }
+    b.count += 1;
+    return b.count <= rateLimitPerMin;
+  };
+  const pruneCommands = () => {
+    const cutoff = Date.now() - 24 * 3600_000;
+    while (pendingCommands.length && pendingCommands[0].tsMs < cutoff) pendingCommands.shift();
+  };
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://relay.local');
+    const ip = resolveClientIp(req);
+    if (!checkAuthThrottle(ip)) {
+      return json(res, 429, { ok: false, error: 'auth_throttled' });
+    }
+    if (!checkRateLimit(ip)) {
+      return json(res, 429, { ok: false, error: 'rate_limited' });
+    }
+    res.on('finish', () => {
+      if (res.statusCode === 401) noteAuthFail(ip);
+    });
+
+    try {
+      if (req.method === 'GET' && url.pathname === '/healthz') {
+        return json(res, 200, { ok: true, time: new Date().toISOString() });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/v1/ingest') {
+        const deviceId = String(req.headers['x-device-id'] || '').trim();
+        const token = deviceTokens.get(deviceId);
+        let body;
+        try {
+          body = await readBody(req, maxBody);
+        } catch (e) {
+          return json(res, 413, { ok: false, error: e.code || 'read_failed' });
+        }
+        const auth = verifySignedRequest({ req, body, token, deviceId, clockSkewSec });
+        if (!auth.ok) {
+          log('AUTH-FAIL', deviceId || '(no-device)', `${auth.code} token=${token ? 'configured' : 'missing'} sig=${req.headers['x-signature'] ? 'present' : 'missing'}`);
+          return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
+        }
+
+        let payload;
+        try {
+          payload = JSON.parse(body.toString('utf8'));
+        } catch {
+          return json(res, 400, { ok: false, error: 'bad_json' });
+        }
+        const valid = validateIngest(payload);
+        if (!valid.ok) return json(res, 400, { ok: false, error: valid.error });
+
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!rememberNonce(db, deviceId, auth.nonce, auth.timestamp)) {
+            db.exec('ROLLBACK');
+            return json(res, 401, { ok: false, error: 'nonce_reused' });
+          }
+          const fresh = recordBatch(db, valid.batchId, deviceId, valid.rows.length);
+          if (!fresh) {
+            db.exec('COMMIT');
+            return json(res, 200, { ok: true, duplicate: true, accepted: 0, serverTime: new Date().toISOString() });
+          }
+          for (const row of valid.rows) upsertUsage(db, deviceId, valid.epoch, row);
+          db.exec('COMMIT');
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch {}
+          throw e;
+        }
+        log('INGEST', deviceId, `${valid.rows.length} rows batch=${valid.batchId}`);
+        return json(res, 200, {
+          ok: true,
+          duplicate: false,
+          accepted: valid.rows.length,
+          serverTime: new Date().toISOString(),
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/v1/health') {
+        const deviceId = String(req.headers['x-device-id'] || '').trim();
+        const token = deviceTokens.get(deviceId);
+        let body;
+        try {
+          body = await readBody(req, maxBody);
+        } catch (e) {
+          return json(res, 413, { ok: false, error: e.code || 'read_failed' });
+        }
+        const auth = verifySignedRequest({ req, body, token, deviceId, clockSkewSec });
+        if (!auth.ok) {
+          log('AUTH-FAIL', deviceId || '(no-device)', `health ${auth.code}`);
+          return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
+        }
+        let payload;
+        try {
+          payload = JSON.parse(body.toString('utf8'));
+        } catch {
+          return json(res, 400, { ok: false, error: 'bad_json' });
+        }
+        const valid = validateHealth(payload);
+        if (!valid.ok) return json(res, 400, { ok: false, error: valid.error });
+
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!rememberNonce(db, deviceId, auth.nonce, auth.timestamp)) {
+            db.exec('ROLLBACK');
+            return json(res, 401, { ok: false, error: 'nonce_reused' });
+          }
+          const fresh = recordHealth(db, {
+            batchId: valid.batchId,
+            deviceId,
+            capturedAt: valid.capturedAt,
+            payload: valid.payload,
+          });
+          db.exec('COMMIT');
+          log('HEALTH', deviceId, `batch=${valid.batchId} duplicate=${!fresh}`);
+          return json(res, 200, {
+            ok: true,
+            duplicate: !fresh,
+            accepted: fresh ? 1 : 0,
+            serverTime: new Date().toISOString(),
+          });
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch {}
+          throw e;
+        }
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v1/health') {
+        const device = String(url.searchParams.get('device') || req.headers['x-device-id'] || '').trim();
+        const auth = verifySignedRequest({
+          req,
+          body: Buffer.alloc(0),
+          token: pcToken,
+          deviceId: device,
+          clockSkewSec,
+        });
+        if (!auth.ok) {
+          log('AUTH-FAIL', device || '(no-device)', `health-read ${auth.code}`);
+          return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
+        }
+        const now = Date.now();
+        const sinceRaw = String(url.searchParams.get('since') || '');
+        const untilRaw = String(url.searchParams.get('until') || '');
+        const since = Number.isFinite(Date.parse(sinceRaw))
+          ? new Date(Date.parse(sinceRaw)).toISOString()
+          : new Date(now - 7 * 86400000).toISOString();
+        const until = Number.isFinite(Date.parse(untilRaw))
+          ? new Date(Date.parse(untilRaw)).toISOString()
+          : new Date(now + 86400000).toISOString();
+        if (!validateHealthRange(since, until)) return json(res, 400, { ok: false, error: 'bad_range' });
+        const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit')) || 200));
+
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!rememberNonce(db, 'pc', auth.nonce, auth.timestamp)) {
+            db.exec('ROLLBACK');
+            return json(res, 401, { ok: false, error: 'nonce_reused' });
+          }
+          const rows = pullHealth(db, { since, until, device: device || undefined, limit });
+          db.exec('COMMIT');
+          return json(res, 200, { ok: true, rows, serverTime: new Date().toISOString() });
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch {}
+          throw e;
+        }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/v1/quota') {
+        const deviceId = String(req.headers['x-device-id'] || '').trim();
+        let body;
+        try {
+          body = await readBody(req, maxBody);
+        } catch (e) {
+          return json(res, 413, { ok: false, error: e.code || 'read_failed' });
+        }
+        const auth = verifySignedRequest({ req, body, token: pcToken, deviceId, clockSkewSec });
+        if (!auth.ok) {
+          log('AUTH-FAIL', deviceId || '(no-device)', `quota ${auth.code}`);
+          return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
+        }
+        let payload;
+        try {
+          payload = JSON.parse(body.toString('utf8'));
+        } catch {
+          return json(res, 400, { ok: false, error: 'bad_json' });
+        }
+        if (!payload || typeof payload.quota !== 'object' || payload.quota === null) {
+          return json(res, 400, { ok: false, error: 'bad_quota' });
+        }
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!rememberNonce(db, 'pc', auth.nonce, auth.timestamp)) {
+            db.exec('ROLLBACK');
+            return json(res, 401, { ok: false, error: 'nonce_reused' });
+          }
+          const updatedAt = upsertQuota(db, deviceId, payload.quota);
+          db.exec('COMMIT');
+          return json(res, 200, { ok: true, updatedAt, serverTime: new Date().toISOString() });
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch {}
+          throw e;
+        }
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v1/quota') {
+        const device = String(url.searchParams.get('device') || req.headers['x-device-id'] || '').trim();
+        const auth = verifySignedRequest({
+          req,
+          body: Buffer.alloc(0),
+          token: deviceTokens.get(device),
+          deviceId: device,
+          clockSkewSec,
+        });
+        if (!auth.ok) {
+          log('AUTH-FAIL', device || '(no-device)', `quota-read ${auth.code}`);
+          return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
+        }
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!rememberNonce(db, `device-quota:${device}`, auth.nonce, auth.timestamp)) {
+            db.exec('ROLLBACK');
+            return json(res, 401, { ok: false, error: 'nonce_reused' });
+          }
+          const state = getQuota(db, device);
+          db.exec('COMMIT');
+          if (!state) return json(res, 404, { ok: false, error: 'no_quota' });
+          return json(res, 200, { ok: true, quota: state.quota, updatedAt: state.updatedAt, serverTime: new Date().toISOString() });
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch {}
+          throw e;
+        }
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v1/pull') {
+        const since = String(url.searchParams.get('since') || '');
+        const until = String(url.searchParams.get('until') || '');
+        const device = String(url.searchParams.get('device') || '');
+        const auth = verifySignedRequest({
+          req,
+          body: Buffer.alloc(0),
+          token: pcToken,
+          deviceId: device,
+          clockSkewSec,
+        });
+        if (!auth.ok) {
+          log('AUTH-FAIL', device || '(no-device)', `pull ${auth.code}`);
+          return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
+        }
+        if (!validateDateRange(since, until)) return json(res, 400, { ok: false, error: 'bad_range' });
+
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!rememberNonce(db, 'pc', auth.nonce, auth.timestamp)) {
+            db.exec('ROLLBACK');
+            return json(res, 401, { ok: false, error: 'nonce_reused' });
+          }
+          const rows = pullUsage(db, { since, until, device: device || undefined });
+          db.exec('COMMIT');
+          return json(res, 200, { ok: true, rows, serverTime: new Date().toISOString() });
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch {}
+          throw e;
+        }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/v1/command') {
+        let rawBody;
+        try {
+          rawBody = await readBody(req, maxBody);
+        } catch (e) {
+          return json(res, 413, { ok: false, error: e.code || 'read_failed' });
+        }
+        const device = String(req.headers['x-device-id'] || '').trim();
+        const auth = verifySignedRequest({
+          req,
+          body: rawBody,
+          token: deviceTokens.get(device),
+          deviceId: device,
+          clockSkewSec,
+        });
+        if (!auth.ok) {
+          log('AUTH-FAIL', device || '(no-device)', `command ${auth.code}`);
+          return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
+        }
+        let body;
+        try { body = JSON.parse(rawBody.toString('utf8')); } catch { return json(res, 400, { ok: false, error: 'bad_json' }); }
+        const action = String(body.action || '').trim();
+        if (!action || action.length > 64 || !/^[a-z0-9_:-]+$/i.test(action)) {
+          return json(res, 400, { ok: false, error: 'invalid_action' });
+        }
+        const payloadObj = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : {};
+        if (JSON.stringify(payloadObj).length > 8192) {
+          return json(res, 400, { ok: false, error: 'payload_too_large' });
+        }
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!rememberNonce(db, device, auth.nonce, auth.timestamp)) {
+            db.exec('ROLLBACK');
+            return json(res, 401, { ok: false, error: 'nonce_reused' });
+          }
+          db.exec('COMMIT');
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch {}
+          throw e;
+        }
+        pruneCommands();
+        const cmd = {
+          id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+          device,
+          action,
+          payload: payloadObj,
+          ts: new Date().toISOString(),
+          tsMs: Date.now(),
+        };
+        pendingCommands.push(cmd);
+        if (pendingCommands.length > 50) pendingCommands.shift();
+        return json(res, 200, { ok: true, id: cmd.id, action: cmd.action });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/v1/commands') {
+        const auth = verifySignedRequest({
+          req,
+          body: Buffer.alloc(0),
+          token: pcToken,
+          deviceId: 'pc',
+          clockSkewSec,
+        });
+        if (!auth.ok) {
+          log('AUTH-FAIL', 'pc', `commands ${auth.code}`);
+          return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
+        }
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!rememberNonce(db, 'pc', auth.nonce, auth.timestamp)) {
+            db.exec('ROLLBACK');
+            return json(res, 401, { ok: false, error: 'nonce_reused' });
+          }
+          db.exec('COMMIT');
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch {}
+          throw e;
+        }
+        pruneCommands();
+        const commands = pendingCommands.splice(0, pendingCommands.length).map(({ tsMs, ...rest }) => rest);
+        return json(res, 200, { ok: true, commands, serverTime: new Date().toISOString() });
+      }
+
+      return json(res, 404, { ok: false, error: 'not_found' });
+    } catch (e) {
+      log('ERROR', '', e && e.message ? e.message : String(e));
+      return json(res, 500, { ok: false, error: 'server_error' });
+    }
+  });
+  server.requestTimeout = 15000;
+  server.headersTimeout = 10000;
+  server.keepAliveTimeout = 5000;
+  return server;
+}
+
+export function relayFromEnv(env = process.env) {
+  const dbFile = path.resolve(env.RELAY_DB || './data/relay.sqlite');
+  const db = openDb(dbFile);
+  const retentionDays = Math.max(1, Number(env.RELAY_RETENTION_DAYS) || 45);
+  const clockSkewSec = Math.max(30, Number(env.RELAY_CLOCK_SKEW_SEC) || 300);
+  prune(db, retentionDays, clockSkewSec);
+  const deviceTokens = parseDeviceTokens(env.RELAY_DEVICE_TOKENS || '');
+  const pcToken = String(env.RELAY_PC_TOKEN || '');
+  const server = createRelay({
+    db,
+    deviceTokens,
+    pcToken,
+    clockSkewSec,
+    maxBody: Math.max(1024, Number(env.RELAY_MAX_BODY) || 262144),
+    trustProxy: env.RELAY_TRUST_PROXY === '1' || env.RELAY_TRUST_PROXY === 'true',
+    log: (...a) => console.log(new Date().toISOString(), ...a),
+  });
+  return { server, db, port: Number(env.RELAY_PORT) || 8787, host: env.RELAY_HOST || '127.0.0.1', retentionDays, clockSkewSec };
+}
+
+function start() {
+  const { server, db, port, host, retentionDays, clockSkewSec } = relayFromEnv();
+  server.listen(port, host, () => {
+    console.log(`StudyGuard relay listening on http://${host}:${port}`);
+    const timer = setInterval(() => prune(db, retentionDays, clockSkewSec), 24 * 3600 * 1000);
+    timer.unref();
+  });
+  server.on('error', (e) => {
+    console.error(`relay 启动失败：${e.message}`);
+    process.exit(1);
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  start();
+}

@@ -1,0 +1,54 @@
+# Dependencies & Build outputs
+node_modules/
+build/
+*.log
+
+# Android build caches & debug APKs
+android/.gradle/
+android/**/build/
+android/local.properties
+
+# Runtime data files (app-guard local fallback)
+app-guard/.master.dpapi
+app-guard/state.json
+app-guard/pagestate.json
+app-guard/pagecache.json
+app-guard/pageoverride.json
+app-guard/unlock.json
+app-guard/focus.json
+app-guard/agent.json
+app-guard/mobile.json
+app-guard/mobile-state.json
+app-guard/watch-state.json
+app-guard/mijia.json
+app-guard/obsidian-bridge.json
+app-guard/devices.json
+app-guard/quests.json
+app-guard/profile.json
+app-guard/study.json
+app-guard/system.json
+app-guard/tasks.json
+app-guard/task-dispatch.json
+app-guard/task-plan.json
+app-guard/validtime.json
+app-guard/jobs.json
+app-guard/monthly.json
+app-guard/evolution-state.json
+app-guard/evolution-log.jsonl
+app-guard/learning-path.json
+app-guard/ai-autopilot.json
+app-guard/ledger-events.jsonl
+app-guard/quota-audit.jsonl
+app-guard/backups/
+app-guard/vault/
+app-guard/*.tmp.*
+
+# Relay runtime DB
+relay/*.sqlite
+relay/*.sqlite-wal
+relay/*.sqlite-shm
+relay/data/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

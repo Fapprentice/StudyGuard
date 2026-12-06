@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 强制云端 Relay 域名始终走 HTTPS，防止中间人降级攻击 -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">lianyue.fun</domain>
+    </domain-config>
+    <!-- 允许本机局域网电脑 IP 直连（如 http://192.168.x.x:39100 蓝牙传感器桥接） -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -1,0 +1,231 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { fsrsRetention, dreyfusStageOf, computeFlowChannel, computeCalibration, computeActiveBuffs } from './growth-science.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+test('growth-science pure unit checks (FSRS, Dreyfus, Flow, Calibration)', () => {
+  assert.ok(fsrsRetention(0, 2) === 1);
+  assert.ok(fsrsRetention(9, 2) < fsrsRetention(1, 2));
+  assert.equal(dreyfusStageOf(1).name, '初窥门径');
+  assert.equal(dreyfusStageOf(20).name, '宗师境');
+  assert.equal(computeFlowChannel({ artifacts: [] }, { code: 'low-energy' }, { streak: 0 }).zone, 'overload');
+  const cal = computeCalibration({
+    artifacts: [
+      { status: 'verified', estMin: 20, durationMin: 30 },
+      { status: 'verified', estMin: 20, durationMin: 30 },
+    ],
+  });
+  assert.equal(cal.biasRatio, 1.5);
+  assert.ok(cal.label.includes('偏乐观'));
+  const estimatedBuff = computeActiveBuffs({
+    readiness: { score: 90 },
+    flowChannel: { zone: 'flow' },
+  }).list[0];
+  assert.equal(estimatedBuff.name, '状态估算奖励加成');
+  assert.match(estimatedBuff.desc, /仅增加本系统 EXP 奖励 10%/);
+});
+
+test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilot action, SSE, ext origin)', async () => {
+  const oldExtId = process.env.STUDYGUARD_EXTENSION_ID;
+  const oldExtOrigin = process.env.STUDYGUARD_EXTENSION_ORIGIN;
+  process.env.STUDYGUARD_EXTENSION_ID = 'abcdefghijklmnop';
+  process.env.STUDYGUARD_EXTENSION_ORIGIN = 'chrome-extension://abcdefghijklmnop';
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sg-api-e2e-'));
+  const testConfig = JSON.parse(readFileSync(path.join(HERE, 'config.json'), 'utf8'));
+  testConfig.page = { ...testConfig.page, t2: { provider: 'strata', protocol: 'openai', baseUrl: 'http://127.0.0.1:1/v1', model: 'offline-test-model' } };
+  writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(testConfig));
+  const port = 39287;
+  const base = `http://127.0.0.1:${port}`;
+  const proc = spawn(process.execPath, [path.join(HERE, 'guard.mjs'), '--ui', String(port)], {
+    env: { ...process.env, GUARD_DATA_DIR: dataDir },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+
+  try {
+    // 等待本地 HTTP 端口就绪
+    let ready = false;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const r = await fetch(`${base}/api/growth/selfcheck`);
+        if (r.ok) { ready = true; break; }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(ready, true, 'guard.mjs HTTP server did not start in time');
+
+    // 1. Selfcheck + Backup
+    const sc = await (await fetch(`${base}/api/growth/selfcheck`)).json();
+    assert.equal(sc.ok, true);
+    assert.equal(sc.checks.ledger.ok, true);
+    assert.equal(sc.checks.backup.ok, true);
+
+    // 2. Dashboard returns full scientific & autopilot payload
+    const dash = await (await fetch(`${base}/api/growth/dashboard`)).json();
+    assert.equal(dash.ok, true);
+    assert.ok(dash.flowChannel && dash.readiness && dash.autopilot && dash.nextBestAction);
+
+    const sessionResponse = await fetch(`${base}/api/growth/session/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: dash.quests.main[0].id, durationMin: 30 }),
+    });
+    assert.equal(sessionResponse.status, 200);
+    const session = (await sessionResponse.json()).session;
+    assert.equal(Date.parse(session.endAt) - Date.parse(session.startedAt), 30 * 60_000);
+    await fetch(`${base}/api/growth/session/stop`, { method: 'POST' });
+
+    const feynmanAsk = await (await fetch(`${base}/api/growth/feynman/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ title: 'TCP 三次握手与四次挥手' }),
+    })).json();
+    assert.equal(feynmanAsk.ok, true);
+    assert.equal(feynmanAsk.usedAi, false);
+    assert.match(feynmanAsk.question, /TCP 三次握手与四次挥手/);
+
+    const feynmanResponse = await fetch(`${base}/api/growth/feynman/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({
+        title: 'TCP 三次握手与四次挥手',
+        question: '三次握手确认双方发送和接收能力正常，避免失效连接请求导致资源浪费；四次挥手因为全双工需要分别关闭两个方向。',
+        answer: '三次握手是为了确认双方发送和接收能力都正常，防止失效连接浪费资源；全双工所以挥手需要四次分别关闭。',
+      }),
+    });
+    assert.equal(feynmanResponse.status, 200);
+    const feynman = await feynmanResponse.json();
+    assert.equal(feynman.ok, true);
+    assert.equal(feynman.offline, true);
+    assert.equal(feynman.verdict, 'pass');
+    assert.match(feynman.feedback, /离线概念核验通过/);
+    const weakFeynman = await (await fetch(`${base}/api/growth/feynman/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({
+        title: 'TCP 三次握手与四次挥手',
+        question: '三次握手确认双方发送和接收能力正常，避免失效连接请求导致资源浪费；四次挥手因为全双工需要分别关闭两个方向。',
+        answer: '不太记得了好像跟网络有关',
+      }),
+    })).json();
+    assert.equal(weakFeynman.verdict, 'retry');
+    assert.equal(weakFeynman.offline, true);
+
+    const invalidSessionResponse = await fetch(`${base}/api/growth/session/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: dash.quests.main[0].id, durationMin: 0 }),
+    });
+    assert.equal(invalidSessionResponse.status, 400);
+
+    // 3. Agentic Copilot executes natural-language create_quest with semantic routing
+    const chat = await (await fetch(`${base}/api/growth/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '把去公园跑步拉伸 20 分钟加入今日主线' }),
+    })).json();
+    assert.equal(chat.ok, true);
+    assert.equal(chat.actionTaken.type, 'create_quest');
+
+    // 4. Chrome extension origin can honor If-Then protocol via JITAI
+    const protoId = dash.protocols[0].id;
+    const hit = await (await fetch(`${base}/api/growth/protocols/hit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'chrome-extension://abcdefghijklmnop' },
+      body: JSON.stringify({ id: protoId }),
+    })).json();
+    assert.equal(hit.ok, true);
+    assert.equal(hit.rewardExp, 15);
+
+    // 5. Markdown Almanac export returns valid YAML frontmatter
+    const mdRes = await fetch(`${base}/api/growth/export/markdown`);
+    assert.equal(mdRes.status, 200);
+    const mdText = await mdRes.text();
+    assert.ok(mdText.startsWith('---'));
+    assert.ok(mdText.includes('StudyGuard'));
+
+    // 6. SSE /api/growth/stream connects and emits ready event
+    const ac = new AbortController();
+    const sseRes = await fetch(`${base}/api/growth/stream`, { signal: ac.signal });
+    assert.equal(sseRes.status, 200);
+    assert.ok((sseRes.headers.get('content-type') || '').includes('text/event-stream'));
+    const reader = sseRes.body.getReader();
+    const { value } = await reader.read();
+    const chunk = Buffer.from(value).toString('utf8');
+    assert.ok(chunk.includes('event: ready'));
+    ac.abort();
+
+    // 7. Full 3.0 novel-system telemetry fields & CSRF origin guard + Shop/Epiphany HTTP round-trip
+    const dash2 = await (await fetch(`${base}/api/growth/dashboard`)).json();
+    assert.ok(dash2.trajectorySandbox && dash2.trajectorySandbox.branches.length === 3);
+    assert.ok(dash2.relapseRadar && typeof dash2.relapseRadar.hazardScore === 'number');
+    assert.ok(dash2.archetype && dash2.archetype.skillTree.length === 3);
+    assert.ok(dash2.cognitiveFingerprint && dash2.cognitiveFingerprint.laws.length === 3);
+    assert.ok(dash2.dopamineBaseline && typeof dash2.dopamineBaseline.score === 'number');
+    assert.ok(dash2.dormancy && typeof dash2.dormancy.dormant === 'boolean');
+
+    // Cross-origin CSRF must be rejected with 403
+    const evilShop = await fetch(`${base}/api/growth/shop/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ title: '恶意奖励', costCoins: 5 }),
+    });
+    assert.equal(evilShop.status, 403);
+    const evilEpi = await fetch(`${base}/api/growth/epiphany/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ conceptA: 'A', conceptB: 'B', insightNote: '这是一条跨站伪造的测试洞察记录' }),
+    });
+    assert.equal(evilEpi.status, 403);
+
+    // Legitimate local HTTP round-trip: epiphany earns +25 coins, shop add & delete succeed
+    const epiRes = await (await fetch(`${base}/api/growth/epiphany/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({
+        conceptA: '微服务网关',
+        conceptB: '遗忘曲线',
+        attrA: 'craft',
+        attrB: 'output',
+        insightNote: '把流量背压思想迁移到间隔复习队列中，避免认知过载',
+      }),
+    })).json();
+    assert.equal(epiRes.ok, true);
+    assert.equal(epiRes.rewardExp, 45);
+    assert.equal(epiRes.rewardCoins, 25);
+
+    const addedShop = await (await fetch(`${base}/api/growth/shop/add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ title: '一杯冰美式', costCoins: 20 }),
+    })).json();
+    assert.equal(addedShop.ok, true);
+    const redeemed = await (await fetch(`${base}/api/growth/shop/redeem`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ id: addedShop.item.id }),
+    })).json();
+    assert.equal(redeemed.ok, true);
+    assert.equal(redeemed.coins, epiRes.coins - 20);
+    const deletedShop = await (await fetch(`${base}/api/growth/shop/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ id: addedShop.item.id }),
+    })).json();
+    assert.equal(deletedShop.ok, true);
+  } finally {
+    if (oldExtId === undefined) delete process.env.STUDYGUARD_EXTENSION_ID;
+    else process.env.STUDYGUARD_EXTENSION_ID = oldExtId;
+    if (oldExtOrigin === undefined) delete process.env.STUDYGUARD_EXTENSION_ORIGIN;
+    else process.env.STUDYGUARD_EXTENSION_ORIGIN = oldExtOrigin;
+    try { proc.kill('SIGKILL'); } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+    try { rmSync(dataDir, { recursive: true, force: true }); } catch {}
+  }
+});

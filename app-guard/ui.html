@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>应用额度控制台</title>
+<style>
+  :root{
+    --bg:#0e1116; --card:#161b24; --card2:#1c2230; --line:#252c3a;
+    --fg:#e8ecf3; --sub:#8b95a7; --dim:#5b6478;
+    --accent:#5aa0ff; --ok:#4ade80; --warn:#f5b544; --danger:#ff6e6e;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font-family:"Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;font-size:14px;line-height:1.5}
+  .wrap{max-width:1080px;margin:0 auto;padding:24px 20px 60px}
+
+  header{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+  h1{margin:0;font-size:19px;font-weight:600;letter-spacing:.5px}
+  .meta{font-size:12px;color:var(--dim)}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px}
+
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:16px}
+  .quotaTop{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+  .big{font-size:40px;font-weight:700;letter-spacing:-1px;font-variant-numeric:tabular-nums}
+  .unit{font-size:14px;color:var(--sub);margin-left:4px}
+  .of{color:var(--dim);font-size:13px}
+  .bar{height:8px;background:#0b0e13;border-radius:6px;overflow:hidden;margin:14px 0 10px}
+  .bar > i{display:block;height:100%;width:0;border-radius:6px;
+    background:linear-gradient(90deg,#3d7bd6,#5aa0ff);transition:width .5s ease}
+  .bar.warn > i{background:linear-gradient(90deg,#c9922f,#f5b544)}
+  .bar.over > i{background:linear-gradient(90deg,#c94a4a,#ff6e6e)}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+  .chip{font-size:12px;padding:3px 10px;border-radius:20px;background:var(--card2);
+    color:var(--sub);border:1px solid var(--line)}
+  .chip b{color:var(--fg);font-weight:600}
+  .chip.on{color:var(--ok);border-color:#2a4a35}
+  .chip.hot{color:var(--warn);border-color:#4a3a1a}
+
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+  button{font:inherit;cursor:pointer;border-radius:9px;padding:8px 16px;border:1px solid var(--line);
+    background:var(--card2);color:var(--fg);transition:.15s}
+  button:hover{background:#232b3a;border-color:#323c4f}
+  button.primary{background:#22406b;border-color:#2f5490;color:#cfe2ff}
+  button.primary:hover{background:#284c7e}
+  button.ghost{background:transparent}
+  button:disabled{opacity:.4;cursor:not-allowed}
+
+  .tabs{display:flex;gap:6px;margin:0 0 14px;flex-wrap:wrap}
+  .tab{padding:6px 14px;border-radius:8px;background:transparent;border:1px solid transparent;
+    color:var(--sub);font-size:13px}
+  .tab:hover{color:var(--fg);background:var(--card2)}
+  .tab.active{background:var(--card);border-color:var(--line);color:var(--fg)}
+
+  .list{display:grid;gap:10px}
+  .app{display:flex;align-items:center;gap:14px;background:var(--card);border:1px solid var(--line);
+    border-radius:12px;padding:12px 16px;transition:.15s}
+  .app:hover{border-color:#33405a;background:var(--card2)}
+  .avatar{width:36px;height:36px;border-radius:9px;flex:0 0 36px;display:flex;align-items:center;
+    justify-content:center;font-weight:700;font-size:15px;background:#232c3d;color:#a9c4e8}
+  .app.count .avatar{background:#3a2230;color:#ff9aa8}
+  .info{min-width:0;flex:1}
+  .name{font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .sub{font-size:12px;color:var(--dim);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .badge{font-size:11px;padding:1px 7px;border-radius:5px;font-weight:400}
+  .b-count{background:#3a2230;color:#ff9aa8}
+  .b-white{background:#1e3a2b;color:#7ee0a3}
+  .b-sys{background:#233040;color:#8fb6e0}
+  .toggle{flex:0 0 auto;font-size:12.5px;padding:6px 14px;border-radius:8px}
+  .toggle.add{border-color:#2f5490;background:#1b2c46;color:#bcd8ff}
+  .toggle.add:hover{background:#22406b}
+  .toggle.del{color:var(--sub)}
+  .toggle.del:hover{color:var(--danger);border-color:#4a2a2a}
+
+  .pgWrap{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .pgTier{font-size:22px;font-weight:700;letter-spacing:.5px;color:var(--dim);min-width:64px}
+  .pgTier.study{color:var(--ok)}
+  .pgTier.entertain{color:#ff8a5b}
+  .pgTier.neutral{color:var(--sub)}
+  .pgTier.stale{opacity:.5}
+  .pgInfo{flex:1;min-width:200px}
+  .pgHost{font-size:13px;color:var(--sub);word-break:break-all}
+  .pgTitle{font-size:13px;color:var(--dim);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pgWhy{font-size:11.5px;color:var(--dim);margin-top:10px;line-height:1.7}
+  .pgVote{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+  .pgVote button{font-size:12.5px;padding:5px 14px;border-radius:8px}
+  .pgVote button.on{border-color:#2f5490;background:#1b2c46;color:#bcd8ff}
+
+  summary{cursor:pointer;font-size:14px;font-weight:600;padding:2px 0;outline:none;list-style:none}
+  summary::-webkit-details-marker{display:none}
+  summary::before{content:'▸';display:inline-block;width:14px;color:var(--dim);transition:.15s}
+  details[open] summary::before{content:'▾'}
+  summary span{font-weight:400;font-size:12px;color:var(--dim);margin-left:8px}
+  .mrow{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
+  .mrow label{flex:0 0 78px;font-size:12.5px;color:var(--sub)}
+  .mrow input,.mrow select{flex:1;min-width:170px;background:#0b0e13;color:var(--fg);
+    border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit;font-size:13px}
+  .mrow input:focus,.mrow select:focus{outline:none;border-color:#3a4a66}
+  .mrow .suffix{font-size:12px;color:var(--dim)}
+  #mTimeout{flex:0 0 90px;min-width:90px}
+  .mrow button{flex:0 0 auto;padding:6px 13px;font-size:12.5px}
+  .mnote{font-size:11.5px;color:var(--dim);margin-top:12px;line-height:1.75}
+  .mnote b{color:var(--warn);font-weight:500}
+  .mres{font-size:12px;margin-left:4px;flex:1;min-width:160px}
+  .mres.ok{color:var(--ok)}
+  .mres.bad{color:var(--danger)}
+  .mres.busy{color:var(--warn)}
+
+  .empty{text-align:center;color:var(--dim);padding:40px 0}
+  footer{margin-top:26px;font-size:12px;color:var(--dim);text-align:center;line-height:1.9}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);opacity:0;
+    background:#232c3d;border:1px solid #33405a;color:var(--fg);padding:10px 18px;border-radius:10px;
+    font-size:13px;transition:.2s;pointer-events:none;z-index:9}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div>
+      <h1>应用额度控制台</h1>
+      <div class="meta" id="metaLine">正在读取…</div>
+    </div>
+    <div class="meta" id="clock"></div>
+  </header>
+
+  <section class="panel">
+    <div class="quotaTop">
+      <div class="big" id="remain">--</div>
+      <div>
+        <div class="of" id="ofLine">共 -- 分钟</div>
+        <div class="of" id="subLine" style="margin-top:2px"></div>
+      </div>
+    </div>
+    <div class="bar" id="bar"><i id="barFill"></i></div>
+    <div class="chips" id="chips"></div>
+    <div class="pgWhy">此备用面板不提供手动加时、暂停或专注控制。Electron 主界面关闭时会隐藏到托盘，守护仍继续运行。</div>
+  </section>
+
+  <section class="panel">
+    <div class="pgWrap">
+      <div class="pgTier" id="pgTier">未上报</div>
+      <div class="pgInfo">
+        <div class="pgHost" id="pgHost">扩展还没连上</div>
+        <div class="pgTitle" id="pgTitle"></div>
+      </div>
+    </div>
+    <div class="pgWhy" id="pgWhy">浏览器前台时按页面类型计费：学习不扣、中性正常、娱乐双倍。</div>
+    <div class="pgVote">
+      <button data-pvote="study">标为学习</button>
+      <button data-pvote="neutral">中性</button>
+      <button data-pvote="entertain">标为娱乐</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <details id="modelBox">
+      <summary>分类模型配置<span id="mSummary">读取中…</span></summary>
+
+      <div class="mrow">
+        <label>提供商</label>
+        <select id="mProvider"></select>
+      </div>
+      <div class="mrow">
+        <label>接口地址</label>
+        <input id="mBase" placeholder="留空用预设" spellcheck="false">
+      </div>
+      <div class="mrow">
+        <label>模型</label>
+        <input id="mModel" list="mModelList" placeholder="留空用预设第一个" spellcheck="false">
+        <datalist id="mModelList"></datalist>
+      </div>
+      <div class="mrow">
+        <label>API Key</label>
+        <input id="mKey" type="password" placeholder="留空表示不修改" spellcheck="false" autocomplete="off">
+        <button id="mClearKey" class="ghost">清除</button>
+      </div>
+      <div class="mrow">
+        <label>超时</label>
+        <input id="mTimeout" type="number" min="1" max="60" step="1">
+        <span class="suffix">秒</span>
+      </div>
+      <div class="mnote" id="mNote"></div>
+      <div class="mrow">
+        <button class="primary" id="mSave">保存</button>
+        <button id="mTest">测试连接</button>
+        <span class="mres" id="mResult"></span>
+      </div>
+    </details>
+  </section>
+
+  <div class="tabs" id="tabs">
+    <button class="tab active" data-f="all">全部</button>
+    <button class="tab" data-f="count">计额度</button>
+    <button class="tab" data-f="allow">已放行</button>
+  </div>
+
+  <div class="list" id="list">
+    <div class="empty">读取中…</div>
+  </div>
+
+  <footer>
+    界面按应用呈现，底层按进程执行。<br>
+    关闭这个页面不影响计时，计时由守护进程负责。
+  </footer>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  var filter = 'all';
+  var last = null;
+
+  function esc(s){
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+  function clockText(){
+    var d = new Date();
+    $('#clock').textContent = pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+  function $(s){ return document.querySelector(s); }
+
+  function fmtMin(sec){
+    sec = Math.max(0, Math.round(sec || 0));
+    var m = Math.floor(sec / 60), s = sec % 60;
+    return m + ':' + pad(s);
+  }
+
+  function toast(msg){
+    var t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._h);
+    t._h = setTimeout(function(){ t.classList.remove('show'); }, 2200);
+  }
+
+  function render(d){
+    last = d;
+    var q = d.quota2 || {};
+    var used = q.usedSec == null ? d.usedSec : q.usedSec;
+    var total = q.totalMin == null ? d.totalSec : q.totalMin * 60;
+    var remain = q.remainSec == null ? d.remainSec : q.remainSec;
+    var pct = total > 0 ? Math.min(100, used / total * 100) : 100;
+
+    $('#remain').innerHTML = fmtMin(remain) + '<span class="unit">可用</span>';
+    var parts = q.baseMin == null ? ['月度账本不可用'] : ['基础 ' + q.baseMin];
+    if (q.carryMin) parts.push('结转 ' + q.carryMin);
+    if (q.earnedMin) parts.push('学习兑换 ' + q.earnedMin);
+    if (q.bonusMin) parts.push('加时 ' + q.bonusMin);
+    if (q.penaltyMin) parts.push('惩罚 −' + q.penaltyMin);
+    if (q.usedMin) parts.push('本月已用 ' + q.usedMin);
+    $('#ofLine').textContent = '已用 ' + fmtMin(used) + ' / 共 ' + Math.round(total / 60) + ' 分钟'
+      + '（' + parts.join(' · ') + '）';
+    $('#subLine').textContent = d.study
+      ? '今日学习记录 ' + d.study.minutes + ' 分｜连击 ' + d.study.streak + ' 天｜兑换比例 1:' + d.study.ratio
+      : (d.mode === 'quota' ? '额度用完后，只有白名单应用还能打开' : '当前是黑名单模式，额度条仅供参考');
+
+    var bar = $('#bar');
+    bar.className = 'bar' + (pct >= 100 ? ' over' : pct >= 80 ? ' warn' : '');
+    $('#barFill').style.width = pct + '%';
+
+    var chips = [];
+    chips.push('<span class="chip"><b>' + d.counts.counting + '</b> 个在计额度</span>');
+    chips.push('<span class="chip on">' + d.groups.filter(function(g){ return g.state !== 'count'; }).length + ' 个放行</span>');
+    if (d.idleSkipping) chips.push('<span class="chip hot">已空闲 ' + Math.round(d.idleSec) + ' 秒，暂停计费</span>');
+    if (d.pausedUntil > d.ts) chips.push('<span class="chip hot">暂停中</span>');
+    if (d.focusUntil > d.ts) chips.push('<span class="chip hot">专注中</span>');
+    if (!d.passwordSet) chips.push('<span class="chip">未设密码，额度用完不会弹加时窗</span>');
+    $('#chips').innerHTML = chips.join('');
+
+    var list = d.groups.filter(function(g){
+      if (filter === 'count') return g.counting;
+      if (filter === 'allow') return !g.counting;
+      return true;
+    });
+
+    if (!list.length){
+      $('#list').innerHTML = '<div class="empty">这个分类下没有应用</div>';
+      return;
+    }
+
+    $('#list').innerHTML = list.map(function(g){
+      var initial = (g.label || '?').trim().charAt(0).toUpperCase();
+      var badge = g.state === 'count'
+        ? '<span class="badge b-count">计额度</span>'
+        : g.state === 'whitelist'
+          ? '<span class="badge b-white">白名单</span>'
+          : '<span class="badge b-sys">系统</span>';
+      var sub = g.names.join(' · ') + (g.procCount > 1 ? '（' + g.procCount + ' 个进程）' : '');
+      var path = g.paths && g.paths.length ? g.paths[0] : (g.names.length ? '未读取到路径，按进程名识别' : '');
+      var btn = '';
+      if (g.state === 'count'){
+        btn = '<button class="toggle add" data-key="' + esc(g.key) + '" data-op="allow">加入白名单</button>';
+      } else if (g.state === 'whitelist'){
+        btn = '<button class="toggle del" data-key="' + esc(g.key) + '" data-op="deny">移出白名单</button>';
+      } else {
+        btn = '<button class="toggle" disabled>系统自动放行</button>';
+      }
+      return '<div class="app ' + (g.counting ? 'count' : '') + '">'
+        + '<div class="avatar">' + esc(initial) + '</div>'
+        + '<div class="info"><div class="name">' + esc(g.label) + badge + '</div>'
+        + '<div class="sub">' + esc(sub) + '</div>'
+        + (path ? '<div class="sub">' + esc(path) + '</div>' : '')
+        + '</div>' + btn + '</div>';
+    }).join('');
+
+    $('#metaLine').innerHTML = '<span class="dot" style="background:var(--ok)"></span>守护运行中 · '
+      + d.counts.windowed + ' 个窗口进程 / ' + d.groups.length + ' 个应用 · 更新于 '
+      + new Date(d.ts).toLocaleTimeString('zh-CN', { hour12: false });
+  }
+
+  function fail(msg){
+    $('#metaLine').innerHTML = '<span class="dot" style="background:var(--danger)"></span>' + esc(msg);
+  }
+
+  function load(){
+    fetch('/api/snapshot', { cache: 'no-store' })
+      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function(d){ if (d && d.error) throw new Error(d.error); render(d); })
+      .catch(function(e){ fail('读不到数据：' + e.message + '（守护进程可能没在跑）'); });
+    loadPage();
+  }
+
+  function pgName(t){
+    return t === 'study' ? '学习' : t === 'neutral' ? '中性' : t === 'entertain' ? '娱乐' : (t || '未知');
+  }
+
+  function loadPage(){
+    fetch('/api/page/current', { cache: 'no-store' })
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        var tierEl = $('#pgTier'), hostEl = $('#pgHost'), titleEl = $('#pgTitle'), whyEl = $('#pgWhy');
+        if (!j || j.enabled === false){
+          tierEl.textContent = '已关闭'; tierEl.className = 'pgTier stale';
+          hostEl.textContent = 'config.json 里 page.enabled 为 false';
+          titleEl.textContent = ''; whyEl.textContent = '';
+          return;
+        }
+        var p = j.page;
+        if (!p){
+          tierEl.textContent = '未上报'; tierEl.className = 'pgTier stale';
+          hostEl.textContent = '扩展没装，或还没打开过网页';
+          titleEl.textContent = ''; whyEl.textContent = '装好 extension 目录后重新打开浏览器即可。';
+          return;
+        }
+        var mult = (j.weights || {})[p.tier];
+        tierEl.textContent = pgName(p.tier);
+        tierEl.className = 'pgTier ' + p.tier + (p.fresh ? '' : ' stale');
+        hostEl.textContent = p.host || '—';
+        titleEl.textContent = p.title || '';
+        if (!p.fresh) titleEl.textContent += '（已过期，按浏览器应用档计；默认 ×' + (j.staleFallbackMult || 1) + '，自定义规则仍生效）';
+        whyEl.textContent = p.fresh
+          ? ('来源 ' + (p.layer || '?') + ' ｜ 倍率 ×' + (mult == null ? 1 : mult))
+          : '分类已过期，旧分类不参与计费；按浏览器应用档计'
+          + ' ｜ ' + (p.ageSec != null ? p.ageSec + ' 秒前' : '')
+          + ' ｜ ' + ((p.reasons || []).join(' / ') || '无');
+        if (p.fresh) whyEl.textContent += ''
+          + ' ｜ ' + (p.ms != null ? p.ms + 'ms' : '缓存')
+          + ' ｜ ' + (p.ageSec != null ? p.ageSec + ' 秒前' : '')
+          + ' ｜ ' + ((p.reasons || []).join(' / ') || '无');
+        document.querySelectorAll('[data-pvote]').forEach(function(b){
+          b.classList.toggle('on', b.getAttribute('data-pvote') === p.tier && p.layer === 'USER');
+        });
+      })
+      .catch(function(){});
+  }
+
+  function vote(tier){
+    fetch('/api/page/current', { cache: 'no-store' })
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        var p = j && j.page;
+        if (!p || !p.host){ toast('还没有页面上报，先打开一个网页'); return; }
+        var cancel = p.layer === 'USER' && p.tier === tier;
+        return fetch('/api/page/vote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host: p.host, tier: cancel ? null : tier })
+        })
+          .then(function(r){ return r.json(); })
+          .then(function(d){ toast((d && d.msg) || '已处理'); loadPage(); });
+      })
+      .catch(function(e){ toast('操作失败：' + e.message); });
+  }
+
+  var MODEL = null;
+
+  function fillProvider(presets, cur){
+    var sel = $('#mProvider');
+    var agent = presets.filter(function(p){ return p.viaAgent; });
+    var cloud = presets.filter(function(p){ return !p.local && !p.viaAgent; });
+    function opt(p){ return '<option value="' + esc(p.key) + '">' + esc(p.label) + '</option>'; }
+    sel.innerHTML = (agent.length ? '<optgroup label="接入的 Agent">' + agent.map(opt).join('') + '</optgroup>' : '')
+      + '<optgroup label="云端 API">' + cloud.map(opt).join('') + '</optgroup>';
+    sel.value = cur;
+  }
+
+  function applyPreset(key){
+    var p = (MODEL && MODEL.providers || []).filter(function(x){ return x.key === key; })[0];
+    if (!p) return;
+    $('#mBase').placeholder = p.viaAgent ? 'Agent 接入不需要' : (p.baseUrl ? ('默认 ' + p.baseUrl) : '必填，例如 https://your-host/v1');
+    $('#mModel').placeholder = p.viaAgent ? '由 Agent 自己的模型决定' : ((p.models && p.models[0]) ? ('默认 ' + p.models[0]) : '必填');
+    $('#mModelList').innerHTML = (p.viaAgent ? [] : (p.models || [])).map(function(m){
+      return '<option value="' + esc(m) + '"></option>';
+    }).join('');
+    var tip = p.note ? esc(p.note) : '';
+    if (p.keyEnv) tip += (tip ? '　' : '') + 'key 也可写成环境变量名 ' + esc(p.keyEnv);
+    if (!p.local && !p.viaAgent) tip += '<br><b>云端 T2 数据流：</b>页面 URL、标题、标签、摘要、H1 和默认最多 700 字正文片段会发送给所选服务商。';
+    if (p.viaAgent) tip += '<br><b>Agent 数据流：</b>这些页面信息会进入本机守护的待处理队列，由已接入的外部 Agent 读取；后续处理取决于该客户端。';
+    tip += '<br>T0/T1 规则本地处理；只有灰区页面才进入 T2。';
+    $('#mNote').innerHTML = tip;
+  }
+
+  function loadModel(){
+    fetch('/api/page/model', { cache: 'no-store' })
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        if (!j || !j.providers) return;
+        MODEL = j;
+        var t = j.t2;
+        fillProvider(j.providers, t.provider);
+        $('#mBase').value = t.baseUrl || '';
+        $('#mModel').value = t.model || '';
+        $('#mTimeout').value = Math.round((t.timeoutMs || 6000) / 1000);
+        $('#mKey').value = '';
+        $('#mKey').placeholder = t.provider === 'agent' ? '不需要' : (t.hasKey ? ('已设置 ' + t.apiKeyMasked + '，留空不修改') : '未设置，留空表示不修改');
+        $('#mSummary').textContent = (j.resolved.label || t.provider) + ' · '
+          + (j.resolved.model || '(未选模型)') + (t.provider === 'agent' ? ' · Agent' : (j.resolved.local ? ' · 本地' : ' · 云端'));
+        applyPreset(t.provider);
+      })
+      .catch(function(){});
+  }
+
+  function modelPayload(){
+    return {
+      provider: $('#mProvider').value,
+      baseUrl: $('#mBase').value.trim(),
+      model: $('#mModel').value.trim(),
+      timeoutMs: Math.round((Number($('#mTimeout').value) || 6) * 1000),
+      apiKey: $('#mKey').value.trim()
+    };
+  }
+
+  function saveModel(){
+    var el = $('#mResult');
+    el.className = 'mres busy';
+    el.textContent = '保存中…';
+    fetch('/api/page/model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(modelPayload())
+    })
+      .then(function(r){ return r.json(); })
+      .then(function(d){ el.className = 'mres ' + (d.ok ? 'ok' : 'bad'); el.textContent = d.msg || ''; loadModel(); })
+      .catch(function(e){ el.className = 'mres bad'; el.textContent = '保存失败：' + e.message; });
+  }
+
+  function testModelConn(){
+    var el = $('#mResult');
+    var payload = modelPayload();
+    el.className = 'mres busy';
+    el.textContent = payload.provider === 'agent' ? '正在检查本机 Agent 队列桥接…' : '正在测试模型连接…';
+    fetch('/api/page/model/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ t2: payload })
+    })
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        if (d.provider === 'agent' && d.ok){
+          el.className = 'mres ok';
+          el.textContent = '本机队列桥接已就绪；此测试不检查外部 Agent 是否在线。';
+        } else if (d.ok){
+          el.className = 'mres ok';
+          el.textContent = '通过 ' + d.ms + 'ms｜判定 ' + d.tier + '｜' + d.model + (d.local ? '（本地）' : '（云端）');
+        } else {
+          el.className = 'mres bad';
+          el.textContent = '失败：' + (d.err || '未知错误');
+        }
+      })
+      .catch(function(e){ el.className = 'mres bad'; el.textContent = '失败：' + e.message; });
+  }
+
+  document.addEventListener('click', function(ev){
+    var tab = ev.target.closest('.tab');
+    if (tab){
+      document.querySelectorAll('.tab').forEach(function(x){ x.classList.remove('active'); });
+      tab.classList.add('active');
+      filter = tab.getAttribute('data-f');
+      if (last) render(last);
+      return;
+    }
+    var btn = ev.target.closest('.toggle[data-op]');
+    if (btn){
+      act(btn.getAttribute('data-op'), { key: btn.getAttribute('data-key') });
+      return;
+    }
+    var pv = ev.target.closest('[data-pvote]');
+    if (pv){
+      vote(pv.getAttribute('data-pvote'));
+    }
+  });
+
+  clockText();
+  setInterval(clockText, 1000);
+  loadModel();
+  if (location.hash === '#model') $('#modelBox').open = true;
+  // 换提供商就把地址和模型清空：留着上一家的模型名会直接报 model not found
+  $('#mProvider').addEventListener('change', function(){
+    $('#mBase').value = '';
+    $('#mModel').value = '';
+    applyPreset(this.value);
+  });
+  $('#mSave').addEventListener('click', saveModel);
+  $('#mTest').addEventListener('click', testModelConn);
+  $('#mClearKey').addEventListener('click', function(){
+    fetch('/api/page/model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clearKey: true })
+    }).then(function(r){ return r.json(); }).then(function(d){
+      var el = $('#mResult');
+      el.className = 'mres ' + (d.ok ? 'ok' : 'bad');
+      el.textContent = d.msg || '';
+      loadModel();
+    });
+  });
+  load();
+  setInterval(load, 3000);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,322 @@
+{
+  "_说明": "mode=quota 时白名单和 Windows 系统进程随便用，其余共用 quota2.monthlyMinutes 月度池；dailyQuotaMinutes 是旧版兼容字段。mode=lock 时用下面的 apps 黑名单。intervalSec 是采样间隔，建议 4~5 秒。idleSkipSec 是「多少秒无操作就暂停计费」，防止挂机烧额度。",
+  "mode": "quota",
+  "intervalSec": 4,
+  "dailyQuotaMinutes": 60,
+  "bonusMinutes": 15,
+  "task": {
+    "_说明": "任务系统使用每日固定任务和Agent随机任务；守护按自动有效学习证据结算奖励和跨日惩罚。",
+    "enabled": true,
+    "autoDispatch": {
+      "enabled": true,
+      "time": "10:00",
+      "_说明": "每日固定任务由守护生成，随机任务由已接入的Agent生成；Agent需轮询待处理作业。"
+    }
+  },
+  "system": {
+    "enabled": true,
+    "exp": {
+      "perStudyMin": 2,
+      "perTaskDone": 30,
+      "perDayMet": 60,
+      "perStreakDay": 10,
+      "dailyCap": 900
+    },
+    "crit": {
+      "chance": 0.15,
+      "mult": 2
+    },
+    "boxEvery": 3,
+    "notify": {
+      "enabled": true,
+      "morningHour": 10,
+      "noonHour": 14,
+      "eveningHour": 20,
+      "lateHour": 22,
+      "entertainWarnMin": 25,
+      "entertainRepeatMin": 30,
+      "quotaWarnPct": 15,
+      "quietStart": 23,
+      "quietEnd": 7,
+      "taunt": true,
+      "tauntEveryMin": 45
+    },
+    "brain": {
+      "enabled": true,
+      "persona": "cold",
+      "provider": "",
+      "protocol": "",
+      "baseUrl": "",
+      "model": "",
+      "apiKey": "",
+      "timeoutMs": 20000,
+      "maxTokens": 200,
+      "temperature": 0.85,
+      "minGapSec": 300,
+      "idleHours": 4,
+      "maxPerHour": 6
+    }
+  },
+  "idleSkipSec": 120,
+  "autoAllowSystem": true,
+  "page": {
+    "_说明": "浏览器前台时按页面类型决定计费倍率。study=0 不扣，neutral=1 正常，entertain=2 双倍。需要装 extension 目录里的扩展",
+    "enabled": true,
+    "staleSec": 150,
+    "cacheMin": 45,
+    "weights": {
+      "study": 0,
+      "neutral": 1,
+      "entertain": 2
+    },
+    "t2": {
+      "enabled": true,
+      "provider": "deepseek",
+      "protocol": "",
+      "baseUrl": "",
+      "model": "deepseek-chat",
+      "apiKey": "",
+      "timeoutMs": 12000,
+      "maxTextChars": 700,
+      "temperature": 0
+    }
+  },
+  "charge": {
+    "_说明": "额度消耗分档：非浏览器程序按精确进程名或 aliases 匹配 rules，命中用 mult 倍率，没命中用 default；需要前缀匹配时显式设 exact:false。日常 1 分钟扣 1，游戏 1 分钟扣 2。浏览器不看这里，仍按 page.weights 判定。",
+    "enabled": true,
+    "default": 1,
+    "gameWarnMin": 30,
+    "rules": [
+      {
+        "name": "游戏",
+        "mult": 2,
+        "exact": true,
+        "match": [
+          "steam",
+          "steamwebhelper",
+          "epicgameslauncher",
+          "wegame",
+          "battle.net",
+          "leagueclient",
+          "league of legends",
+          "riotclient",
+          "valorant",
+          "genshinimpact",
+          "yuanshen",
+          "starrail",
+          "zenlesszonezero",
+          "qqgame",
+          "minecraft",
+          "dota2",
+          "cs2",
+          "pubg"
+        ]
+      }
+    ]
+  },
+  "study": {
+    "_说明": "有效学习分钟按比例兑换到月度额度池。每日计划时长不属于额度规则；exchangeRatio=2 表示学习 1 分钟换 2 分钟额度。",
+    "enabled": true,
+    "exchangeRatio": 2,
+    "streakBonus": [
+      [
+        3,
+        0.1
+      ],
+      [
+        7,
+        0.2
+      ],
+      [
+        14,
+        0.3
+      ]
+    ],
+    "maxStreakBonus": 0.5
+  },
+  "whitelist": [
+    "acrobat",
+    "acrord32",
+    "agent hud",
+    "apikey-gateway-verge",
+    "cc-switch",
+    "chatgpt",
+    "clash verge",
+    "clash-verge",
+    "code",
+    "deepseek harness",
+    "devenv",
+    "drvmgr",
+    "et",
+    "excel",
+    "explorer",
+    "flydigispacestation",
+    "idea64",
+    "notepad",
+    "notepad++",
+    "pixpin",
+    "powerpnt",
+    "pycharm64",
+    "rtkuwp",
+    "sayall-windows-app",
+    "snipaste",
+    "snippingtool",
+    "sumatrapdf",
+    "winword",
+    "workbuddy",
+    "wpp",
+    "wps"
+  ],
+  "whitelistPaths": [],
+  "treeEverySec": 15,
+  "detectRenamed": true,
+  "renamedEverySec": 30,
+  "unlockMinutes": 30,
+  "maxAttempts": 3,
+  "maxUnlocksPerDay": 3,
+  "passwordHash": "",
+  "renamedKeywords": [],
+  "apps": [
+    {
+      "name": "抖音",
+      "match": [
+        "douyin",
+        "douyinlivestream"
+      ]
+    },
+    {
+      "name": "哔哩哔哩",
+      "match": [
+        "bilibili"
+      ]
+    },
+    {
+      "name": "Steam",
+      "match": [
+        "steam",
+        "steamwebhelper"
+      ]
+    },
+    {
+      "name": "英雄联盟",
+      "match": [
+        "leagueclient",
+        "league of legends"
+      ]
+    },
+    {
+      "name": "QQ游戏",
+      "match": [
+        "qqgame"
+      ]
+    },
+    {
+      "name": "原神",
+      "match": [
+        "yuanshen",
+        "genshinimpact"
+      ]
+    }
+  ],
+  "quota2": {
+    "_说明": "v2 月度额度池：每月 100 分钟，学习 1:2 兑换，非学习消费扣池，月末清零。",
+    "monthlyMinutes": 100,
+    "carryOver": false,
+    "dayCapMinutes": 0,
+    "workTracked": false,
+    "exchangeRatio": 2,
+    "ratioMax": 4,
+    "validMinute": {
+      "enabled": true,
+      "minInputsPerMin": 2,
+      "requirePageActive": true,
+      "sessionMaxMin": 45,
+      "sessionRestMin": 5,
+      "varianceCheck": true
+    },
+    "punish": {
+      "ratioDropTo": 0.5,
+      "ratioDropDays": 2,
+      "quotaCutMinutes": 20,
+      "weight": {
+        "ratio": 55,
+        "quota": 45
+      },
+      "maxPerDay": 1,
+      "doubleAfterMissDays": 3
+    }
+  },
+  "mobile": {
+    "enabled": false,
+    "relayBaseUrl": "",
+    "device": "",
+    "publishDevices": [
+      "watch-grasslte"
+    ],
+    "pollSec": 60,
+    "lookbackDays": 2,
+    "timeoutMs": 10000,
+    "crossMonthPolicy": "current",
+    "categories": {
+      "default": "entertainment",
+      "multipliers": {
+        "study": 0,
+        "video": 2,
+        "game": 3,
+        "entertainment": 1
+      },
+      "overrides": {},
+      "rules": [
+        {
+          "category": "study",
+          "exact": true,
+          "match": [
+            "com.duolingo",
+            "com.anki",
+            "org.khanacademy.android"
+          ]
+        },
+        {
+          "category": "video",
+          "exact": true,
+          "match": [
+            "com.google.android.youtube",
+            "com.ss.android.ugc.aweme",
+            "tv.danmaku.bili",
+            "com.tencent.qqlive",
+            "com.youku.phone",
+            "com.instagram.android"
+          ]
+        },
+        {
+          "category": "game",
+          "exact": false,
+          "match": [
+            "com.tencent.tmgp.",
+            "com.miHoYo.",
+            "com.supercell.",
+            "com.roblox.client"
+          ]
+        }
+      ]
+    },
+    "_说明": "Android 用量经云端 relay 回传；分类倍率：学习×0、视频×2、游戏×3、娱乐×1，未命中默认娱乐。token 存在数据目录 mobile.json，不写入本文件。"
+  },
+  "task2": {
+    "_说明": "任务计划由 Agent 生成；此处只配置奖励递减和拒绝惩罚。",
+    "decay": [
+      1,
+      0.7,
+      0.5
+    ],
+    "allowReject": true,
+    "rejectPenalty": 0.3333
+  },
+  "watch": {
+    "enabled": true,
+    "device": "watch-grasslte",
+    "pollSec": 60,
+    "lookbackDays": 7,
+    "timeoutMs": 10000
+  }
+}

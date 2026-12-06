@@ -1,0 +1,14 @@
+{
+  "name": "studyguard-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "StudyGuard 手机用量中转：只做鉴权、去重、累计和查询",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}

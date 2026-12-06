@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>学习系统 v2 · 设计规格</title>
+<style>
+  :root{
+    --bg:#0b0e13; --panel:#141922; --panel2:#1a2029; --line:#242c38;
+    --text:#e6ebf2; --dim:#93a0b4; --muted:#6b7686;
+    --acc:#5b9dff; --acc2:#7c5cff; --ok:#3ddc97; --warn:#ffb84d; --bad:#ff6b6b;
+    --mono:ui-monospace,"Cascadia Code",Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:radial-gradient(1200px 600px at 20% -10%,#17203a 0%,transparent 60%),
+               radial-gradient(900px 500px at 100% 0%,#1d1730 0%,transparent 55%),var(--bg);
+    color:var(--text);
+    font:15px/1.75 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    padding:0 0 80px;
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:0 28px}
+  header{padding:64px 0 42px;border-bottom:1px solid var(--line)}
+  .tag{display:inline-block;font:600 11px/1 var(--mono);letter-spacing:.14em;color:var(--acc);
+       border:1px solid #2b3d5c;background:#101a2a;padding:7px 11px;border-radius:999px;margin-bottom:20px}
+  h1{font-size:38px;line-height:1.2;letter-spacing:-.02em;font-weight:700}
+  h1 em{font-style:normal;background:linear-gradient(90deg,var(--acc),var(--acc2));
+        -webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{color:var(--dim);margin-top:14px;font-size:15px;max-width:720px}
+  .meta{display:flex;gap:22px;flex-wrap:wrap;margin-top:22px;font:12px var(--mono);color:var(--muted)}
+  .meta b{color:var(--dim);font-weight:500}
+
+  h2{font-size:22px;margin:56px 0 8px;letter-spacing:-.01em;display:flex;align-items:center;gap:12px}
+  h2 .n{font:600 12px var(--mono);color:var(--acc);border:1px solid #2b3d5c;background:#101a2a;
+        width:28px;height:28px;border-radius:8px;display:grid;place-items:center;flex:none}
+  h3{font-size:15.5px;margin:26px 0 10px;color:#c9d4e4}
+  p{color:var(--dim);margin:10px 0}
+  p strong{color:var(--text);font-weight:600}
+  .lead{color:var(--dim);font-size:14.5px;margin:6px 0 20px}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin:16px 0}
+  .card.tight{padding:16px 18px}
+
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px}
+  th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:500;font-size:12px;letter-spacing:.04em;
+     background:#11161e;position:sticky;top:0}
+  tr:last-child td{border-bottom:none}
+  td:first-child{white-space:nowrap}
+  code{font:12.5px var(--mono);background:#0e131b;border:1px solid var(--line);
+       padding:1.5px 6px;border-radius:5px;color:#a9c4e8}
+
+  .grid{display:grid;gap:14px}
+  .g2{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+  .g3{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+  .g4{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+
+  .kv{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:15px 16px}
+  .kv .k{font-size:11.5px;color:var(--muted);letter-spacing:.05em;margin-bottom:6px}
+  .kv .v{font:600 20px/1.2 var(--mono);color:var(--text)}
+  .kv .v.sm{font-size:15px}
+  .kv .d{font-size:11.5px;color:var(--muted);margin-top:6px}
+
+  .pill{display:inline-block;font:11.5px var(--mono);padding:2px 8px;border-radius:999px;
+        border:1px solid var(--line);background:#0f141c;color:var(--dim)}
+  .pill.ok{color:var(--ok);border-color:#1d4436;background:#0d1c18}
+  .pill.warn{color:var(--warn);border-color:#4a3a1c;background:#1c1710}
+  .pill.bad{color:var(--bad);border-color:#4a2222;background:#1c1212}
+  .pill.acc{color:var(--acc);border-color:#243b5e;background:#0f1826}
+
+  .flow{display:flex;flex-direction:column;gap:0;margin:18px 0}
+  .step{display:flex;gap:16px;align-items:flex-start;position:relative;padding-bottom:20px}
+  .step:not(:last-child)::before{content:"";position:absolute;left:15px;top:32px;bottom:0;width:1px;background:var(--line)}
+  .step .dot{flex:none;width:31px;height:31px;border-radius:9px;display:grid;place-items:center;
+             font:600 12px var(--mono);background:#101a2a;border:1px solid #2b3d5c;color:var(--acc);z-index:1}
+  .step .body{flex:1;padding-top:2px}
+  .step .t{font-weight:600;font-size:14.5px;margin-bottom:4px}
+  .step .dsc{color:var(--dim);font-size:13px}
+
+  .formula{background:#0e131b;border:1px solid var(--line);border-left:2px solid var(--acc2);
+           border-radius:10px;padding:16px 18px;margin:14px 0;font:13px/2 var(--mono);color:#c6d4e6;overflow-x:auto}
+  .formula .c{color:var(--muted)}
+  .formula b{color:var(--acc);font-weight:600}
+
+  .note{border-left:2px solid var(--warn);background:#1a1611;border-radius:0 10px 10px 0;
+        padding:13px 16px;margin:14px 0;font-size:13.5px;color:#e0d2b8}
+  .note.bad{border-color:var(--bad);background:#1a1214;color:#f0cfcf}
+  .note.ok{border-color:var(--ok);background:#0f1a16;color:#c2e8d8}
+  .note b{color:#fff}
+
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:760px){.cols{grid-template-columns:1fr}}
+
+  ul{margin:8px 0 8px 20px;color:var(--dim);font-size:13.5px}
+  li{margin:5px 0}
+  li strong{color:var(--text)}
+
+  .state{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:16px 0}
+  .node{font:12.5px var(--mono);padding:8px 13px;border-radius:9px;border:1px solid var(--line);background:var(--panel2)}
+  .node.a{color:#8fb8ff;border-color:#2b3d5c}
+  .node.b{color:var(--ok);border-color:#1d4436}
+  .node.c{color:var(--bad);border-color:#4a2222}
+  .node.d{color:var(--warn);border-color:#4a3a1c}
+  .arrow{color:var(--muted);font-size:13px}
+
+  footer{margin-top:70px;padding-top:24px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+  ::selection{background:#2b3d5c;color:#fff}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="tag">DESIGN SPEC · v2</div>
+  <h1>学习系统 <em>v2</em><br>行为计时 · 月度额度池</h1>
+  <p class="sub">从「内容任务 + 每日额度」改为「有效学习时长兑换 + 随机行为挑战 + 月度额度池」。
+     本文仅为规格，不含代码改动。</p>
+  <div class="meta">
+    <span><b>日期</b> 2026-11-26</span>
+    <span><b>状态</b> 待确认后实施</span>
+    <span><b>工程根</b> D:\d\dist</span>
+    <span><b>版本</b> 1.4.6 → 2.0.0</span>
+  </div>
+</header>
+
+<h2><span class="n">01</span>定稿参数</h2>
+<p class="lead">以下 9 条均为你已明确拍板，实施时不再改动。</p>
+
+<div class="grid g3">
+  <div class="kv"><div class="k">基础额度</div><div class="v">100 <span style="font-size:13px;color:var(--muted)">分钟/月</span></div><div class="d">每月 1 日 0 点发放</div></div>
+  <div class="kv"><div class="k">兑换比例</div><div class="v">1 : 2</div><div class="d">学习 1 分钟 → 2 分钟额度</div></div>
+  <div class="kv"><div class="k">工作时段</div><div class="v bad" style="color:var(--bad)">完全不监控</div><div class="d">不计时 · 不统计 · 不扣额度</div></div>
+  <div class="kv"><div class="k">单日消费</div><div class="v">不封顶</div><div class="d">受月度池约束</div></div>
+  <div class="kv"><div class="k">兑换额度有效期</div><div class="v bad" style="color:var(--bad)">不加</div><div class="d">随月度池月末清零</div></div>
+  <div class="kv"><div class="k">任务完成期限</div><div class="v sm">当天 23:59</div><div class="d">无倒计时、不限时段</div></div>
+</div>
+
+<div class="note bad">
+  <b>必须提前认知的两个后果</b><br>
+  ① <b>100 分钟/月 ≈ 每天 3.3 分钟</b>。看一集 40 分钟的剧，需要先学 20 分钟。这个额度极紧，是刻意的。<br>
+  ② <b>单日不封顶 + 兑换额度不过期 + 月末统一清零</b> = 月初猛学 5 小时可换 600 分钟，够用到月底。此时 100 分钟基础额度形同虚设。这是你选的组合，规格按此执行，但需知道它等于「学一天、玩一月」。
+</div>
+
+<h2><span class="n">02</span>额度模型</h2>
+<p class="lead">只有一个池子：<strong>月度额度池</strong>。基础额度、学习兑换、惩罚扣减、消费全部记在同一个池里，月末统一清零。</p>
+
+<div class="formula">
+本月可用 = <b>月基础</b> 100          <span class="c">// 每月 1 日 0 点重置</span>
+        + <b>本月兑换</b> E           <span class="c">// Σ 每段有效学习分钟 × 当时比例</span>
+        − <b>本月已用</b> C           <span class="c">// 非学习、非工作时间的消耗</span>
+        − <b>惩罚扣减</b> P           <span class="c">// 压额度类惩罚</span>
+
+单段兑换 = 有效学习秒 / 60 × (2 + 道具加成)   <span class="c">// 比例上限 4（1:4）</span>
+剩余     = max(0, 本月可用)
+</div>
+
+<div class="cols">
+  <div class="card tight">
+    <h3 style="margin-top:0">池子的生命周期</h3>
+    <ul>
+      <li><strong>1 日 0 点</strong>：池重置为 100，上月余额作废（不结转）</li>
+      <li><strong>月中</strong>：兑换累加，消费累减，任一时刻余额实时可见</li>
+      <li><strong>月末 23:59</strong>：余额清零，生成月度账单（学了多久 / 换到多少 / 用掉多少）</li>
+      <li><strong>余额为 0</strong>：非学习页面直接拦截，只保留「加时窗」（密码临时加时，记录在案）</li>
+    </ul>
+  </div>
+  <div class="card tight">
+    <h3 style="margin-top:0">什么算「消耗」</h3>
+    <ul>
+      <li>在学习白名单之外、且不在「免监控时段」的前台时间</li>
+      <li>工作时段不监控 → <strong>不上报、不计时、不扣额度</strong>（靠「上班模式」开关切出）</li>
+      <li>白名单站点（文档、搜索、工具）不计消耗</li>
+      <li>空闲（120 秒无输入）不计消耗</li>
+      <li><strong>消耗分档</strong>：日常程序 1 分钟扣 1；游戏 1 分钟扣 2（本地客户端按进程名匹配 <code>charge.rules</code>，浏览器网页游戏按「娱乐」页同样 ×2；两边不叠加）</li>
+    </ul>
+  </div>
+</div>
+
+<div class="note">
+  <b>遗留决策：上班模式怎么切？</b> 你说工作完全不监控，但软件无法自动判断「现在在上班」。三个选项：<br>
+  ① 手动开关（托盘一键「上班中」，期间守护不采集、不扣额度）— 推荐，最简单可靠<br>
+  ② 按固定时段自动（如 08:30–17:30，可改）<br>
+  ③ 不处理：上班时不碰这台电脑，自然不会产生数据<br>
+  规格默认按 ①，你若选 ② 我加时段配置。
+</div>
+
+<h2><span class="n">03</span>有效分钟：不打扰的防刷机制</h2>
+<p class="lead">撤掉「随机弹窗确认」，改为只对<strong>有真实交互的分钟</strong>计费。挂机的分钟不产生任何额度。</p>
+
+<div class="flow">
+  <div class="step"><div class="dot">1</div><div class="body">
+    <div class="t">前台焦点判定</div>
+    <div class="dsc">被监控窗口必须处于前台。切走即停表（已有能力）。</div></div></div>
+  <div class="step"><div class="dot">2</div><div class="body">
+    <div class="t">有效输入采样</div>
+    <div class="dsc">该自然分钟内需 <code>≥2 次</code>滚轮 / 点击 / 按键。<b>鼠标单纯移动不算</b>——这是最容易被模拟的信号。</div></div></div>
+  <div class="step"><div class="dot">3</div><div class="body">
+    <div class="t">页面活跃度（扩展侧）</div>
+    <div class="dsc">页面 <code>visibilityState === visible</code>，且该分钟有滚动 / 翻页 / 键入事件。静止页面只计 50%。</div></div></div>
+  <div class="step"><div class="dot">4</div><div class="body">
+    <div class="t">连续会话上限</div>
+    <div class="dsc">连续 45 分钟自动进入 5 分钟休息，休息期不计学时也不扣额度。护眼，不弹窗。</div></div></div>
+  <div class="step"><div class="dot">5</div><div class="body">
+    <div class="t">输入节奏方差检查</div>
+    <div class="dsc">真人输入间隔有抖动；间隔过于均匀（标准差低于阈值）判为脚本，该段降权 50%。</div></div></div>
+  <div class="step"><div class="dot">6</div><div class="body">
+    <div class="t">事后结算</div>
+    <div class="dsc">白天只累计「待结算学时」，当天结束或次日首次打开时一次性结算。时间轴上异常段标红，你可手动剔除。</div></div></div>
+</div>
+
+<div class="note ok">
+  <b>核验理念的转变</b>：从「随时打断你证明你在」改成「你自然就在，晚上自己看一眼」。零打扰，且能覆盖「看书没碰鼠标」这类误判。
+</div>
+
+<h3>界面上必须显示的两个数</h3>
+<table>
+  <tr><th>指标</th><th>含义</th><th>展示位置</th></tr>
+  <tr><td>前台分钟</td><td>学习窗口在前台的总时长</td><td>数据页时间轴</td></tr>
+  <tr><td><strong>有效分钟</strong></td><td>真正计费的时长（兑换依据）</td><td>总览页大字卡片</td></tr>
+  <tr><td>差值</td><td>「前台 40 分钟，有效 12 分钟」——一眼看出挂机损耗</td><td>并列显示，差值标灰</td></tr>
+</table>
+
+<h2><span class="n">04</span>每日任务（当前实现）</h2>
+<p class="lead">截至 2026-11-27，任务规则已改为：守护在派发时间生成一条固定 30 分钟学习任务；外部 Agent 根据近期学习记录与任务情况生成一条 5–30 分钟随机任务。两项只消耗不重叠的自动有效学习分钟，随机项避开前一天，且须在当天 23:00 前回填。旧版 TASK_POOL 设计见下方历史记录，不代表当前实现。</p>
+<h3>旧版随机任务系统（历史设计）</h3>
+<p class="lead">去掉主题。任务只是<strong>行为挑战</strong>，不规定学什么，当天完成即可。</p>
+
+<div class="grid g2">
+  <div class="card tight">
+    <h3 style="margin-top:0">发布规则</h3>
+    <table>
+      <tr><td>数量</td><td>每天 1–3 条，随机</td></tr>
+      <tr><td>时机</td><td>随机时刻，仅在发布窗口内（默认 09:00–22:00）</td></tr>
+      <tr><td>期限</td><td>当天 23:59，无倒计时、无过期提示</td></tr>
+      <tr><td>冷却</td><td>同类任务 24 小时内不重复</td></tr>
+      <tr><td>拒绝</td><td>可拒绝，计 1/3 失败（不直接触发惩罚）</td></tr>
+    </table>
+  </div>
+  <div class="card tight">
+    <h3 style="margin-top:0">奖励递减</h3>
+    <table>
+      <tr><th>当天第几条</th><th>奖励系数</th></tr>
+      <tr><td>第 1 条</td><td>100%</td></tr>
+      <tr><td>第 2 条</td><td>70%</td></tr>
+      <tr><td>第 3 条</td><td>50%</td></tr>
+    </table>
+    <p style="font-size:12.5px;margin-top:8px">目的：防止攒到最后批量刷。奖励形式随机（道具 / 额度），稀有度随连续达标天数浮动。</p>
+  </div>
+</div>
+
+<h3>任务池（无主题 · 行为型）</h3>
+<table>
+  <tr><th>任务</th><th>判定方式</th><th>基础奖励</th></tr>
+  <tr><td>专注 25 分钟不切窗口</td><td>系统计时，无切换记录</td><td>额度 +10 分钟</td></tr>
+  <tr><td>学 20 分钟不碰手机</td><td>有效分钟 ≥20，无解锁记录</td><td>额度 +8 分钟</td></tr>
+  <tr><td>复盘 5 分钟，写 3 行总结</td><td>提交文本 ≥30 字</td><td>道具 ×1</td></tr>
+  <tr><td>清掉一个待办</td><td>手动勾选 + 填一行说明</td><td>道具 ×1</td></tr>
+  <tr><td>连续 3 天达标</td><td>跨日统计</td><td>稀有道具</td></tr>
+  <tr><td>今日不打开娱乐站</td><td>跨日统计</td><td>额度 +15 分钟</td></tr>
+</table>
+
+<h3>状态机</h3>
+<div class="state">
+  <span class="node a">pending 已发布</span><span class="arrow">→</span>
+  <span class="node b">done 已完成</span>
+  <span style="width:20px"></span>
+  <span class="node a">pending</span><span class="arrow">→</span>
+  <span class="node c">missed 跨日未完成</span><span class="arrow">→</span>
+  <span class="node d">触发惩罚抽签</span>
+</div>
+<p style="font-size:13px">不做 partial：当天 1 条都没完成才算全 miss；完成任意一条即免除惩罚。跨日不结转、不补做。</p>
+
+<h2><span class="n">05</span>惩罚</h2>
+<p class="lead">未完成（当天有任务但 0 完成）→ 随机二选一。</p>
+
+<table>
+  <tr><th>结果</th><th>效果</th><th>持续</th><th>权重</th></tr>
+  <tr><td><span class="pill bad">降比例</span></td><td>1:2 → <strong>1:0.5</strong>（学 1 分钟只换 0.5）</td><td>未来 2 天</td><td>55</td></tr>
+  <tr><td><span class="pill warn">压额度</span></td><td>月度池 −20 分钟（立即扣）</td><td>即时</td><td>45</td></tr>
+</table>
+
+<div class="card tight">
+  <h3 style="margin-top:0">叠加规则（防止学到手却一无所有）</h3>
+  <ul>
+    <li>同一天最多触发 <strong>1 次</strong>惩罚</li>
+    <li>降比例与压额度<strong>不叠加</strong></li>
+    <li>连续第 3 天未完成，才允许<strong>双罚</strong></li>
+    <li>免罚券可抵消一次（主动使用）</li>
+    <li>比例保护券生效期间，降比例无效但仍可压额度</li>
+  </ul>
+</div>
+
+<div class="note">
+  <b>遗留风险</b>：降比例只惩罚「正在兑换的人」。如果你本来就不学，降比例没有成本。压额度是必要的补充，45 权重偏低了可以再调。
+</div>
+
+<h2><span class="n">06</span>道具重做</h2>
+<p class="lead">全部围绕三个变量：<strong>比例 / 时长 / 欠账</strong>。改为主动使用（只有比例保护自动生效）。</p>
+
+<table>
+  <tr><th>道具</th><th>效果</th><th>稀有度</th><th>权重</th></tr>
+  <tr><td>倍率卡</td><td>30 分钟内兑换比例 +1（1:2 → 1:3）</td><td><span class="pill">普通</span></td><td>26</td></tr>
+  <tr><td>强效倍率卡</td><td>15 分钟内比例 +2（1:2 → 1:4，达上限）</td><td><span class="pill acc">稀有</span></td><td>10</td></tr>
+  <tr><td>比例保护券</td><td>惩罚期比例维持 1:2，自动生效</td><td><span class="pill acc">稀有</span></td><td>14</td></tr>
+  <tr><td>免罚券</td><td>跳过一天任务惩罚</td><td><span class="pill">普通</span></td><td>18</td></tr>
+  <tr><td>时间存单</td><td>今日有效学时 +30 分钟，直接计入兑换</td><td><span class="pill">普通</span></td><td>14</td></tr>
+  <tr><td>额度卡</td><td>月度池 +10 分钟</td><td><span class="pill">普通</span></td><td>10</td></tr>
+  <tr><td>抽奖券</td><td>再开一次箱</td><td><span class="pill">普通</span></td><td>6</td></tr>
+  <tr><td>免罚日</td><td>当天任务全免、比例不降</td><td><span class="pill bad">传说</span></td><td>2</td></tr>
+</table>
+<p style="font-size:12.5px">稀有度分布：普通 ≈ 74% / 稀有 ≈ 24% / 传说 ≈ 2%。所有加成受每日兑换上限与比例上限 1:4 约束。</p>
+
+<h2><span class="n">07</span>数据结构改动</h2>
+
+<h3>config.json</h3>
+<div class="formula">
+quota: {
+  monthlyMinutes: 100,        <span class="c">// 月基础额度</span>
+  carryOver: false,           <span class="c">// 不结转</span>
+  dayCapMinutes: 0,           <span class="c">// 0 = 单日不封顶</span>
+  workTracked: false,         <span class="c">// 工作完全不监控</span>
+  workMode: 'manual'          <span class="c">// manual | schedule | off</span>
+}
+
+study: {
+  exchangeRatio: 2,           <span class="c">// 1:2</span>
+  ratioMax: 4,                <span class="c">// 道具加成上限</span>
+  validMinute: {
+    enabled: true,
+    minInputsPerMin: 2,
+    requirePageActive: true,
+    sessionMaxMin: 45,
+    sessionRestMin: 5,
+    varianceCheck: true
+  }
+}
+
+task: {
+  perDayMin: 1, perDayMax: 3,
+  publishWindow: ['09:00','22:00'],
+  cooldownHours: 24,
+  decay: [1, 0.7, 0.5],
+  allowReject: true
+}
+
+punish: {
+  ratioDropTo: 0.5,
+  ratioDropDays: 2,
+  quotaCutMinutes: 20,
+  weight: { ratio: 55, quota: 45 },
+  maxPerDay: 1,
+  doubleAfterMissDays: 3
+}
+</div>
+
+<h3>state.json（新增月度维度）</h3>
+<div class="formula">
+monthKey: '2026-11',
+monthBaseMin: 100,
+monthEarnedMin: 0,     <span class="c">// 本月学习兑换累计</span>
+monthUsedMin: 0,       <span class="c">// 本月非学习消耗</span>
+monthPenaltyMin: 0,    <span class="c">// 本月惩罚扣减</span>
+pendingStudySec: 0,    <span class="c">// 待结算有效秒</span>
+sessions: []           <span class="c">// 最近 50 段，供时间轴与异常剔除</span>
+</div>
+
+<h3>移除 / 保留</h3>
+<table>
+  <tr><th>旧字段</th><th>处理</th><th>原因</th></tr>
+  <tr><td><code>dailyQuotaMinutes</code></td><td><span class="pill bad">删</span></td><td>改为月度池</td></tr>
+  <tr><td><code>study.targetMinutes</code></td><td><span class="pill warn">保留</span></td><td>仅用于成就 / 连击，不再影响兑换</td></tr>
+  <tr><td><code>study.dailyCapMinutes</code></td><td><span class="pill bad">删</span></td><td>单日不封顶</td></tr>
+  <tr><td><code>study.missPenaltyPercent</code></td><td><span class="pill bad">删</span></td><td>改由 punish 模块统一处理</td></tr>
+  <tr><td><code>task.rewardPerDone</code></td><td><span class="pill bad">删</span></td><td>改为随机奖励</td></tr>
+  <tr><td><code>task.autoDispatch.context</code></td><td><span class="pill bad">删</span></td><td>任务不再有主题</td></tr>
+  <tr><td><code>system.loot</code></td><td><span class="pill warn">替换</span></td><td>换成新道具池</td></tr>
+</table>
+
+<h2><span class="n">08</span>界面改动清单</h2>
+
+<table>
+  <tr><th>页面</th><th>改动</th><th>优先级</th></tr>
+  <tr><td>总览</td><td>顶部改为<strong>月度额度池环形图</strong>：基础 / 已兑换 / 已用 / 剩余；下方「今日有效分钟 vs 前台分钟」</td><td><span class="pill bad">P0</span></td></tr>
+  <tr><td>数据</td><td>时间轴（每段标色：有效 / 空转 / 异常可剔除）；本月学习曲线与兑换流水</td><td><span class="pill bad">P0</span></td></tr>
+  <tr><td>任务</td><td>去主题，改为行为卡（标题 + 判定条件 + 奖励预览 + 当天剩余）；每天 1–3 张；完成按钮走系统判定</td><td><span class="pill bad">P0</span></td></tr>
+  <tr><td>系统</td><td>背包改为新道具（显示剩余次数 / 剩余时长 / 使用按钮）；道具生效中挂件（倍率卡倒计时）</td><td><span class="pill warn">P1</span></td></tr>
+  <tr><td>设置</td><td>月额度、兑换比例、有效分钟阈值、任务数量区间、惩罚权重、上班模式</td><td><span class="pill warn">P1</span></td></tr>
+  <tr><td>页面判定</td><td>不变（T0/T1/T2 保留），但输出改为「学习 / 其他」二元，取消娱乐倍率计费</td><td><span class="pill">P2</span></td></tr>
+</table>
+
+<h2><span class="n">09</span>迁移与实施顺序</h2>
+
+<div class="flow">
+  <div class="step"><div class="dot">1</div><div class="body">
+    <div class="t">备份数据目录</div>
+    <div class="dsc"><code>%APPDATA%\study-guard\data</code> 整目录复制一份带时间戳的副本，迁移失败可回滚。</div></div></div>
+  <div class="step"><div class="dot">2</div><div class="body">
+    <div class="t">配置迁移脚本</div>
+    <div class="dsc">写入 quota / punish 新段，study.validMinute 初始化；旧键保留一个版本（读取时忽略），确认稳定后再删。</div></div></div>
+  <div class="step"><div class="dot">3</div><div class="body">
+    <div class="t">月度池初始化</div>
+    <div class="dsc">首次启动把本月池设为 <code>100 − 本月已用</code>；历史 state 按日期归档，不参与新池计算。</div></div></div>
+  <div class="step"><div class="dot">4</div><div class="body">
+    <div class="t">有效分钟采集</div>
+    <div class="dsc">系统侧输入采样 + 扩展侧活跃上报；先在「只统计不兑换」模式跑 1 天，核对「有效分钟」数值是否合理，再打开兑换。</div></div></div>
+  <div class="step"><div class="dot">5</div><div class="body">
+    <div class="t">任务系统切换</div>
+    <div class="dsc">任务池 + 随机发布 + 递减奖励 + 当天判定；旧任务直接归档，不迁移。</div></div></div>
+  <div class="step"><div class="dot">6</div><div class="body">
+    <div class="t">道具与惩罚</div>
+    <div class="dsc">新道具池替换旧 loot，背包做一次性道具换算（旧免罚券 → 新免罚券 1:1）；惩罚改为随机二选一。</div></div></div>
+</div>
+
+<div class="note">
+  <b>建议上线节奏</b>：步骤 1–3 一次做完（半小时）；步骤 4 单独观察一天；步骤 5–6 再发。不要一次全切，否则「额度突然不对」时无法判断是哪一层的问题。
+</div>
+
+<h2><span class="n">10</span>仍需你拍板</h2>
+
+<table>
+  <tr><th>#</th><th>问题</th><th>我的建议</th></tr>
+  <tr><td>1</td><td><strong>上班模式怎么切</strong>：手动开关 / 固定时段 / 不处理</td><td>手动开关（托盘一键），最可靠</td></tr>
+  <tr><td>2</td><td><strong>每日学习目标 30 分钟</strong>还留吗（仅影响成就与连击）</td><td>留，20 分钟也合理</td></tr>
+  <tr><td>3</td><td><strong>惩罚权重</strong>：降比例 55 / 压额度 45</td><td>按此；若觉得太软，改成 40/60</td></tr>
+  <tr><td>4</td><td><strong>任务是否允许拒绝</strong>（拒绝计 1/3 失败）</td><td>允许，否则上班开会时必 miss</td></tr>
+</table>
+
+<footer>
+  学习系统 v2 · 设计规格 · 2026-11-26 · 仅规格，尚未改动代码<br>
+  实施前请确认「仍需你拍板」四项，确认后按第 09 节顺序落地。
+</footer>
+
+</div>
+</body>
+</html>

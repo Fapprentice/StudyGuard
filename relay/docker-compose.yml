@@ -1,0 +1,21 @@
+services:
+  relay:
+    build: .
+    container_name: studyguard-relay
+    restart: unless-stopped
+    environment:
+      RELAY_HOST: 0.0.0.0
+      RELAY_PORT: 8787
+      RELAY_DB: /data/relay.sqlite
+      RELAY_DEVICE_TOKENS: ${RELAY_DEVICE_TOKENS}
+      RELAY_PC_TOKEN: ${RELAY_PC_TOKEN}
+      RELAY_RETENTION_DAYS: ${RELAY_RETENTION_DAYS:-45}
+      RELAY_CLOCK_SKEW_SEC: ${RELAY_CLOCK_SKEW_SEC:-300}
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./data:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

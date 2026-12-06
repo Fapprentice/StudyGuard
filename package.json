@@ -1,0 +1,88 @@
+{
+  "name": "study-guard",
+  "version": "4.0.0",
+  "description": "StudyGuard 4.0 · 自主进化个人成长外挂系统",
+  "main": "main.js",
+  "author": "lianyue",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "lint": "eslint --no-inline-config .",
+    "test": "node --test app-guard/fail-fast-contracts.test.mjs app-guard/growth.test.mjs app-guard/growth-api.test.mjs app-guard/quota2.test.mjs app-guard/mobile.test.mjs app-guard/watch.test.mjs app-guard/sensor-bus.test.mjs app-guard/obsidian-bridge.test.mjs app-guard/local-ai.test.mjs app-guard/learning-path.test.mjs app-guard/evolution-engine.test.mjs app-guard/backup-diagnostics.test.mjs app-guard/causal-insights.test.mjs app-guard/v31-integration.test.mjs app-guard/security-regression.test.mjs app-guard/system-hardening.test.mjs relay/test/relay.test.mjs",
+    "verify": "npm run lint && npm test",
+    "dist": "electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "fun.lianyue.studyguard",
+    "productName": "StudyGuard",
+    "directories": {
+      "output": "build",
+      "buildResources": "."
+    },
+    "files": [
+      "main.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "app-guard",
+        "to": "app-guard",
+        "filter": [
+          "**/*",
+          "!*.log",
+          "!.master.dpapi",
+          "!state.json",
+          "!pagestate.json",
+          "!pagecache.json",
+          "!unlock.json",
+          "!focus.json",
+          "!agent.json",
+          "!agent.log",
+          "!*.test.mjs",
+          "!mobile.json",
+          "!mobile-state.json",
+          "!watch-state.json",
+          "!mijia.json",
+          "!obsidian-bridge.json",
+          "!devices.json",
+          "!quests.json",
+          "!profile.json",
+          "!study.json",
+          "!system.json",
+          "!tasks.json",
+          "!validtime.json",
+          "!jobs.json",
+          "!monthly.json",
+          "!ledger-events.jsonl",
+          "!quota-audit.jsonl",
+          "!backups/**",
+          "!vault/**",
+          "!*.png"
+        ]
+      },
+      {
+        "from": "learn-tracker/学习计划系统.html",
+        "to": "learn-tracker/学习计划系统.html"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "app-guard/icon.ico"
+    },
+    "portable": {
+      "artifactName": "StudyGuard-${version}.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "45.4.1",
+    "electron-builder": "^26.18.0",
+    "eslint": "^10.16.0"
+  }
+}

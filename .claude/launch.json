@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "studyguard-prototype",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["D:/d/dist/prototypes/studyguard-3/server.mjs"],
+      "port": 4178
+    }
+  ]
+}
