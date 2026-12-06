@@ -55,7 +55,9 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
       try {
         const r = await fetch(`${base}/api/growth/selfcheck`);
         if (r.ok) { ready = true; break; }
-      } catch {}
+      } catch (error) {
+        if (!['ECONNREFUSED', 'ECONNRESET'].includes(error.cause?.code || error.code)) throw error;
+      }
       await new Promise((r) => setTimeout(r, 150));
     }
     assert.equal(ready, true, 'guard.mjs HTTP server did not start in time');
@@ -224,8 +226,10 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     else process.env.STUDYGUARD_EXTENSION_ID = oldExtId;
     if (oldExtOrigin === undefined) delete process.env.STUDYGUARD_EXTENSION_ORIGIN;
     else process.env.STUDYGUARD_EXTENSION_ORIGIN = oldExtOrigin;
-    try { proc.kill('SIGKILL'); } catch {}
+    try { proc.kill('SIGKILL'); } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
     await new Promise((r) => setTimeout(r, 250));
-    try { rmSync(dataDir, { recursive: true, force: true }); } catch {}
+    rmSync(dataDir, { recursive: true, force: true });
   }
 });

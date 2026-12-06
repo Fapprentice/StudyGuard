@@ -205,12 +205,10 @@ export function createSensorBus({ dataDir = '', nowFn = () => Date.now() } = {})
     const t = Date.now();
     if (!force && t - lastSavedAt < 5000) return;
     lastSavedAt = t;
-    try {
-      mkdirSync(path.dirname(storePath), { recursive: true });
-      const tmp = `${storePath}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ version: 1, devices: [...devices.values()] }, null, 2), 'utf8');
-      renameSync(tmp, storePath);
-    } catch {}
+    mkdirSync(path.dirname(storePath), { recursive: true });
+    const tmp = `${storePath}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ version: 1, devices: [...devices.values()] }, null, 2), 'utf8');
+    renameSync(tmp, storePath);
   }
 
   loadPersisted();

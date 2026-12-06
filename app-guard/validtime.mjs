@@ -62,7 +62,9 @@ export function createValidTime({ file, cfg = {}, log = () => {} }) {
       writeFileSync(tmp, JSON.stringify(st, null, 2));
       renameSync(tmp, file);
     } catch (e) {
-      try { unlinkSync(tmp); } catch {}
+      try { unlinkSync(tmp); } catch (cleanupError) {
+        if (cleanupError.code !== 'ENOENT') throw cleanupError;
+      }
       log('VALID-WRITE', '', e.message);
     }
   }

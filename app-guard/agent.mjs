@@ -88,7 +88,7 @@ export function audit(dir, entry) {
     args: entry.args === undefined ? null : entry.args,
     msg: entry.msg ? String(entry.msg).slice(0, 160) : '',
   });
-  try { appendFileSync(path.join(dir, 'agent.log'), line + '\n'); } catch {}
+  appendFileSync(path.join(dir, 'agent.log'), line + '\n');
 }
 
 // 读审计尾部

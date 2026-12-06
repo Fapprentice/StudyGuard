@@ -187,7 +187,9 @@ export function createQuota2({
       lastWriteError = '';
       return { ok: true };
     } catch (e) {
-      try { unlinkSync(tmp); } catch {}
+      try { unlinkSync(tmp); } catch (cleanupError) {
+        if (cleanupError.code !== 'ENOENT') throw cleanupError;
+      }
       lastWriteError = e.message || String(e);
       log('QUOTA2-WRITE', '', lastWriteError);
       if (strict) throw e;
@@ -210,7 +212,9 @@ export function createQuota2({
             writeFileSync(tmp, trimmed, 'utf8');
             renameSync(tmp, ledgerEventsPath);
           }
-        } catch {}
+        } catch (error) {
+          log('QUOTA2-EVENT-LOG-PRUNE', '', error.message || String(error));
+        }
       }
     } catch (e) {
       log('QUOTA2-EVENT-LOG', '', e.message || String(e));

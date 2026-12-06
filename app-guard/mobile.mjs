@@ -129,17 +129,18 @@ export function createMobileSync({
       if (!val) return '';
       if (secretStore) {
         if (!val.startsWith('enc:v1:')) {
-          try {
-            const tmp = `${tokenPath}.${process.pid}.tmp`;
-            writeFileSync(tmp, JSON.stringify({ ...raw, pcToken: secretStore.encryptString(val) }, null, 2), 'utf8');
-            renameSync(tmp, tokenPath);
-          } catch {}
+          const tmp = `${tokenPath}.${process.pid}.tmp`;
+          writeFileSync(tmp, JSON.stringify({ ...raw, pcToken: secretStore.encryptString(val) }, null, 2), 'utf8');
+          renameSync(tmp, tokenPath);
           return val;
         }
         return secretStore.decryptString(val);
       }
       return val;
-    } catch { return ''; }
+    } catch (error) {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    }
   }
 
   function loadState() {
@@ -153,8 +154,9 @@ export function createMobileSync({
         lastSyncAt: s && s.lastSyncAt || '',
         lastError: s && s.lastError || '',
       };
-    } catch {
-      return { version: 1, ledgerEpoch: 0, rows: {}, pausedByMonth: {}, lastSyncAt: '', lastError: '' };
+    } catch (error) {
+      if (error.code === 'ENOENT') return { version: 1, ledgerEpoch: 0, rows: {}, pausedByMonth: {}, lastSyncAt: '', lastError: '' };
+      throw error;
     }
   }
 
@@ -208,7 +210,9 @@ export function createMobileSync({
     try {
       const e = getExtraQuota();
       if (e && typeof e === 'object') extra = e;
-    } catch {}
+    } catch (error) {
+      log('MOBILE-QUOTA-READ', '', error.message || String(error));
+    }
     const devices = [...new Set([cfg.device, ...(Array.isArray(cfg.publishDevices) ? cfg.publishDevices : [])]
       .filter((d) => typeof d === 'string' && d.trim())
       .map((d) => d.trim()))];
@@ -336,7 +340,10 @@ export function createMobileSync({
     if (developerPaused()) return true;
     try {
       if (typeof quota.isPaused === 'function' && quota.isPaused({ scope: 'consume' })) return true;
-    } catch {}
+    } catch (error) {
+      log('MOBILE-PAUSE-READ', '', error.message || String(error));
+      throw error;
+    }
     return false;
   }
 
@@ -478,7 +485,9 @@ export function createMobileSync({
     } catch (e) {
       const state = loadState();
       state.lastError = e.message || String(e);
-      try { saveState(state); } catch {}
+      try { saveState(state); } catch (saveError) {
+        log('MOBILE-ERROR-STATE', '', saveError.message || String(saveError));
+      }
       log('MOBILE-ERROR', '', state.lastError);
       return { ok: false, msg: state.lastError };
     } finally {

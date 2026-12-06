@@ -92,14 +92,12 @@ export function createEvolutionEngine({
   }
 
   function loadState() {
-    try {
-      if (existsSync(stateFile)) {
-        const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
-        if (parsed && typeof parsed === 'object') {
-          return { ...defaultState(), ...parsed };
-        }
+    if (existsSync(stateFile)) {
+      const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return { ...defaultState(), ...parsed };
       }
-    } catch {}
+    }
     return defaultState();
   }
 
@@ -415,7 +413,9 @@ export function createEvolutionEngine({
           }
         }
         if (changed) GROWTH.saveQuests(q);
-      } catch {}
+      } catch (error) {
+        log('EVOLUTION-CONTRACT-ARCHIVE', error.message || String(error));
+      }
     }
 
     if (promoted.length > 0 || archivedContracts > 0) {

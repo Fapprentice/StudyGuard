@@ -156,7 +156,7 @@ export function createRelay({
           for (const row of valid.rows) upsertUsage(db, deviceId, valid.epoch, row);
           db.exec('COMMIT');
         } catch (e) {
-          try { db.exec('ROLLBACK'); } catch {}
+          db.exec('ROLLBACK');
           throw e;
         }
         log('INGEST', deviceId, `${valid.rows.length} rows batch=${valid.batchId}`);
@@ -212,7 +212,7 @@ export function createRelay({
             serverTime: new Date().toISOString(),
           });
         } catch (e) {
-          try { db.exec('ROLLBACK'); } catch {}
+          db.exec('ROLLBACK');
           throw e;
         }
       }
@@ -252,7 +252,7 @@ export function createRelay({
           db.exec('COMMIT');
           return json(res, 200, { ok: true, rows, serverTime: new Date().toISOString() });
         } catch (e) {
-          try { db.exec('ROLLBACK'); } catch {}
+          db.exec('ROLLBACK');
           throw e;
         }
       }
@@ -289,7 +289,7 @@ export function createRelay({
           db.exec('COMMIT');
           return json(res, 200, { ok: true, updatedAt, serverTime: new Date().toISOString() });
         } catch (e) {
-          try { db.exec('ROLLBACK'); } catch {}
+          db.exec('ROLLBACK');
           throw e;
         }
       }
@@ -318,7 +318,7 @@ export function createRelay({
           if (!state) return json(res, 404, { ok: false, error: 'no_quota' });
           return json(res, 200, { ok: true, quota: state.quota, updatedAt: state.updatedAt, serverTime: new Date().toISOString() });
         } catch (e) {
-          try { db.exec('ROLLBACK'); } catch {}
+          db.exec('ROLLBACK');
           throw e;
         }
       }
@@ -350,7 +350,7 @@ export function createRelay({
           db.exec('COMMIT');
           return json(res, 200, { ok: true, rows, serverTime: new Date().toISOString() });
         } catch (e) {
-          try { db.exec('ROLLBACK'); } catch {}
+          db.exec('ROLLBACK');
           throw e;
         }
       }
@@ -392,7 +392,7 @@ export function createRelay({
           }
           db.exec('COMMIT');
         } catch (e) {
-          try { db.exec('ROLLBACK'); } catch {}
+          db.exec('ROLLBACK');
           throw e;
         }
         const tsMs = Date.now();
@@ -421,7 +421,7 @@ export function createRelay({
           }
           db.exec('COMMIT');
         } catch (e) {
-          try { db.exec('ROLLBACK'); } catch {}
+          db.exec('ROLLBACK');
           throw e;
         }
         const commands = pullCommands(db, { sinceMs: 0, cutoffMs: Date.now() });

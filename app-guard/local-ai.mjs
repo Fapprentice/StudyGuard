@@ -10,7 +10,9 @@ function extractJsonBlock(text = '') {
   const start = candidate.indexOf('{');
   const end = candidate.lastIndexOf('}');
   if (start >= 0 && end > start) {
-    try { return JSON.parse(candidate.slice(start, end + 1)); } catch {}
+    try { return JSON.parse(candidate.slice(start, end + 1)); } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
   }
   return null;
 }

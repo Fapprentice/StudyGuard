@@ -196,9 +196,11 @@ export function writeSys(dir, s) {
     writeFileSync(tmp, JSON.stringify(s, null, 2));
     renameSync(tmp, p);
     return true;
-  } catch {
-    try { unlinkSync(tmp); } catch {}
-    return false;
+  } catch (error) {
+    try { unlinkSync(tmp); } catch (cleanupError) {
+      if (cleanupError.code !== 'ENOENT') throw cleanupError;
+    }
+    throw error;
   }
 }
 

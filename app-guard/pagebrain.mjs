@@ -172,7 +172,9 @@ export function resolveT2(cfg = DEFAULT_PAGE_CFG) {
       || hostname.endsWith('.localhost')
       || isPrivateV4
       || isPrivateV6;
-  } catch {}
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
 
   // 兼容老配置：t2.baseUrls 是同一协议的多个备选端点（本机 11434 常被保留端口占掉）
   let bases = [baseUrl].filter(Boolean);
@@ -432,7 +434,9 @@ async function postJson(url, headers, body, timeoutMs) {
     const text = await res.text();
     const htmlPage = /<!doctype\s+html|<html\b/i.test(text) || /\btext\/html\b/i.test(res.headers.get('content-type') || '');
     let json = null;
-    try { json = JSON.parse(text); } catch {}
+    try { json = JSON.parse(text); } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
     if (!res.ok) {
       const raw = json && (json.error?.message || json.message || json.error?.type || json.error);
       const msg = htmlPage ? '上游服务返回 HTML 错误页' : typeof raw === 'string' ? raw : raw ? JSON.stringify(raw) : text;
@@ -616,7 +620,9 @@ async function askModel(input, cfg) {
     try {
       const out = await AGENT_BRIDGE({ kind: 'classify', input, prompt: buildPrompt(input, cfg) });
       if (out && out.tier) return out.tier;
-    } catch {}
+    } catch (error) {
+      console.warn(`[pagebrain] agent classification failed: ${error.message || error}`);
+    }
     return null;
   }
 
@@ -871,7 +877,9 @@ async function main() {
     try {
       const raw = JSON.parse(readFileSync(path.join(DIR, 'config.json'), 'utf8'));
       pageCfg = { ...DEFAULT_PAGE_CFG, ...(raw.page || {}) };
-    } catch {}
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
     const r0 = resolveT2(pageCfg);
     console.log(`提供商 ${r0.provider}（${r0.label}）｜协议 ${r0.protocol}｜模型 ${r0.model || '(未填)'}`);
     console.log(`端点 ${r0.bases.join(' , ') || '(未填)'}`);

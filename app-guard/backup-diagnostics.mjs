@@ -210,7 +210,9 @@ export function restoreBackupArchive({
     if (pre.ok) {
       atomicWriteUtf8(path.join(snapshotDir, 'snapshot.json'), JSON.stringify(pre.archive, null, 2));
     }
-  } catch {}
+  } catch (error) {
+    return { ok: false, error: `无法创建恢复前快照：${error.message || String(error)}` };
+  }
 
   const allowed = new Set(BACKUP_WHITELIST);
   const restored = [];

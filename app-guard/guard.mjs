@@ -3342,7 +3342,7 @@ function installMcp(key, port) {
 
   if (t.kind === 'json') {
     let cfg;
-    try { cfg = JSON.parse(text || '{}'); } catch (e) {
+    try { cfg = JSON.parse(text || '{}'); } catch {
       return { ok: false, msg: '配置文件不是合法 JSON，没敢动。可以用下面的手动配置' };
     }
     if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {

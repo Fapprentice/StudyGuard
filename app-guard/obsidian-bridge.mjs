@@ -221,7 +221,9 @@ export function createObsidianBridge({
     let raw = null;
     try {
       if (existsSync(statePath)) raw = JSON.parse(readFileSync(statePath, 'utf8'));
-    } catch {}
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
     const vaultPath = raw && typeof raw.vaultPath === 'string'
       ? raw.vaultPath
       : String(defaultVaultPath || '').trim();
@@ -245,7 +247,7 @@ export function createObsidianBridge({
   function stopWatcher() {
     if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
     if (watcher) {
-      try { watcher.close(); } catch {}
+      watcher.close();
       watcher = null;
     }
   }
@@ -422,7 +424,9 @@ export function createObsidianBridge({
       return { ok: true, pulled, pushed, totalLinked, status: status() };
     } catch (e) {
       st.lastError = e.message || String(e);
-      try { saveState(st); } catch {}
+      try { saveState(st); } catch (saveError) {
+        log('OBSIDIAN-STATE-WRITE', reason, saveError.message || String(saveError));
+      }
       log('OBSIDIAN-ERR', reason, st.lastError);
       return { ok: false, error: st.lastError };
     } finally {

@@ -107,11 +107,15 @@ export function latestMtimeOfTarget(target) {
         try {
           const est = statSync(path.join(t, e.name));
           if (est.mtimeMs > maxMs) maxMs = Math.round(est.mtimeMs);
-        } catch {}
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
       }
       return maxMs;
     }
-  } catch {}
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
   return 0;
 }
 

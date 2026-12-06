@@ -51,12 +51,10 @@ export function createAiAutopilot({
   let running = false;
 
   function loadState() {
-    try {
-      if (existsSync(cacheFile)) {
-        const parsed = JSON.parse(readFileSync(cacheFile, 'utf8'));
-        if (parsed && typeof parsed === 'object') return parsed;
-      }
-    } catch {}
+    if (existsSync(cacheFile)) {
+      const parsed = JSON.parse(readFileSync(cacheFile, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
     return {
       version: 1,
       date: '',
@@ -74,13 +72,11 @@ export function createAiAutopilot({
   }
 
   function saveState() {
-    try {
-      mkdirSync(path.dirname(cacheFile), { recursive: true });
-      state.updatedAt = new Date().toISOString();
-      const tmp = `${cacheFile}.tmp.${process.pid}.${Date.now()}`;
-      writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
-      renameSync(tmp, cacheFile);
-    } catch {}
+    mkdirSync(path.dirname(cacheFile), { recursive: true });
+    state.updatedAt = new Date().toISOString();
+    const tmp = `${cacheFile}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+    renameSync(tmp, cacheFile);
   }
 
   function getModelCfg() {
@@ -323,7 +319,9 @@ export function createAiAutopilot({
           if (skRes && ((skRes.promoted && skRes.promoted.length) || skRes.archivedContracts > 0)) {
             executed.push('skills');
           }
-        } catch {}
+        } catch (error) {
+          log(`skill evolution failed: ${error.message || error}`);
+        }
       }
 
       if (HEALTH && executed.length > 0) {

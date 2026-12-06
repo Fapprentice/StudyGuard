@@ -371,7 +371,9 @@ export function createMijiaRadarBridge({
     qrSession = null;
     lastReading = null;
     lastError = '';
-    try { unlinkSync(credPath); } catch {}
+    try { unlinkSync(credPath); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
     return { ok: true };
   }
 

@@ -128,8 +128,7 @@ export function upsertQuota(db, deviceId, payload) {
 export function getQuota(db, deviceId) {
   const row = db.prepare('SELECT payload, updated_at FROM quota_state WHERE device_id = ?').get(deviceId);
   if (!row) return null;
-  let quota = null;
-  try { quota = JSON.parse(row.payload); } catch {}
+  const quota = JSON.parse(row.payload);
   return { quota, updatedAt: row.updated_at };
 }
 
@@ -149,8 +148,7 @@ export function pullHealth(db, { since, until, device, limit = 200 }) {
     : db.prepare(base + ' ORDER BY captured_at ASC LIMIT ?');
   const rows = device ? stmt.all(since, until, device, limit) : stmt.all(since, until, limit);
   return rows.map((r) => {
-    let payload = {};
-    try { payload = JSON.parse(r.payload); } catch {}
+    const payload = JSON.parse(r.payload);
     return {
       device: r.device_id,
       batchId: r.batch_id,

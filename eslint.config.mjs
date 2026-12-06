@@ -46,42 +46,15 @@ export default [
     },
   },
   {
-    // 仅在外部 I/O 入口层、浏览器扩展/UI 层及历史存量 I/O 适配器放行空 catch；
-    // 严禁向此列表新增文件，内部核心模块与所有新建模块一律受上方严格规则约束。
+    // 仅桌面入口、守护进程、扩展与 UI 入口允许边界级尽力处理。
     files: [
       'main.js',
       'app-guard/guard.mjs',
-      'app-guard/routes-integration.mjs',
-      'relay/src/server.mjs',
-      'relay/src/db.mjs',
       'app-guard/extension/**/*.js',
       'app-guard/ui-modules/host3-v31.mjs',
-      'app-guard/agent.mjs',
-      'app-guard/ai-autopilot.mjs',
-      'app-guard/backup-diagnostics.mjs',
-      'app-guard/evolution-engine.mjs',
-      'app-guard/growth.mjs',
-      'app-guard/local-ai.mjs',
-      'app-guard/mijia-radar.mjs',
-      'app-guard/mobile.mjs',
-      'app-guard/obsidian-bridge.mjs',
-      'app-guard/pagebrain.mjs',
-      'app-guard/quota2.mjs',
-      'app-guard/sensor-bus.mjs',
-      'app-guard/system.mjs',
-      'app-guard/validtime.mjs',
-      'app-guard/growth-api.test.mjs',
-      'app-guard/mobile-e2e.test.mjs',
     ],
     rules: {
       'no-empty': ['error', { allowEmptyCatch: true }],
-    },
-  },
-  {
-    // guard.mjs 存量 1 处未使用的 caughtError，保持其余规则严格
-    files: ['app-guard/guard.mjs'],
-    rules: {
-      'no-unused-vars': 'off',
     },
   },
 ];
