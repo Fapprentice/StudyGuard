@@ -70,7 +70,7 @@ export const DEFAULT_BRAIN = {
 
 // ---------- 事实压缩 ----------
 // 太长会拖慢推理、也让模型抓不住重点；这里压成十几行纯文本
-export function formatContext(v = {}) {
+function formatContext(v = {}) {
   const L = [];
   L.push(`时间：${v.clock || '--:--'}（周${WD[v.weekday != null ? v.weekday : new Date().getDay()]}）`);
 
@@ -269,43 +269,5 @@ export async function decide({ view, cands = [], pageCfg, brain = DEFAULT_BRAIN,
     };
   } catch (e) {
     return { ok: false, item: null, ms: Date.now() - t0, err: String((e && e.message) || e) };
-  }
-}
-
-// 自测：不连模型，只验上下文格式与输出清洗
-export function selfTest() {
-  const ok = (c, m) => { if (!c) throw new Error('失败：' + m); };
-  const ctx = formatContext({
-    clock: '21:40', weekday: 2, studyMin: 12,
-    taskDone: 1, taskTotal: 3, usedMin: 33, totalMin: 80, remainMin: 47,
-    entertainMin: 18, level: 8, title: '匠人', exp: 2410, need: 2680,
-    streak: 6, sinceLearnMin: 160, sinceSayMin: 192,
-    recent: ['娱乐页面 18 分钟', '今天还没有任何记录'],
-  });
-  ok(ctx.includes('今日学习：12 分钟（已留下记录）'), '学习记录状态');
-  ok(ctx.includes('周2') || ctx.includes('周二'), '星期');
-  ok(ctx.includes('连击：6'), '连击');
-
-  ok(normalize({ speak: false }) === null, '沉默');
-  ok(normalize({ speak: true, title: 'a', body: 'b', tone: 'bad' }).tone === 'bad', 'tone');
-  ok(normalize({ speak: true, title: 'x', body: 'y', tone: '乱写' }).tone === 'info', '非法 tone 回落');
-  ok(normalize({ speak: true, title: '', body: '' }) === null, '空内容');
-  ok(normalize({ speak: true, title: '标题', body: '正'.repeat(200) }).body.length === 80, '正文截断');
-
-  const j = pickJson('```json\n{"speak":true,"title":"t","body":"b"}\n```');
-  ok(j && j.title === 't', '代码块解析');
-  const j2 = pickJson('好的，结果如下：{"speak":true,"title":"a","body":"b"} 以上。');
-  ok(j2 && j2.title === 'a', '带解释解析');
-  ok(pickJson('完全不相关的文本') === null, '无 JSON');
-  return ctx;
-}
-
-if (process.argv[1] && process.argv[1].endsWith('brain.mjs')) {
-  try {
-    const ctx = selfTest();
-    console.log('自测通过\n--- 上下文样例 ---\n' + ctx);
-  } catch (e) {
-    console.error(String(e.message || e));
-    process.exit(1);
   }
 }

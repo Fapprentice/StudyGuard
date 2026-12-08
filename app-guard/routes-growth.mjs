@@ -1,4 +1,9 @@
 ﻿// StudyGuard 4.0 · 成长核心路由模块（从 guard.mjs 拆出）
+import { sendJson } from './http-utils.mjs';
+
+let lastCameraCarePulseAt = 0;
+const todayStr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
 export async function handleGrowthRoutes(req, res, {
   url,
   port,
@@ -27,81 +32,54 @@ export async function handleGrowthRoutes(req, res, {
 }) {
 
     if (url === '/api/growth/quests' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const item = GROWTH.createQuest(body || {});
       MOBILE.publishQuota().catch(() => {});
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ok: true, item })); return true;
+      return sendJson(res, 200, { ok: true, item }, cors);
     }
 
     if (url === '/api/growth/reentry' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const result = GROWTH.createReentryQuest();
       if (result.ok) MOBILE.publishQuota().catch((e) => log('MOBILE-QUOTA', '', e.message || String(e)));
-      res.writeHead(result.ok ? 200 : 409, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(result)); return true;
+      return sendJson(res, result.ok ? 200 : 409, result, cors);
     }
 
     if (url === '/api/growth/quests/update' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.updateQuest(String(body.id || ''), body || {});
       if (r.ok) MOBILE.publishQuota().catch(() => {});
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/quests/delete' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.deleteQuest(String(body.id || ''));
       if (r.ok) MOBILE.publishQuota().catch(() => {});
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/session/start' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const validSec = (VALIDT.summary() || {}).validSec || 0;
       const r = GROWTH.startSession(String(body.id || ''), { validSec, durationMin: body.durationMin });
       if (r.ok) MOBILE.publishQuota().catch(() => {});
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/session/stop' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const r = GROWTH.clearSession();
       MOBILE.publishQuota().catch(() => {});
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, 200, r, cors);
     }
 
     if (url === '/api/growth/quests/complete' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const currentValidSec = (VALIDT.summary() || {}).validSec || 0;
       const wLatest = (WATCH.status() || {}).latest;
@@ -128,15 +106,11 @@ export async function handleGrowthRoutes(req, res, {
         if (got > 0) quotaAudit('earn_quest', got, `成长任务（${r.trustLabel || '已验证'}）：${r.item.title}`, { questId: r.item.id, eventId, trustTier: r.trustTier });
       }
       MOBILE.publishQuota().catch(() => {});
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ...r, quota: QUOTA2.summary() })); return true;
+      return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
     }
 
     if (url === '/api/growth/quests/revoke' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const artifactId = String(body.artifactId || '');
       const r = GROWTH.revokeArtifact(artifactId, { reason: body.reason || '诚实撤回未完成任务' });
@@ -146,50 +120,34 @@ export async function handleGrowthRoutes(req, res, {
         quotaAudit('adjustment', -r.revertMin, `诚实撤回：${r.artifact.questTitle}`, { eventId, artifactId });
       }
       MOBILE.publishQuota().catch(() => {});
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ...r, quota: QUOTA2.summary() })); return true;
+      return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
     }
 
     if (url === '/api/growth/recall' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.completeRecall(String(body.artifactId || ''), { remembered: body.remembered !== false });
       if (r.ok) MOBILE.publishQuota().catch(() => {});
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/encounter' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const vitalState = (WATCH.status() || {}).hostVitalState || null;
       const r = GROWTH.rollEncounter({ vitalState });
       if (r.ok) MOBILE.publishQuota().catch(() => {});
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, 200, r, cors);
     }
 
     if (url === '/api/growth/trials' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.createTrial(body || {});
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/trials/step' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.advanceTrialStep(String(body.trialId || ''), String(body.stepId || ''), { note: body.note || '', remainMin: (QUOTA2.summary() || {}).remainMin });
       if (r.ok && r.cleared && r.rewardMin > 0) {
@@ -201,15 +159,11 @@ export async function handleGrowthRoutes(req, res, {
         MOBILE.publishQuota().catch(() => {});
         emitSystemPulse(r.cleared ? 'trial_clear' : 'trial_step', r.cleared ? `阶段试炼「${r.trial.title}」通关 +${r.rewardExp} EXP` : `推进试炼节点 +${r.rewardExp} EXP`, { rewardExp: r.rewardExp });
       }
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ...r, quota: QUOTA2.summary() })); return true;
+      return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
     }
 
     if (url === '/api/growth/trials/match' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.resolveTrialMatch(String(body.matchId || ''), {
         action: body.action,
@@ -226,15 +180,11 @@ export async function handleGrowthRoutes(req, res, {
         MOBILE.publishQuota().catch(() => {});
         if (r.advance) emitSystemPulse(r.advance.cleared ? 'trial_clear' : 'trial_step', r.advance.cleared ? `阶段试炼「${r.advance.trial.title}」通关 +${r.advance.rewardExp} EXP` : `确认试炼关联并推进节点 +${r.advance.rewardExp} EXP`, { rewardExp: r.advance.rewardExp });
       }
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ...r, quota: QUOTA2.summary() })); return true;
+      return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
     }
 
     if (url === '/api/camera/pulse' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const enabled = body.enabled !== false;
       CAMERA_STATE.enabled = enabled;
@@ -274,41 +224,29 @@ export async function handleGrowthRoutes(req, res, {
           emitSystemPulse('camera_care', '◉ 环境光偏暗（亮度 ' + CAMERA_STATE.ambientLuma + '）：建议打开台灯，避免夜间用眼疲劳', { priority: 'low' });
         }
       }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ok: true, cameraState: CAMERA_STATE })); return true;
+      return sendJson(res, 200, { ok: true, cameraState: CAMERA_STATE }, cors);
     }
 
     // (/api/devices/* 与 /api/mijia/* 已统一迁移至 routes-integration.mjs)
 
     if (url === '/api/growth/trials/reset-step' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.resetTrialStep(String(body.trialId || ''), String(body.stepId || ''));
       if (r.ok) MOBILE.publishQuota().catch(() => {});
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/trials/delete' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.deleteTrial(String(body.trialId || ''));
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     // AI 系统史官：将今日全部真实成果、契约践行、心流状态与注意力连贯度凝练为编年史日结纪要
     if (url === '/api/growth/chronicle/synthesize' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const coh = getAttentionCoherence();
       const dash = GROWTH.getDashboard({
         vitalState: WATCH.status().hostVitalState,
@@ -351,16 +289,12 @@ export async function handleGrowthRoutes(req, res, {
       } catch (error) { log('GROWTH-AI', '', error.message || String(error)); }
       const r = GROWTH.inscribeDailyChronicle({ title, detail });
       if (r.ok) emitSystemPulse('chronicle', `史官已铭刻「${title}」`, { usedAi });
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ...r, usedAi })); return true;
+      return sendJson(res, r.ok ? 200 : 400, { ...r, usedAi }, cors);
     }
 
     // AI 系统战略周报诊断（Kolb 经验学习圈 + 德鲁克反馈分析法）：输出「亮点突破 / 结构短板 / 下周唯一杠杆」
     if (url === '/api/growth/weekly/review' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const dash = GROWTH.getDashboard({
         vitalState: WATCH.status().hostVitalState,
         quotaSummary: QUOTA2.summary(),
@@ -421,27 +355,19 @@ export async function handleGrowthRoutes(req, res, {
           }
         }
       } catch (error) { log('GROWTH-AI', '', error.message || String(error)); }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ok: true, usedAi, highlight, bottleneck, nextLeverage, suggestedQuest })); return true;
+      return sendJson(res, 200, { ok: true, usedAi, highlight, bottleneck, nextLeverage, suggestedQuest }, cors);
     }
 
     if (url === '/api/growth/protocols' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.addProtocol(body || {});
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/protocols/hit' && req.method === 'POST') {
       const extOrigin = isExtOrigin(req);
-      if (!originOk(req, port) && !extOrigin) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port) && !extOrigin) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.triggerProtocol(String(body.id || ''));
       if (r.ok && r.rewardExp > 0) {
@@ -452,83 +378,58 @@ export async function handleGrowthRoutes(req, res, {
           ifTrigger: r.protocol ? r.protocol.ifTrigger : '',
         });
       }
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/protocols/delete' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.deleteProtocol(String(body.id || ''));
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/shop/add' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.addShopItem(body || {});
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/shop/redeem' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.redeemShopItem(String(body.id || ''));
       if (r.ok && r.item) {
         emitSystemPulse('shop_redeem', `✦ 已兑换现实奖励「${r.item.title}」（余额 ${r.coins} 成长币）`, { priority: 'high', coins: r.coins });
       }
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/shop/delete' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.deleteShopItem(String(body.id || ''));
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/epiphany/complete' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.completeEpiphanyBridge(body || {});
       if (r.ok) {
         emitSystemPulse('epiphany', `⚡ 跨界顿悟达成：${body.conceptA} × ${body.conceptB}（+${r.rewardExp} EXP · +${r.rewardCoins} 成长币）`, { priority: 'high' });
       }
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/hidden-quest/accept' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const watchSt = WATCH.status();
       const r = GROWTH.acceptHiddenQuest({ vitalState: watchSt.hostVitalState, attentionCoherence: getAttentionCoherence() });
       if (r.ok && r.event) {
         emitSystemPulse('hidden_quest', `✦ 已接取隐藏任务「${r.event.title}」`, { priority: 'high' });
       }
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url.startsWith('/api/growth/artifacts') && req.method === 'GET') {
@@ -545,8 +446,7 @@ export async function handleGrowthRoutes(req, res, {
           obsidianUri: a.obsidianRelPath ? OBSIDIAN.getOpenUri(a.obsidianRelPath) : '',
         }));
       }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify(r)); return true;
+      return sendJson(res, 200, r, cors);
     }
 
   return false;

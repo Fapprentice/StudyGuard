@@ -1,12 +1,7 @@
 import { launchDetachedProcess } from './process-launch.mjs';
 import { buildDiagnosticBundle, exportBackupArchive, restoreBackupArchive } from './backup-diagnostics.mjs';
 import { SYSTEM_TEMPLATES } from './growth-templates.mjs';
-
-function sendJson(res, status, obj, cors = {}) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-  res.end(JSON.stringify(obj));
-  return true;
-}
+import { sendJson } from './http-utils.mjs';
 
 export async function handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, spawnProcess, platform = process.platform }) {
     // 1) 统一链路健康诊断、脱敏诊断包、系统剧本与加密备份/恢复接口

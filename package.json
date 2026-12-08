@@ -45,6 +45,7 @@
           "guard-process-tree.mjs",
           "health-monitor.mjs",
           "host3.html",
+          "http-utils.mjs",
           "hud.html",
           "icon.ico",
           "learning-path.mjs",

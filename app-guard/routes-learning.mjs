@@ -13,12 +13,7 @@ import {
 } from './learning-path.mjs';
 import { computePilotReport } from './pilot-metrics.mjs';
 import { fetchSignalSource } from './signal-fetcher.mjs';
-
-function sendJson(res, status, obj, cors = {}) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-  res.end(JSON.stringify(obj));
-  return true;
-}
+import { sendJson } from './http-utils.mjs';
 
 function collectObsidianNotes(vaultPath, limit = 25) {
   if (typeof vaultPath !== 'string' || !vaultPath.trim() || !existsSync(vaultPath)) return [];

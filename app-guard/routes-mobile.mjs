@@ -2,12 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
-
-function sendJson(res, status, obj, cors = {}) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-  res.end(JSON.stringify(obj));
-  return true;
-}
+import { sendJson } from './http-utils.mjs';
 
 const pendingPairTokens = new Map();
 

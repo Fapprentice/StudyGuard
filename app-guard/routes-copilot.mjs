@@ -1,5 +1,7 @@
 ﻿// StudyGuard 4.0 · 副脑对话、费曼追问与 SSE 实时脉冲路由（从 guard.mjs 拆出）
 import { writeFileSync } from 'node:fs';
+import { sendJson } from './http-utils.mjs';
+
 export async function handleCopilotRoutes(req, res, {
   url,
   port,
@@ -32,16 +34,10 @@ export async function handleCopilotRoutes(req, res, {
 }) {
     // AI 系统教练：结合宿主属性与当前手表精力状态，将大目标拆解为 2-3 条今日可落地的小主线
     if (url === '/api/growth/ai/decompose' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const goal = String(body.goal || '').trim();
-      if (!goal) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, error: '请输入你想推进的目标' })); return true;
-      }
+      if (!goal) return sendJson(res, 400, { ok: false, error: '请输入你想推进的目标' }, cors);
       const profile = GROWTH.getProfile();
       const vital = (WATCH.status() || {}).hostVitalState || { code: 'unavailable', label: '未接入体征' };
       const lowMode = vital.code === 'low-energy' || vital.code === 'high-stress';
@@ -112,8 +108,7 @@ export async function handleCopilotRoutes(req, res, {
           }
         }
       } catch (error) { log('COPILOT', '', error.message || String(error)); }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ok: true, usedAi, vitalLabel: vital.label, suggestions, woop })); return true;
+      return sendJson(res, 200, { ok: true, usedAi, vitalLabel: vital.label, suggestions, woop }, cors);
     }
 
     // 浏览器扩展轻量心声刹车上下文接口（避免每次命中娱乐页都触发全量 dashboard 重算）
@@ -123,8 +118,7 @@ export async function handleCopilotRoutes(req, res, {
       const wSt = WATCH.status() || {};
       const ac = getAttentionCoherence();
       const dash = GROWTH.getDashboard({ vitalState: wSt.hostVitalState, quotaSummary: qSum, attentionCoherence: ac });
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify({
+      return sendJson(res, 200, {
         ok: true,
         activeSession: q.activeSession || null,
         quota: { remainMin: qSum.remainMin },
@@ -137,7 +131,7 @@ export async function handleCopilotRoutes(req, res, {
           calibrationNote: dash.dopamineBaseline.calibrationNote,
         } : null,
         flowChannel: dash.flowChannel ? { label: dash.flowChannel.label } : null,
-      }));
+      }, cors);
     }
 
     // 实时系统脉冲 SSE 通道（供桌面端零延迟接收跨端奖励/契约践行事件，带连接上限与共享心跳）
@@ -170,22 +164,15 @@ export async function handleCopilotRoutes(req, res, {
       const qStr = u.searchParams.get('q') || '';
       const limit = Number(u.searchParams.get('limit') || 5);
       const items = GROWTH.retrieveRelatedMemories(qStr, { limit });
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ok: true, items })); return true;
+      return sendJson(res, 200, { ok: true, items }, cors);
     }
 
     // 专属可执行系统副脑（Agentic Copilot）：支持自然语言直接调度系统动作 + 本地 BM25 RAG 记忆 + 科学策略注入
     if (url === '/api/growth/chat' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const message = String(body.message || '').trim();
-      if (!message) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, error: '请输入想对系统说的话' })); return true;
-      }
+      if (!message) return sendJson(res, 400, { ok: false, error: '请输入想对系统说的话' }, cors);
       // 4.0 副脑自然语言自动捕获生活事件记忆（如“感冒”“出差”“冲刺DDL”）
       const detectedLife = EVOLUTION.detectLifeContextFromText(message);
       if (detectedLife && detectedLife.ok && detectedLife.item) {
@@ -265,14 +252,13 @@ export async function handleCopilotRoutes(req, res, {
       }
 
       if (actionTaken) {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({
+        return sendJson(res, 200, {
           ok: true,
           reply: `${prefix} 指令已执行：${actionTaken.label}。`,
           usedAi: false,
           relatedMemories,
           actionTaken,
-        }));
+        }, cors);
       }
 
       const memHint = relatedMemories.length
@@ -318,15 +304,11 @@ export async function handleCopilotRoutes(req, res, {
           }
         }
       } catch (error) { log('COPILOT', '', error.message || String(error)); }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ok: true, reply, usedAi, relatedMemories, actionTaken })); return true;
+      return sendJson(res, 200, { ok: true, reply, usedAi, relatedMemories, actionTaken }, cors);
     }
 
     if (url === '/api/ledger/emergency' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const minutes = Math.max(5, Math.min(30, Math.round(Number(body.minutes) || 15)));
       const reason = String(body.reason || '应急事务处理').trim();
@@ -340,16 +322,12 @@ export async function handleCopilotRoutes(req, res, {
       QUOTA2.startPause({ durationMin: minutes, scope: 'consume', reason: `emergency:${reason}` });
       quotaAudit('emergency_pause', 0, `应急放行 ${minutes} 分钟：${reason}`, { minutes, reason });
       log('EMERGENCY-EXIT', '', `${minutes} 分钟｜${reason}`);
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ok: true, minutes, reason, quota: QUOTA2.summary() })); return true;
+      return sendJson(res, 200, { ok: true, minutes, reason, quota: QUOTA2.summary() }, cors);
     }
 
     // 30 秒 AI 费曼微追问：出题（复用本机已配置的 deepseek-flash，离线自动降级本地启发问题）
     if (url === '/api/growth/feynman/ask' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const title = String(body.title || '').trim() || '当前学习任务';
       const note = String(body.note || '').trim();
@@ -373,28 +351,23 @@ export async function handleCopilotRoutes(req, res, {
           }
         }
       } catch (error) { log('COPILOT', '', error.message || String(error)); }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ok: true, question, usedAi })); return true;
+      return sendJson(res, 200, { ok: true, question, usedAi }, cors);
     }
 
     // 30 秒 AI 费曼微追问：轻量核验（只防敷衍胡扯，不搞变态考试）
     if (url === '/api/growth/feynman/verify' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const title = String(body.title || '').trim();
       const question = String(body.question || '').trim();
       const answer = String(body.answer || '').trim();
 
       if (!isSubstantiveNote(answer, 10)) {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({
+        return sendJson(res, 200, {
           ok: true,
           verdict: 'retry',
           feedback: '回答太短或过于笼统，请用自己的话再具体说一句（至少 10 个有效字）。',
-        }));
+        }, cors);
       }
 
       let verdict = 'uncertain';
@@ -431,15 +404,11 @@ export async function handleCopilotRoutes(req, res, {
         feedback = grade.ok ? grade.feedback : grade.error;
         offline = true;
       }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ok: true, verdict, feedback, offline })); return true;
+      return sendJson(res, 200, { ok: true, verdict, feedback, offline }, cors);
     }
 
     if (url === '/api/growth/quests/review' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' })); return true;
-      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.resolveReview(String(body.artifactId || ''), body || {});
       if (r.ok && body.accept && r.artifact && r.artifact.questId && LEARNING_PATH.get().tasks.some((task) => task.questId === r.artifact.questId)) {
@@ -450,8 +419,7 @@ export async function handleCopilotRoutes(req, res, {
         const got = QUOTA2.addEarned(r.rewardMin, { eventId, source: 'growth_review' });
         if (got > 0) quotaAudit('earn_quest', got, `待核对结算：${r.artifact.questTitle}`, { eventId });
       }
-      res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      res.end(JSON.stringify({ ...r, quota: QUOTA2.summary() })); return true;
+      return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
     }
   return false;
 }

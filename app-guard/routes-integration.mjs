@@ -1,21 +1,13 @@
 // StudyGuard 3.0 外部集成与系统健康路由模块（从 guard.mjs 拆出，降低上帝文件耦合）
 // 涵盖：/api/system/health、/api/obsidian/*、/api/mijia/*、/api/devices/*、/api/ai/*
 
-import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import path from 'node:path';
-import { handleMobileRoutes, validPairToken, isAllowedLanRequest } from './routes-mobile.mjs';
+import { spawn } from 'node:child_process';
+import { handleMobileRoutes } from './routes-mobile.mjs';
 export { validPairToken, isAllowedLanRequest } from './routes-mobile.mjs';
 import { handleLearningRoutes } from './routes-learning.mjs';
 import { handleAiRoutes } from './routes-ai.mjs';
 export { isPathInsideVault } from './routes-ai.mjs';
 import { handleSystemRoutes } from './routes-system.mjs';
-
-function sendJson(res, status, obj, cors = {}) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-  res.end(JSON.stringify(obj));
-  return true;
-}
 
 export async function handleIntegrationRoutes(req, res, {
   url,

@@ -121,7 +121,9 @@ function initStudyGuard40() {
           }
         }
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[sg31] ambient sync failed', err);
+    }
   }
   const syncAmbientAi = () => {
     if (!document.hidden) void applyAmbientAiToMainScreen();
@@ -488,7 +490,13 @@ function initStudyGuard40() {
     `;
 
     document.getElementById('sg31-copy-pair').addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(d.pairUri); document.getElementById('sg31-copy-pair').textContent = '已复制 ✓'; } catch {}
+      try {
+        await navigator.clipboard.writeText(d.pairUri);
+        document.getElementById('sg31-copy-pair').textContent = '已复制 ✓';
+      } catch (err) {
+        console.warn('[sg31] clipboard copy failed', err);
+        document.getElementById('sg31-copy-pair').textContent = '复制失败';
+      }
     });
     bodyEl.querySelectorAll('[data-apk-kind]').forEach((btn) => {
       btn.addEventListener('click', () => {

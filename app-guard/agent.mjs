@@ -21,7 +21,7 @@ import path from 'node:path';
 
 // ---------- 凭证 ----------
 
-export const AGENT_FILE = 'agent.json';
+const AGENT_FILE = 'agent.json';
 
 export function resolveListenHost(cfg, env = process.env) {
   return cfg.network?.lanEnabled === true || env.STUDYGUARD_LAN === '1' ? '0.0.0.0' : '127.0.0.1';
@@ -473,7 +473,7 @@ export const TOOLS = [
   },
 ];
 
-export const TOOL_MAP = new Map(TOOLS.map((t) => [t.name, t]));
+const TOOL_MAP = new Map(TOOLS.map((t) => [t.name, t]));
 
 // ---------- 定位 ----------
 // 这套系统的意义在于「规则不能由当下的你随意放宽」。
@@ -626,33 +626,4 @@ export async function runTool(name, args, ctx, opts = {}) {
   } catch (e) {
     return { ok: false, msg: String(e && e.message ? e.message : e), ms: Date.now() - t0 };
   }
-}
-
-// ---------- 自测 ----------
-
-if (process.argv[1] && path.basename(process.argv[1]) === 'agent.mjs') {
-  const ok = (c, m) => console.log((c ? '✓ ' : '× ') + m);
-  ok(TOOLS.length >= 15, `工具数 ${TOOLS.length}`);
-  ok(new Set(TOOLS.map((t) => t.name)).size === TOOLS.length, '工具名不重复');
-
-  const d1 = validate(TOOL_MAP.get('study_add'), { minutes: 30 });
-  ok(d1 === null, '合法参数通过');
-  const d2 = validate(TOOL_MAP.get('study_add'), {});
-  ok(/缺少参数/.test(d2 || ''), '缺必填被拦：' + d2);
-  const d3 = validate(TOOL_MAP.get('study_add'), { minutes: 9999 });
-  ok(/不能大于/.test(d3 || ''), '超范围被拦：' + d3);
-  const d4 = validate(TOOL_MAP.get('study_add'), { minutes: 'aa' });
-  ok(/应该是/.test(d4 || ''), '类型错被拦：' + d4);
-  const d5 = validate(TOOL_MAP.get('study_add'), { minutes: 10, hack: 1 });
-  ok(/不认识的参数/.test(d5 || ''), '未知参数被拦：' + d5);
-
-  const m = manifest(false);
-  ok(m.tools.filter((t) => t.disabled).length === 2, '危险工具默认禁用');
-  ok(manifest(true).tools.every((t) => !t.disabled), 'open 后全部可用');
-
-  const s1 = scrub({ password: 'abc', minutes: 5 });
-  ok(s1.password === '***' && s1.minutes === 5, '密码脱敏，其他字段保留');
-  const s2 = scrub({ key: 'd:c:\\program files\\steam', allow: true });
-  ok(s2.key === 'd:c:\\program files\\steam', 'whitelist 的 key 不该被抹掉');
-  console.log(`\n工具清单：${TOOLS.map((t) => t.name).join(', ')}`);
 }

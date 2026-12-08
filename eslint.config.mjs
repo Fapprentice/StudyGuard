@@ -5,9 +5,7 @@ export default [
       'node_modules/**',
       'build/**',
       'android/**',
-      'prototypes/**',
       'docs/**',
-      'learn-tracker/**',
       'app-guard/backups/**',
       'app-guard/vault/**',
     ],
@@ -46,12 +44,11 @@ export default [
     },
   },
   {
-    // 仅桌面入口、守护进程、扩展与 UI 入口允许边界级尽力处理。
+    // 仅桌面入口、守护进程与扩展入口允许边界级尽力处理。
     files: [
       'main.js',
       'app-guard/guard.mjs',
       'app-guard/extension/**/*.js',
-      'app-guard/ui-modules/host3-v31.mjs',
     ],
     rules: {
       'no-empty': ['error', { allowEmptyCatch: true }],

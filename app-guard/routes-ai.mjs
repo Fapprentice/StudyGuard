@@ -3,16 +3,11 @@ import { computeCausalInsights, gradeFeynmanOffline } from './causal-insights.mj
 import { diagnoseKnowledgeBlindspots, draftStudyNoteFromContext, explainSelectionToNote, extractVisionNote, generateDynamicAdventure, generateEpiphanyQuest, generateFeynmanQuiz, generatePersonaBriefing, generateRelapseIcebreaker, gradeFeynmanAnswer, proposeAdaptiveTuning, suggestSemanticLinks, summarizeLocalChangeTrace } from './local-ai.mjs';
 
 import path from 'node:path';
+import { sendJson } from './http-utils.mjs';
 
 export function isPathInsideVault(vaultPath, targetPath) {
   const relative = path.relative(path.resolve(vaultPath), path.resolve(targetPath));
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-
-function sendJson(res, status, obj, cors = {}) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-  res.end(JSON.stringify(obj));
-  return true;
 }
 
 export async function handleAiRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, GROWTH, QUOTA2, MOBILE, WATCH, SECRET_STORE, AI_AUTOPILOT = null, EVOLUTION = null, dataDir, projectRoot, getAiModelCfg, quotaAudit, pollMijiaAndBroadcast, LEARNING_PATH, getLearningModels, spawnProcess, platform = process.platform }) {
