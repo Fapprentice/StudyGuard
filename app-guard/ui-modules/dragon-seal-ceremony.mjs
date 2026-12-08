@@ -5,7 +5,8 @@ import { RoomEnvironment } from '/vendor/three/environments/RoomEnvironment.js';
 export const VALID_SEAL_LABELS = Object.freeze(['破壁', '已证', '契成']);
 
 export const SEAL_CEREMONY_CONFIG = Object.freeze({
-  modelUrl: '/assets/dragon_seal.glb',
+  modelUrl: '/assets/dragon_seal.glb?v=7',
+  targetHeight: 2.66,
   targetFps: 60,
   totalDurationMs: 3250,
   timeline: Object.freeze({
@@ -81,51 +82,40 @@ export const SEAL_CEREMONY_CONFIG = Object.freeze({
 
 const SKELETON_MESHES = new Set([
   'Seal_Gold_Rims',
-  'Corner_Clamps',
-  'Crown_Channels',
-  'Seal_Red_Circuit',
-  'Side_Circuit_Trace',
-  'Side_Energy_Nodes',
-  'Side_Diamond_bright',
-  'Side_Diamond_red',
+  'Seal_Corner_Gilding',
+  'Seal_Ancient_Key_Inlay',
+  'Seal_Upper_Gold_Edge',
+  'Cinnabar_Inner_Heart',
+  'Dragon_Cinnabar_Vein',
 ]);
 
 const ORNAMENT_MESHES = new Set([
-  'Cloud_Filigree',
-  'Dragon_Longitudinal_Filigree',
-  'Dragon_Scale_Engravings',
-  'Dragon_Dorsal_Crest',
-  'Dragon_Brows',
+  'Relief_Panel_0',
+  'Relief_Panel_1',
+  'Relief_Panel_2',
+  'Relief_Panel_3',
+  'Dragon_Gilded_Scales',
+  'Dragon_Sculpted_Crystal_Scales',
+  'Dragon_Flame_Crest',
+  'Dragon_Crystal_Flame_Mane',
+  'Dragon_Mane_Gold_Edges',
+  'Dragon_Swept_Horns',
+  'Dragon_Sculpted_Brows',
+  'Dragon_Cheek_Relief',
+  'Dragon_Amber_Eyes',
+  'Dragon_Carved_Lip_Inlay',
   'Dragon_Fangs',
-  'Dragon_Antlers_gold',
-  'Dragon_Antlers_bright',
   'Dragon_Whiskers',
-  'Dragon_Mane',
-  'Dragon_Claws',
-  'Dragon_Tail_Fin',
-  'Dragon_Eyes',
+  'Dragon_Golden_Claws',
+  'Cloud_Sculpted_Scrolls',
+  'Cloud_Spiral_Gilding',
 ]);
 
 const CRIMSON_MESHES = new Set([
-  'Seal_Red_Circuit',
-  'Side_Energy_Nodes',
-  'Side_Diamond_red',
-  'Dragon_Eyes',
-]);
-
-const CRYSTAL_MESHES = new Set([
-  'Seal_Glass_Core',
-  'Seal_Crown',
-]);
-
-const OBSIDIAN_MESHES = new Set([
-  'Dragon_Body',
-  'Dragon_Head',
-  'Dragon_Jaw',
-  'Dragon_Legs',
-  'Dragon_Nostrils',
-  'Dragon_Mouth_Outline',
-  'Seal_Foot',
+  'Cinnabar_Inner_Heart',
+  'Dragon_Cinnabar_Vein',
+  'Stamp_Face',
+  'Dragon_Amber_Eyes',
 ]);
 
 function clamp01(v) {
@@ -151,9 +141,13 @@ function detectQualityTier(override) {
 // ---------------------------------------------------------------------------
 // 1. Custom GLSL Forging + Reverse Deconstruction Injection for PBR Materials
 // ---------------------------------------------------------------------------
-function applyForgeShader(material, sharedUniforms, layerIndex, isCrimson) {
+function applyForgeShader(material, sharedUniforms, layerIndex, isCrimson, modelBounds) {
   const layerUniform = { value: layerIndex };
   const edgeColorUniform = { value: new THREE.Color(isCrimson ? 0xff5a3c : 0xffdf8a) };
+  const minYUniform = { value: modelBounds.minY };
+  const heightUniform = { value: Math.max(0.001, modelBounds.height) };
+  const noiseScaleUniform = { value: 4.2 * (2.66 / Math.max(0.001, modelBounds.height)) };
+
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uForgeSkeleton = sharedUniforms.uForgeSkeleton;
     shader.uniforms.uForgeOrnament = sharedUniforms.uForgeOrnament;
@@ -162,6 +156,9 @@ function applyForgeShader(material, sharedUniforms, layerIndex, isCrimson) {
     shader.uniforms.uTime = sharedUniforms.uTime;
     shader.uniforms.uLayerIndex = layerUniform;
     shader.uniforms.uEdgeColor = edgeColorUniform;
+    shader.uniforms.uModelMinY = minYUniform;
+    shader.uniforms.uModelHeight = heightUniform;
+    shader.uniforms.uNoiseScale = noiseScaleUniform;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -186,6 +183,9 @@ function applyForgeShader(material, sharedUniforms, layerIndex, isCrimson) {
         uniform float uTime;
         uniform float uLayerIndex;
         uniform vec3 uEdgeColor;
+        uniform float uModelMinY;
+        uniform float uModelHeight;
+        uniform float uNoiseScale;
         varying vec3 vSealLocalPos;
 
         float sealHash(vec3 p) {
@@ -211,8 +211,8 @@ function applyForgeShader(material, sharedUniforms, layerIndex, isCrimson) {
         '#include <clipping_planes_fragment>',
         `#include <clipping_planes_fragment>
         float layerProg = uLayerIndex < 0.5 ? uForgeSkeleton : (uLayerIndex < 1.5 ? uForgeOrnament : uForgeSolid);
-        float normY = clamp(vSealLocalPos.y / 2.68, 0.0, 1.0);
-        float nVal = sealNoise(vSealLocalPos * 4.2 + vec3(0.0, uTime * 1.1, 0.0)) * 0.18;
+        float normY = clamp((vSealLocalPos.y - uModelMinY) / uModelHeight, 0.0, 1.0);
+        float nVal = sealNoise(vSealLocalPos * uNoiseScale + vec3(0.0, uTime * 1.1, 0.0)) * 0.18;
         float forgeField = normY * 0.82 + nVal;
         float forgeFront = layerProg * 1.18 - 0.06;
         if (layerProg <= 0.001 || forgeField > forgeFront) discard;
@@ -231,7 +231,9 @@ function applyForgeShader(material, sharedUniforms, layerIndex, isCrimson) {
         totalEmissiveRadiance += uEdgeColor * (totalForgeGlow * 3.2);`,
       );
   };
-  material.customProgramCacheKey = () => `seal-forge-l${layerIndex}-c${isCrimson ? 1 : 0}`;
+  const matType = material.type || 'mat';
+  const hasMap = material.map ? 1 : 0;
+  material.customProgramCacheKey = () => `seal-v7-${matType}-m${hasMap}-l${layerIndex}-c${isCrimson ? 1 : 0}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -832,10 +834,30 @@ function loadSealGltfTemplate() {
 }
 
 function buildSealMeshInstance(templateScene, sharedUniforms, tier) {
-  const sealGroup = templateScene.clone(true);
+  const sealRoot = new THREE.Group();
+  const cloned = templateScene.clone(true);
   const ownedMaterials = [];
 
-  sealGroup.traverse((obj) => {
+  // Measure native GLB bounds and normalize to ceremony stage height (2.66 units, grounded at y=0)
+  const rawBox = new THREE.Box3().setFromObject(cloned);
+  const rawSize = new THREE.Vector3();
+  const rawCenter = new THREE.Vector3();
+  rawBox.getSize(rawSize);
+  rawBox.getCenter(rawCenter);
+  const modelHeight = Math.max(0.001, rawSize.y);
+  const scaleFactor = SEAL_CEREMONY_CONFIG.targetHeight / modelHeight;
+
+  cloned.scale.setScalar(scaleFactor);
+  cloned.position.set(
+    -rawCenter.x * scaleFactor,
+    -rawBox.min.y * scaleFactor,
+    -rawCenter.z * scaleFactor,
+  );
+  sealRoot.add(cloned);
+
+  const modelBounds = { minY: rawBox.min.y, height: modelHeight };
+
+  cloned.traverse((obj) => {
     if (!obj.isMesh) return;
     const name = obj.name || '';
     let layerIndex = 2; // solid default
@@ -843,71 +865,25 @@ function buildSealMeshInstance(templateScene, sharedUniforms, tier) {
     else if (ORNAMENT_MESHES.has(name)) layerIndex = 1;
 
     const isCrimson = CRIMSON_MESHES.has(name);
-    let mat;
+    // Preserve native GLB PBR materials (transmission, volume, IOR, embedded relief & stamp textures)
+    const mat = obj.material && typeof obj.material.clone === 'function'
+      ? obj.material.clone()
+      : new THREE.MeshStandardMaterial({ color: SEAL_CEREMONY_CONFIG.colors.gold, metalness: 0.85, roughness: 0.24 });
 
-    if (CRYSTAL_MESHES.has(name)) {
-      mat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(SEAL_CEREMONY_CONFIG.colors.crystalTint),
-        metalness: 0.08,
-        roughness: 0.09,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.06,
-        ior: 1.56,
-        reflectivity: 0.95,
-        transparent: true,
-        opacity: tier.transmission ? 1.0 : 0.72,
-        transmission: tier.transmission ? 0.70 : 0.0,
-        thickness: tier.transmission ? 1.6 : 0.0,
-        attenuationColor: new THREE.Color(SEAL_CEREMONY_CONFIG.colors.gold),
-        attenuationDistance: 2.2,
-        emissive: new THREE.Color(0x3a240e),
-        emissiveIntensity: 0.22,
-      });
-    } else if (isCrimson) {
-      mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(SEAL_CEREMONY_CONFIG.colors.crimson),
-        metalness: 0.35,
-        roughness: 0.22,
-        emissive: new THREE.Color(SEAL_CEREMONY_CONFIG.colors.crimson),
-        emissiveIntensity: 2.1,
-      });
-    } else if (OBSIDIAN_MESHES.has(name)) {
-      mat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(SEAL_CEREMONY_CONFIG.colors.obsidian),
-        metalness: 0.62,
-        roughness: 0.24,
-        clearcoat: 0.88,
-        clearcoatRoughness: 0.16,
-        emissive: new THREE.Color(0x1f1408),
-        emissiveIntensity: 0.16,
-      });
-    } else if (name === 'Stamp_Face') {
-      mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0xb8241a),
-        metalness: 0.25,
-        roughness: 0.32,
-        emissive: new THREE.Color(0xe23e2e),
-        emissiveIntensity: 1.45,
-      });
-    } else {
-      // Gilded rims, dragon filigree, cloud scrolls, antlers, claws
-      mat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(SEAL_CEREMONY_CONFIG.colors.gold),
-        metalness: 0.92,
-        roughness: layerIndex === 0 ? 0.18 : 0.24,
-        clearcoat: 0.45,
-        emissive: new THREE.Color(0x6b4712),
-        emissiveIntensity: 0.34,
-      });
+    // Adapt expensive transmission on low-tier GPUs while keeping translucent crystal look
+    if (!tier.transmission && 'transmission' in mat && mat.transmission > 0) {
+      mat.transmission = 0;
+      mat.transparent = true;
+      mat.opacity = 0.72;
     }
 
-    applyForgeShader(mat, sharedUniforms, layerIndex, isCrimson);
+    applyForgeShader(mat, sharedUniforms, layerIndex, isCrimson, modelBounds);
     obj.material = mat;
     obj.frustumCulled = false;
     ownedMaterials.push(mat);
   });
 
-  return { sealGroup, ownedMaterials };
+  return { sealGroup: sealRoot, ownedMaterials };
 }
 
 // ---------------------------------------------------------------------------
