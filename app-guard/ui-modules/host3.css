@@ -58,7 +58,29 @@
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: var(--hairline-strong); border-radius: 999px; }
     :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+    html { interpolate-size: allow-keywords; }
     html, body { height: 100%; margin: 0; }
+
+    /* CSS Scroll-Driven top progress ribbon (zero JS, 60fps compositor) */
+    .scroll-progress-bar {
+      position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 9998;
+      background: linear-gradient(90deg, var(--gold), rgba(217, 179, 108, 0.45));
+      transform-origin: 0 50%; transform: scaleX(0); pointer-events: none;
+    }
+    @supports (animation-timeline: scroll()) {
+      .scroll-progress-bar {
+        animation: sgScrollRibbon linear both;
+        animation-timeline: scroll(root block);
+      }
+    }
+    @keyframes sgScrollRibbon { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+    /* Smooth native <details> accordion via interpolate-size + ::details-content */
+    details::details-content {
+      block-size: 0; opacity: 0; overflow: clip;
+      transition: block-size .22s cubic-bezier(.16, 1, .3, 1), opacity .18s ease, content-visibility .22s allow-discrete;
+    }
+    details[open]::details-content { block-size: auto; opacity: 1; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       background: var(--bg);
@@ -696,7 +718,8 @@
     body.dark-theme .bar { background: rgba(244, 242, 236, 0.1); }
     body.dark-theme .bar > i { background: var(--gold); }
 
-    /* Native Popover API & @starting-style / allow-discrete smooth overlay transitions */
+    /* Native Popover API + CSS Anchor Positioning + @starting-style */
+    #sensorTrayBtn { anchor-name: --sensor-tray-btn; }
     .sensor-popover {
       position: fixed; inset: 66px 24px auto auto; margin: 0;
       width: min(360px, calc(100vw - 32px)); padding: 14px 16px;
@@ -705,6 +728,15 @@
       opacity: 0; transform: translateY(-6px) scale(0.98);
       transition: opacity .18s ease, transform .18s cubic-bezier(.16, 1, .3, 1), display .18s allow-discrete, overlay .18s allow-discrete;
     }
+    @supports (anchor-name: --a) {
+      .sensor-popover {
+        position-anchor: --sensor-tray-btn;
+        inset: auto;
+        top: calc(anchor(bottom) + 8px);
+        right: anchor(right);
+        position-try-fallbacks: flip-inline, flip-block;
+      }
+    }
     .sensor-popover:popover-open { opacity: 1; transform: none; }
     @starting-style {
       .sensor-popover:popover-open { opacity: 0; transform: translateY(-6px) scale(0.98); }
@@ -712,6 +744,15 @@
     .sensor-popover-title { font-size: 11.5px; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
     .sensor-popover-grid { display: flex; flex-wrap: wrap; gap: 7px; }
     .sensor-popover-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    /* Keyboard Shortcuts Cheat Sheet */
+    .shortcut-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+    @media (max-width: 520px) { .shortcut-grid { grid-template-columns: 1fr; } }
+    .shortcut-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 11px; border-radius: 9px; background: var(--surface-subtle);
+      border: 1px solid var(--hairline); font-size: 12.5px;
+    }
 
     /* View Transitions API smooth cross-fade */
     ::view-transition-old(root), ::view-transition-new(root) {

@@ -1450,6 +1450,7 @@
         { label: '打开主动智能与记忆中枢', sub: '快捷键 Alt+P · 可打断性门控 / 延迟收件箱 / 长期画像', run: () => window.openProactiveModal() },
         { label: '立即整合 Sleep-Time 长期记忆', sub: '从近 14 天成果与账本蒸馏个体认知画像', run: () => window.consolidateMemoryUi() },
         { label: '释放心流期延迟收件箱', sub: '批量查看心流保护期间自动暂缓的低优提示', run: () => window.flushDeferredUi() },
+        { label: '查看键盘快捷键速查表', sub: '快捷键 ? · 视图切换 / 极简心流 / 全局呼出', run: () => document.getElementById('shortcutsDlg')?.showModal() },
         { label: 'AI 拆解新目标', sub: '结合体征拆出今天最小一步', run: () => document.getElementById('aiDecomposeBtn').click() },
         { label: '探测今日限定奇遇', sub: '针对短板属性生成 2 小时限时奇遇', run: () => window.triggerEncounter() },
         { label: '立下新的阶段试炼', sub: '多节点 Boss 战役与编年史铭刻', run: () => window.openTrialDlg() },
@@ -3636,11 +3637,18 @@
       document.getElementById('proactiveDlg')?.showModal();
     };
 
-    window.consolidateMemoryUi = async () => {
-      const r = await api('/api/proactive/consolidate', { method: 'POST', body: '{}' });
-      if (r && r.ok) {
-        showToast('✦ Sleep-Time 长期认知画像已整合更新');
-        await window.refreshProactiveState();
+    window.consolidateMemoryUi = async function consolidateMemoryUi() {
+      const btn = this && this.tagName === 'BUTTON' ? this : null;
+      const orig = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '整合中…'; }
+      try {
+        const r = await api('/api/proactive/consolidate', { method: 'POST', body: '{}' });
+        if (r && r.ok) {
+          showToast('✦ Sleep-Time 长期认知画像已整合更新');
+          await window.refreshProactiveState();
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig || '立即整合记忆'; }
       }
     };
 
@@ -3680,6 +3688,9 @@
         ev.preventDefault();
         window.switchView('kb');
         setTimeout(() => document.getElementById('kbSearch')?.focus(), 40);
+      } else if (ev.key === '?') {
+        ev.preventDefault();
+        document.getElementById('shortcutsDlg')?.showModal();
       }
     });
 

@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/assets/host3.css" />
 </head>
 <body>
+  <div class="scroll-progress-bar" aria-hidden="true"></div>
   <div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
   <div class="ceremony-mask" id="ceremonyMask" data-click="__hideSelf">
     <div class="ceremony-card">
@@ -1018,6 +1019,27 @@
 
     <div class="dlg-actions">
       <button class="primary" data-click="__closeDialog" data-a0="proactiveDlg">关闭</button>
+    </div>
+  </dialog>
+
+  <!-- 键盘快捷键速查表（按 ? 唤醒） -->
+  <dialog id="shortcutsDlg" style="width:min(540px, 94vw);">
+    <h3 style="margin:0 0 4px; font-size:16px;">键盘快捷键速查</h3>
+    <div class="muted" style="font-size:12px;">无需离开键盘，全流程掌控主线、心流与主动智能</div>
+    <div class="shortcut-grid">
+      <div class="shortcut-row"><span>全局命令面板</span><span class="kbd">Ctrl+K</span></div>
+      <div class="shortcut-row"><span>主动智能与记忆中枢</span><span class="kbd">Alt+P</span></div>
+      <div class="shortcut-row"><span>心流极简模式</span><span class="kbd">Alt+Z</span></div>
+      <div class="shortcut-row"><span>今日推进视图</span><span class="kbd">1</span></div>
+      <div class="shortcut-row"><span>成长星图视图</span><span class="kbd">2</span></div>
+      <div class="shortcut-row"><span>成果知识库视图</span><span class="kbd">3</span></div>
+      <div class="shortcut-row"><span>直达知识库搜索</span><span class="kbd">/</span></div>
+      <div class="shortcut-row"><span>快捷键速查表</span><span class="kbd">?</span></div>
+      <div class="shortcut-row"><span>桌面端呼出主窗</span><span class="kbd">Alt+Shift+S</span></div>
+      <div class="shortcut-row"><span>桌面端悬浮系统眼</span><span class="kbd">Alt+Shift+H</span></div>
+    </div>
+    <div class="dlg-actions">
+      <button class="primary" data-click="__closeDialog" data-a0="shortcutsDlg">知道了</button>
     </div>
   </dialog>
 

@@ -36,15 +36,21 @@ function downloadJson(filename, obj) {
 function initStudyGuard40() {
   if (document.getElementById('sg31-dock')) return;
 
-  // 工具入口放进顶部操作区，避免悬浮遮住任务按钮
+  // 费曼解锁归入「感知与控制」Popover 额度调控区，顶部主栏仅保留克制的进化中枢入口
   const dock = document.createElement('div');
   dock.id = 'sg31-dock';
   dock.className = 'sg31-dock';
-  dock.innerHTML = `
-    <button type="button" class="sg31-pill" id="sg31-btn-feynman">🔓 费曼解锁</button>
-    <button type="button" class="sg31-pill" id="sg31-btn-hub">✦ 4.0 进化中枢</button>
-  `;
+  dock.innerHTML = '<button type="button" class="sg31-pill" id="sg31-btn-hub">进化中枢</button>';
   document.querySelector('.topbar-right').appendChild(dock);
+
+  const feynmanBtn = document.createElement('button');
+  feynmanBtn.type = 'button';
+  feynmanBtn.className = 'ghost';
+  feynmanBtn.id = 'sg31-btn-feynman';
+  feynmanBtn.textContent = '费曼解锁';
+  const popActions = document.querySelector('#sensorTrayPopover .sensor-popover-actions');
+  if (popActions) popActions.appendChild(feynmanBtn);
+  else dock.prepend(feynmanBtn);
 
   const mask = document.createElement('div');
   mask.id = 'sg31-modal-mask';
