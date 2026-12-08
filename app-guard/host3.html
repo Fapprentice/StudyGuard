@@ -603,10 +603,12 @@
               <button class="ghost" style="padding:4px 10px; font-size:12px;" data-click="openObsidianFolder">↗ 打开目录</button>
             </div>
           </div>
-          <div style="display:flex; gap:8px; margin-bottom:14px;">
-            <input id="kbQuery" aria-label="搜索成果知识库" placeholder="搜索任务名、笔记或错题原因" />
+          <div style="display:flex; gap:8px; margin-bottom:14px; align-items:center;">
+            <input id="kbQuery" aria-label="搜索成果知识库" placeholder="搜索任务名、笔记或错题原因（按 / 快速聚焦）" />
+            <button type="button" class="ghost" id="kbClearBtn" style="display:none; white-space:nowrap;" data-click="clearKbQuery">清空</button>
             <select id="kbAttr" aria-label="按成长属性筛选" style="width:160px;"><option value="">全部属性</option></select>
           </div>
+          <div class="kb-meta" id="kbMeta"></div>
           <div id="kbList"></div>
         </div>
       </section>

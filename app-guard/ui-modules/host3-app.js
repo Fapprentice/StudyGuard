@@ -461,7 +461,23 @@
       if (name === 'kb') loadKbList();
     };
 
-    // Session Timer Bar
+    // Session Timer Bar + Live Tab Title + Screen Wake Lock API
+    const BASE_DOC_TITLE = document.title;
+    let wakeLockSentinel = null;
+    async function syncWakeLock(active) {
+      if (!navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') return;
+      if (active && !document.hidden) {
+        if (!wakeLockSentinel) {
+          try { wakeLockSentinel = await navigator.wakeLock.request('screen'); } catch (err) { console.warn('[wakelock]', err); }
+        }
+      } else if (!active && wakeLockSentinel) {
+        try { await wakeLockSentinel.release(); } catch (err) { console.warn('[wakelock]', err); }
+        wakeLockSentinel = null;
+      }
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && runningSession) syncWakeLock(true);
+    });
     function saveSession(s) {
       runningSession = s;
       renderSessionBar();
@@ -469,10 +485,17 @@
     function renderSessionBar() {
       const bar = document.getElementById('activeSessionBar');
       if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
-      if (!runningSession) { bar.style.display = 'none'; return; }
+      if (!runningSession) {
+        bar.style.display = 'none';
+        document.title = BASE_DOC_TITLE;
+        syncWakeLock(false);
+        return;
+      }
       const q = STATE && STATE.quests && (STATE.quests.main || []).find((x) => x.id === runningSession.questId);
       bar.style.display = 'flex';
-      document.getElementById('sessTitle').textContent = (q && q.title) || runningSession.title || '推进中';
+      const sessLabel = (q && q.title) || runningSession.title || '推进中';
+      document.getElementById('sessTitle').textContent = sessLabel;
+      syncWakeLock(true);
       const target = (q && q.resumeTarget) || '';
       const openBtn = document.getElementById('sessOpenBtn');
       if (/^https?:\/\//i.test(target)) {
@@ -483,7 +506,9 @@
       }
       const tick = () => {
         const elapsedSec = Math.max(0, (Date.now() - runningSession.startedAt) / 1000);
-        document.getElementById('sessTimer').textContent = fmtClock(elapsedSec);
+        const clock = fmtClock(elapsedSec);
+        document.getElementById('sessTimer').textContent = clock;
+        document.title = `▶ ${clock} · ${sessLabel.slice(0, 18)} — StudyGuard`;
         const progEl = document.getElementById('sessProgressBar');
         if (progEl) {
           const targetSec = Math.max(300, Number(runningSession.targetMin || 25) * 60);
@@ -2497,8 +2522,16 @@
       if (selTxt && document.getElementById('kbList')?.contains(window.getSelection().anchorNode)) return;
       const q = document.getElementById('kbQuery').value.trim();
       const attrId = document.getElementById('kbAttr').value;
+      const clrBtn = document.getElementById('kbClearBtn');
+      if (clrBtn) clrBtn.style.display = (q || attrId) ? 'inline-flex' : 'none';
       const r = await api(`/api/growth/artifacts?q=${encodeURIComponent(q)}&attrId=${encodeURIComponent(attrId)}&limit=80`);
       const items = (r && r.items) || [];
+      const metaEl = document.getElementById('kbMeta');
+      if (metaEl) {
+        metaEl.textContent = (q || attrId)
+          ? `筛选命中 ${items.length} 条成果`
+          : `共沉淀 ${items.length} 条真实成长成果`;
+      }
       const kbEl = document.getElementById('kbList');
       kbEl.innerHTML = items.map((a) => `
         <div class="feed-item">
@@ -2518,6 +2551,21 @@
         </div>
       `).join('') || '<div class="muted">没有找到匹配的成果记录。</div>';
     }
+    window.clearKbQuery = () => {
+      const inp = document.getElementById('kbQuery');
+      const sel = document.getElementById('kbAttr');
+      if (inp) inp.value = '';
+      if (sel) sel.value = '';
+      loadKbList();
+      inp?.focus();
+    };
+    let kbDebounceTimer = null;
+    document.getElementById('kbQuery')?.addEventListener('input', () => {
+      clearTimeout(kbDebounceTimer);
+      kbDebounceTimer = setTimeout(loadKbList, 220);
+    });
+    document.getElementById('kbAttr')?.addEventListener('change', loadKbList);
+
     document.getElementById('kbList').addEventListener('click', (e) => {
       const obsBtn = e.target && e.target.closest ? e.target.closest('.obs-open-btn') : null;
       if (obsBtn && obsBtn.dataset && obsBtn.dataset.obsRel) {
@@ -3760,7 +3808,7 @@
       else if (ev.key === '/') {
         ev.preventDefault();
         window.switchView('kb');
-        setTimeout(() => document.getElementById('kbSearch')?.focus(), 40);
+        setTimeout(() => document.getElementById('kbQuery')?.focus(), 40);
       } else if (ev.key === '?') {
         ev.preventDefault();
         document.getElementById('shortcutsDlg')?.showModal();
