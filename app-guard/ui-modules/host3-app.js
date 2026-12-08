@@ -1392,6 +1392,11 @@
 
       // Host Realm Overview
       const ov = STATE.hostOverview || {};
+      const realmBar = document.getElementById('realmProgressBar');
+      if (realmBar) {
+        const lvPct = Math.max(4, Math.min(100, Number(STATE.hostLevelPct || (((STATE.hostLevel || 1) % 5) * 20) || 20)));
+        realmBar.style.width = `${lvPct}%`;
+      }
       document.getElementById('realmMark').textContent = ov.realmMark || 'Ⅰ';
       document.getElementById('realmTitle').textContent = `${ov.realm || '初醒宿主'} · Lv.${STATE.hostLevel || 1}`;
       document.getElementById('realmSub').textContent =
@@ -1472,21 +1477,25 @@
             <button class="icon-btn danger" aria-label="删除阶段试炼：${esc(t.title)}" data-click="removeTrial" data-a0="${esc(t.id)}">×</button>
           </div>
           <div class="bar" style="margin:8px 0 10px;"><i style="width:${pct}%; background:${t.status === 'cleared' ? 'var(--ok)' : 'var(--gold)'};"></i></div>
-          <div>
-            ${(t.steps || []).map((s) => `
-              <div class="item-row" style="padding:6px 0; align-items:center;">
+          <div class="trial-stepper">
+            ${(t.steps || []).map((s, sIdx, arr) => {
+              const firstTodo = arr.findIndex((x) => !x.done && !x.failed);
+              const cls = s.done ? 'done' : (s.failed ? 'failed' : (sIdx === firstTodo ? 'current' : ''));
+              return `
+              <div class="trial-step ${cls}">
+                <span class="trial-node" aria-hidden="true"></span>
                 <div style="min-width:0; flex:1;">
-                  <span style="${s.done ? 'text-decoration:line-through; color:var(--muted);' : (s.failed ? 'color:var(--warn);' : '')}">${s.done ? '✓ ' : (s.failed ? '✕ ' : '○ ')}${esc(s.title)}</span>
+                  <span style="${s.done ? 'text-decoration:line-through; color:var(--muted);' : (s.failed ? 'color:var(--warn);' : '')}">${esc(s.title)}</span>
                   ${s.failed && s.failReason ? `<div class="muted" style="font-size:11px; color:var(--warn); margin-top:2px;">${esc(s.failReason)}</div>` : ''}
-                  ${s.done && s.autoVerified && s.note ? `<div class="muted" style="font-size:11px; margin-top:2px;">⌚ ${esc(s.note)}</div>` : ''}
+                  ${s.done && s.autoVerified && s.note ? `<div class="muted" style="font-size:11px; margin-top:2px;">${esc(s.note)}</div>` : ''}
                 </div>
                 ${s.done
-                  ? `<span class="muted" style="font-size:11px; white-space:nowrap;">${s.autoVerified ? '⌚ 自动攻克' : '已攻克'}</span>`
+                  ? `<span class="muted" style="font-size:11px; white-space:nowrap;">${s.autoVerified ? '自动攻克' : '已攻克'}</span>`
                   : (s.failed
                     ? `<div style="display:flex; align-items:center; gap:6px; flex-shrink:0;"><span class="pill warn" style="font-size:10.5px;">已超时失败</span><button class="icon-btn" aria-label="重置试炼「${esc(t.title)}」节点：${esc(s.title)}" data-click="resetTrialStepUi" data-a0="${esc(t.id)}" data-a1="${esc(s.id)}">重置再战</button></div>`
                     : `<button class="icon-btn" aria-label="攻克试炼「${esc(t.title)}」节点：${esc(s.title)}" data-click="clearTrialStep" data-a0="${esc(t.id)}" data-a1="${esc(s.id)}">攻克节点</button>`)}
-              </div>
-            `).join('')}
+              </div>`;
+            }).join('')}
           </div>
         </div>`;
       }).join('') || '<div class="muted">暂无进行中的阶段试炼，点右上角「立下试炼」挑战中长期硬骨头。</div>';
@@ -1664,12 +1673,16 @@
         .sort((a, b) => b.score - a.score);
       if (cmdIdx >= filtered.length) cmdIdx = 0;
       const box = document.getElementById('cmdList');
-      box.innerHTML = filtered.map((x, i) => `
+      box.innerHTML = filtered.map((x, i) => {
+        const lbl = x.c.label || '';
+        const dotCls = /主动|记忆|延迟/.test(lbl) ? 'proactive' : (/主线|奇遇|试炼|拆解/.test(lbl) ? 'quest' : '');
+        return `
         <button class="cmd-item ${i === cmdIdx ? 'sel' : ''}" data-i="${i}">
-          <span>${highlightMatch(x.c.label, kw)}${x.recent ? ' <span class="kbd">最近</span>' : ''}</span>
+          <span><span class="cmd-dot ${dotCls}" aria-hidden="true"></span>${highlightMatch(lbl, kw)}${x.recent ? ' <span class="kbd">最近</span>' : ''}</span>
           <span class="cmd-sub">${highlightMatch(x.c.sub, kw)}</span>
         </button>
-      `).join('') || '<div class="muted" style="padding:12px;">没有匹配的命令</div>';
+      `;
+      }).join('') || '<div class="muted" style="padding:12px;">没有匹配的命令</div>';
       box.querySelectorAll('.cmd-item').forEach((btn) => {
         btn.onclick = () => executeCmdItem(filtered[Number(btn.dataset.i)].c);
       });
@@ -3143,6 +3156,8 @@
     function stopBreathingLoop() {
       if (breathTimer) { clearTimeout(breathTimer); breathTimer = null; }
       const orb = document.getElementById('breathOrb');
+      const stage = document.getElementById('breathStage');
+      if (stage) stage.classList.remove('phase-inhale', 'phase-topup', 'phase-exhale');
       if (orb) { orb.style.transform = 'scale(1)'; orb.textContent = '准备'; }
     }
     window.openBreathingReset = () => {
@@ -3167,9 +3182,11 @@
       let cycle = 1;
       const totalCycles = 6;
       function runCycle() {
+        const stage = document.getElementById('breathStage');
         if (cycle > totalCycles) {
+          if (stage) stage.classList.remove('phase-inhale', 'phase-topup', 'phase-exhale');
           orb.style.transform = 'scale(1)';
-          orb.textContent = '✓ 完成';
+          orb.textContent = '完成';
           ph.textContent = '神经重置完成 · 专注上下文已清空';
           playSystemChime();
           api('/api/growth/reset/complete', { method: 'POST', body: JSON.stringify({ method: 'physiological_sigh', durationSec: 54 }) })
@@ -3182,18 +3199,21 @@
         }
         sub.textContent = `第 ${cycle} / ${totalCycles} 轮`;
         ph.textContent = '鼻子深吸气…';
+        if (stage) { stage.classList.remove('phase-topup', 'phase-exhale'); stage.classList.add('phase-inhale'); }
         orb.style.transition = 'transform 2s ease-out';
-        orb.style.transform = 'scale(1.42)';
+        orb.style.transform = 'scale(1.36)';
         orb.textContent = '吸气';
         breathTimer = setTimeout(() => {
           ph.textContent = '再补吸一小口至肺满…';
+          if (stage) { stage.classList.remove('phase-inhale'); stage.classList.add('phase-topup'); }
           orb.style.transition = 'transform 0.9s ease-out';
-          orb.style.transform = 'scale(1.65)';
+          orb.style.transform = 'scale(1.52)';
           orb.textContent = '补吸';
           breathTimer = setTimeout(() => {
             ph.textContent = '嘴部极其缓慢地长呼气…';
+            if (stage) { stage.classList.remove('phase-topup'); stage.classList.add('phase-exhale'); }
             orb.style.transition = 'transform 5.8s ease-in-out';
-            orb.style.transform = 'scale(0.92)';
+            orb.style.transform = 'scale(0.9)';
             orb.textContent = '长呼';
             breathTimer = setTimeout(() => {
               cycle++;
@@ -3276,10 +3296,7 @@
     function applyThemeDom(dark) {
       document.body.classList.toggle('dark-theme', dark);
       const tb = document.getElementById('themeBtn');
-      if (tb) {
-        tb.textContent = dark ? '☀' : '◐';
-        tb.setAttribute('aria-pressed', String(dark));
-      }
+      if (tb) tb.setAttribute('aria-pressed', String(dark));
     }
     window.toggleTheme = () => {
       const nextDark = !document.body.classList.contains('dark-theme');
