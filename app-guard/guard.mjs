@@ -5620,11 +5620,14 @@ function startUi(port) {
       if (rel && !rel.includes('..') && !rel.includes('/') && !rel.includes('\\')) {
         const assetFile = path.join(DIR, 'ui-modules', rel);
         if (existsSync(assetFile)) {
+          const isBin = rel.endsWith('.png') || rel.endsWith('.webp') || rel.endsWith('.jpg') || rel.endsWith('.ico');
           const ct = rel.endsWith('.css')
             ? 'text/css; charset=utf-8'
-            : (rel.endsWith('.mjs') || rel.endsWith('.js') ? 'application/javascript; charset=utf-8' : 'application/octet-stream');
-          res.writeHead(200, { 'Content-Type': ct, 'Cache-Control': 'no-store' });
-          return res.end(readFileSync(assetFile, 'utf8'));
+            : (rel.endsWith('.mjs') || rel.endsWith('.js')
+              ? 'application/javascript; charset=utf-8'
+              : (rel.endsWith('.png') ? 'image/png' : (rel.endsWith('.jpg') ? 'image/jpeg' : (rel.endsWith('.webp') ? 'image/webp' : 'application/octet-stream'))));
+          res.writeHead(200, { 'Content-Type': ct, 'Cache-Control': isBin ? 'public, max-age=3600' : 'no-store' });
+          return res.end(isBin ? readFileSync(assetFile) : readFileSync(assetFile, 'utf8'));
         }
       }
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });

@@ -391,11 +391,23 @@
       }, { passive: true });
     })();
 
-    // 电影级 3D「流光聚玺 → 沉印落章 → 俯视震波」实时渲染器（零第三方库，播完自动销毁）
+    // 全屏电影级「鎏金琉璃龙玺」落印动效（预加载高清 3D 龙玺资产 + 3D 螺旋流光 + 俯视冲击波 + 赤红琉璃底印）
+    let dragonSealImg = null;
+    function getDragonSealImage() {
+      if (dragonSealImg) return dragonSealImg;
+      const img = new Image();
+      img.src = '/assets/dragon-seal.jpg';
+      dragonSealImg = img;
+      return img;
+    }
+    // 空闲时静默预热图片，首次触发零延迟
+    setTimeout(getDragonSealImage, 2500);
+
     function showSealStampOverlay(label = '已证', gold = false) {
       if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       document.querySelectorAll('.seal-3d-canvas, .seal-3d-imprint').forEach((n) => n.remove());
 
+      const sealImg = getDragonSealImage();
       const canvas = document.createElement('canvas');
       canvas.className = 'seal-3d-canvas';
       const ctx = canvas.getContext('2d');
@@ -413,106 +425,97 @@
       imprint.textContent = label;
       document.body.appendChild(imprint);
 
-      // 3D 覆斗墨玉玺网格（底座方台 + 梯形覆斗 + 顶部玉钮）
-      function makeFrustum(y0, y1, r0, r1) {
-        const v = [
-          [-r0, y0, -r0], [r0, y0, -r0], [r0, y0, r0], [-r0, y0, r0],
-          [-r1, y1, -r1], [r1, y1, -r1], [r1, y1, r1], [-r1, y1, r1],
-        ];
-        const f = [
-          [0, 1, 2, 3], [4, 7, 6, 5],
-          [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0],
-        ];
-        return { v, f };
-      }
-      const parts = [
-        makeFrustum(0, 26, 46, 46),     // 厚重墨玉印台
-        makeFrustum(26, 48, 44, 28),    // 阶梯覆斗斜身
-        makeFrustum(48, 66, 15, 11),    // 顶部玉玺拱钮
-      ];
-
-      const colRGB = gold ? [224, 184, 106] : [214, 82, 68];
-      const hiRGB = gold ? [255, 243, 204] : [255, 214, 194];
-      const streams = Array.from({ length: 56 }, (_, i) => ({
-        ang: (Math.PI * 2 * i) / 56 + Math.random() * 0.4,
-        rad: 220 + Math.random() * 240,
-        yOff: (Math.random() - 0.5) * 260,
-        speed: 0.9 + Math.random() * 0.5,
-        size: 1.4 + Math.random() * 2.2,
+      const goldRGB = [232, 190, 108];
+      const hiRGB = [255, 245, 210];
+      const crimRGB = [226, 62, 46];
+      const streams = Array.from({ length: 84 }, (_, i) => ({
+        ang: (Math.PI * 2 * i) / 84 + Math.random() * 0.5,
+        rad: Math.max(W, H) * (0.34 + Math.random() * 0.34),
+        yOff: (Math.random() - 0.5) * H * 0.65,
+        speed: 0.85 + Math.random() * 0.65,
+        size: 1.5 + Math.random() * 2.5,
+        crimson: i % 5 === 0,
       }));
-      const sparks = Array.from({ length: 34 }, (_, i) => {
-        const a = (Math.PI * 2 * i) / 34 + (Math.random() - 0.5) * 0.2;
-        const sp = 3.2 + Math.random() * 5.2;
-        return { x: 0, y: 0, z: 0, vx: Math.cos(a) * sp, vy: -(2.5 + Math.random() * 4.5), vz: Math.sin(a) * sp, life: 1 };
+      const sparks = Array.from({ length: 54 }, (_, i) => {
+        const a = (Math.PI * 2 * i) / 54 + (Math.random() - 0.5) * 0.25;
+        const sp = 3.8 + Math.random() * 7.5;
+        return {
+          x: 0, y: 0, z: 0,
+          vx: Math.cos(a) * sp,
+          vy: -(3.2 + Math.random() * 6.2),
+          vz: Math.sin(a) * sp,
+          crimson: i % 3 === 0,
+        };
       });
 
       const cx = W * 0.5;
-      const cy = H * 0.52;
-      const fov = 560;
+      const cy = H * 0.53;
+      const fov = 620;
       const start = performance.now();
-      const TOTAL = 2350;
+      const TOTAL = 2850;
       let impacted = false;
 
-      function rot3D(p, rx, ry) {
-        const cy1 = Math.cos(ry), sy1 = Math.sin(ry);
-        const x1 = p[0] * cy1 - p[2] * sy1;
-        const z1 = p[0] * sy1 + p[2] * cy1;
-        const cx1 = Math.cos(rx), sx1 = Math.sin(rx);
-        const y2 = p[1] * cx1 - z1 * sx1;
-        const z2 = p[1] * sx1 + z1 * cx1;
-        return [x1, y2, z2];
-      }
       function project(p) {
-        const s = fov / (fov + p[2] + 240);
-        return [cx + p[0] * s, cy - p[1] * s, s, p[2]];
+        const s = fov / (fov + p[2] + 260);
+        return [cx + p[0] * s, cy - p[1] * s, s];
       }
 
-      function render3D(now) {
+      function renderFrame(now) {
         const t = now - start;
         const u = Math.min(1, t / TOTAL);
         ctx.clearRect(0, 0, W, H);
 
-        // 1) 电影级暗场聚光 + 天穹体积光柱
-        const bgAlpha = t < 260 ? (t / 260) * 0.48 : (t > 1850 ? Math.max(0, (TOTAL - t) / 500) * 0.48 : 0.48);
-        const vig = ctx.createRadialGradient(cx, cy, 40, cx, cy, Math.max(W, H) * 0.65);
-        vig.addColorStop(0, `rgba(10, 10, 13, ${(bgAlpha * 0.35).toFixed(3)})`);
-        vig.addColorStop(1, `rgba(6, 6, 9, ${bgAlpha.toFixed(3)})`);
+        // 1) 全屏玄夜天幕 + 四角鎏金回纹画框气场
+        const bgA = t < 320 ? (t / 320) * 0.82 : (t > 2280 ? Math.max(0, (TOTAL - t) / 570) * 0.82 : 0.82);
+        const vig = ctx.createRadialGradient(cx, cy - 20, 40, cx, cy, Math.max(W, H) * 0.72);
+        vig.addColorStop(0, `rgba(18, 15, 12, ${(bgA * 0.72).toFixed(3)})`);
+        vig.addColorStop(0.55, `rgba(9, 10, 14, ${(bgA * 0.92).toFixed(3)})`);
+        vig.addColorStop(1, `rgba(4, 5, 8, ${bgA.toFixed(3)})`);
         ctx.fillStyle = vig;
         ctx.fillRect(0, 0, W, H);
 
-        if (t < 1550) {
-          const beamA = t < 500 ? (t / 500) * 0.22 : Math.max(0, 1 - (t - 500) / 1050) * 0.22;
-          const beam = ctx.createLinearGradient(cx, 0, cx, cy + 90);
-          beam.addColorStop(0, `rgba(${colRGB[0]},${colRGB[1]},${colRGB[2]},0)`);
-          beam.addColorStop(0.65, `rgba(${colRGB[0]},${colRGB[1]},${colRGB[2]},${beamA.toFixed(3)})`);
-          beam.addColorStop(1, `rgba(${hiRGB[0]},${hiRGB[1]},${hiRGB[2]},${(beamA * 1.3).toFixed(3)})`);
+        // 极淡全屏鎏金内框线（呼应三视图边框仪式感）
+        if (bgA > 0.05) {
+          ctx.strokeStyle = `rgba(232, 190, 108, ${(bgA * 0.24).toFixed(3)})`;
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(18, 18, W - 36, H - 36);
+        }
+
+        // 天穹体积金光柱 + 底层星盘光环
+        if (t < 1950) {
+          const beamA = t < 520 ? (t / 520) * 0.28 : Math.max(0, 1 - (t - 520) / 1430) * 0.28;
+          const beam = ctx.createLinearGradient(cx, 0, cx, cy + 120);
+          beam.addColorStop(0, 'rgba(232,190,108,0)');
+          beam.addColorStop(0.6, `rgba(232,190,108,${beamA.toFixed(3)})`);
+          beam.addColorStop(1, `rgba(255,245,210,${(beamA * 1.4).toFixed(3)})`);
           ctx.fillStyle = beam;
           ctx.beginPath();
-          ctx.moveTo(cx - 48, 0); ctx.lineTo(cx + 48, 0);
-          ctx.lineTo(cx + 120, cy + 90); ctx.lineTo(cx - 120, cy + 90);
+          ctx.moveTo(cx - 72, 0); ctx.lineTo(cx + 72, 0);
+          ctx.lineTo(cx + 185, cy + 120); ctx.lineTo(cx - 185, cy + 120);
           ctx.closePath();
           ctx.fill();
         }
 
-        // 2) 第一幕：3D 螺旋流光丝带向中心汇聚 (0 ~ 780ms)
-        if (t < 880) {
-          const p = Math.min(1, t / 760);
+        // 2) 第一幕：84 束 3D 双螺旋鎏金流光自深空汇聚 (0 ~ 920ms)
+        if (t < 960) {
+          const p = Math.min(1, t / 840);
           const ease = 1 - ((1 - p) ** 3);
           ctx.lineCap = 'round';
           for (const st of streams) {
             const r = st.rad * (1 - ease);
-            const a = st.ang + ease * 2.8 * st.speed;
-            const y = 70 + st.yOff * (1 - ease);
+            const a = st.ang + ease * 3.4 * st.speed;
+            const y = 75 + st.yOff * (1 - ease);
             const head = project([Math.cos(a) * r, y, Math.sin(a) * r]);
-            const tailR = r + 38 * (1 - p * 0.65);
-            const tailA = a - 0.24;
-            const tail = project([Math.cos(tailA) * tailR, y + st.yOff * 0.08, Math.sin(tailA) * tailR]);
-            const alpha = Math.sin(p * Math.PI) * 0.92;
+            const tailR = r + 58 * (1 - p * 0.65);
+            const tailA = a - 0.28;
+            const tail = project([Math.cos(tailA) * tailR, y + st.yOff * 0.1, Math.sin(tailA) * tailR]);
+            const alpha = Math.sin(p * Math.PI) * 0.95;
+            const rgb = st.crimson ? crimRGB : goldRGB;
             const grad = ctx.createLinearGradient(tail[0], tail[1], head[0], head[1]);
-            grad.addColorStop(0, `rgba(${colRGB[0]},${colRGB[1]},${colRGB[2]},0)`);
+            grad.addColorStop(0, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
             grad.addColorStop(1, `rgba(${hiRGB[0]},${hiRGB[1]},${hiRGB[2]},${alpha.toFixed(3)})`);
             ctx.strokeStyle = grad;
-            ctx.lineWidth = Math.max(1, st.size * head[2]);
+            ctx.lineWidth = Math.max(1.1, st.size * head[2]);
             ctx.beginPath();
             ctx.moveTo(tail[0], tail[1]);
             ctx.lineTo(head[0], head[1]);
@@ -520,158 +523,144 @@
           }
         }
 
-        // 3) 3D 覆斗墨玉玺实时多面体光照渲染 (380ms ~ 1720ms)
-        if (t >= 360 && t <= 1750) {
-          let sealY = 92;
-          let sealScale = 1;
-          let sealAlpha = 1;
-          let rotY = 0.65;
-          let rotX = -0.36;
+        // 3) 第二幕：鎏金琉璃龙玺破空凝聚 → 蓄势 → 雷霆沉印 → 升腾化雾 (420ms ~ 2020ms)
+        if (t >= 420 && t <= 2040 && sealImg && sealImg.complete && sealImg.naturalWidth > 0) {
+          const baseSize = Math.min(W * 0.56, H * 0.56, 440);
+          let yOff = -90;
+          let sc = 1;
+          let alpha = 1;
+          let tilt = 0;
 
-          if (t < 820) {
-            // 流光凝形 + 悬空自转
-            const k = (t - 360) / 460;
+          if (t < 940) {
+            const k = (t - 420) / 520;
             const ek = 1 - ((1 - k) ** 3);
-            sealScale = 0.35 + ek * 0.72;
-            sealAlpha = Math.min(1, k * 1.4);
-            sealY = 128 - ek * 30;
-            rotY = -0.9 + ek * 1.55;
-          } else if (t < 1040) {
-            // 悬停蓄势微抬
-            const k = (t - 820) / 220;
-            sealY = 98 + Math.sin(k * Math.PI) * 24;
-            sealScale = 1.07 + Math.sin(k * Math.PI) * 0.06;
-            rotY = 0.65 + k * 0.12;
+            sc = 0.42 + ek * 0.64;
+            alpha = Math.min(1, k * 1.45);
+            yOff = -150 + ek * 55;
+            tilt = -0.06 * (1 - ek);
           } else if (t < 1180) {
+            // 悬空蓄势微抬
+            const k = (t - 940) / 240;
+            const lift = Math.sin(k * Math.PI);
+            sc = 1.06 + lift * 0.08;
+            yOff = -95 - lift * 28;
+          } else if (t < 1320) {
             // 雷霆沉印垂直砸下
-            const k = (t - 1040) / 140;
+            const k = (t - 1180) / 140;
             const ek = k * k * k;
-            sealY = 98 * (1 - ek);
-            sealScale = 1.08 - ek * 0.08;
-            rotY = 0.77 * (1 - ek * 0.25);
-            rotX = -0.36 - ek * 0.08;
-          } else if (t < 1420) {
+            sc = 1.12 - ek * 0.14;
+            yOff = -95 * (1 - ek) + ek * 10;
+            tilt = -0.025 * ek;
+          } else if (t < 1640) {
             // 稳稳压印定格
-            sealY = 0;
-            sealScale = 1;
-            rotY = 0.58;
-            rotX = -0.44;
+            sc = 0.98;
+            yOff = 10;
+            tilt = -0.025;
           } else {
-            // 玉玺轻抬化作金雾消散
-            const k = (t - 1420) / 330;
-            sealY = k * 82;
-            sealAlpha = Math.max(0, 1 - k);
-            rotY = 0.58 + k * 0.45;
+            // 龙玺轻抬化作金雾消散
+            const k = (t - 1640) / 400;
+            sc = 0.98 + k * 0.14;
+            yOff = 10 - k * 110;
+            alpha = Math.max(0, 1 - k);
           }
 
-          // 地面投影（随玉玺高度动态缩放深浅）
-          const shScale = Math.max(0.45, 1 - sealY / 170);
-          ctx.fillStyle = `rgba(0, 0, 0, ${(0.42 * shScale * sealAlpha).toFixed(3)})`;
+          // 底部炽红琉璃反光光晕（还原参考图底印面赤红辉光）
+          const glowR = baseSize * 0.48 * sc;
+          const underGlow = ctx.createRadialGradient(cx, cy + yOff + baseSize * 0.22 * sc, 10, cx, cy + yOff + baseSize * 0.22 * sc, glowR);
+          underGlow.addColorStop(0, `rgba(255, 76, 48, ${(0.42 * alpha).toFixed(3)})`);
+          underGlow.addColorStop(0.5, `rgba(232, 190, 108, ${(0.24 * alpha).toFixed(3)})`);
+          underGlow.addColorStop(1, 'rgba(232, 190, 108, 0)');
+          ctx.fillStyle = underGlow;
           ctx.beginPath();
-          ctx.ellipse(cx, cy + 16, 62 * shScale, 26 * shScale, 0, 0, Math.PI * 2);
+          ctx.arc(cx, cy + yOff + baseSize * 0.22 * sc, glowR, 0, Math.PI * 2);
           ctx.fill();
 
-          // 收集所有 3D 面片并按深度画家算法排序 + 真实光照着色
-          const faces = [];
-          const lightDir = [0.38, 0.84, -0.38];
-          for (const part of parts) {
-            const tv = part.v.map((pt) => {
-              const r = rot3D([pt[0] * sealScale, pt[1] * sealScale, pt[2] * sealScale], rotX, rotY);
-              return [r[0], r[1] + sealY, r[2]];
-            });
-            for (const idx of part.f) {
-              const a = tv[idx[0]], b = tv[idx[1]], c = tv[idx[2]], d = tv[idx[3]];
-              const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
-              const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-              const nx = uy * vz - uz * vy;
-              const ny = uz * vx - ux * vz;
-              const nz = ux * vy - uy * vx;
-              const len = Math.hypot(nx, ny, nz) || 1;
-              const ndl = Math.max(0.08, (nx * lightDir[0] + ny * lightDir[1] + nz * lightDir[2]) / len);
-              const avgZ = (a[2] + b[2] + c[2] + d[2]) / 4;
-              faces.push({ pts: [a, b, c, d].map(project), z: avgZ, light: ndl });
-            }
-          }
-          faces.sort((m, n) => n.z - m.z);
-
-          for (const fc of faces) {
-            const shade = Math.round(18 + fc.light * 36);
-            const gTint = Math.round(fc.light * 26);
-            ctx.fillStyle = `rgba(${shade + gTint}, ${shade + Math.round(gTint * 0.72)}, ${shade + 4}, ${(0.96 * sealAlpha).toFixed(3)})`;
-            ctx.strokeStyle = `rgba(${colRGB[0]}, ${colRGB[1]}, ${colRGB[2]}, ${((0.35 + fc.light * 0.65) * sealAlpha).toFixed(3)})`;
-            ctx.lineWidth = 1.3;
-            ctx.beginPath();
-            ctx.moveTo(fc.pts[0][0], fc.pts[0][1]);
-            for (let i = 1; i < 4; i++) ctx.lineTo(fc.pts[i][0], fc.pts[i][1]);
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-          }
+          // 渲染高清 3D 鎏金琉璃龙玺（screen 融合纯黑背景，琉璃高光自然透亮）
+          ctx.save();
+          ctx.translate(cx, cy + yOff);
+          ctx.rotate(tilt);
+          ctx.scale(sc, sc);
+          ctx.globalAlpha = alpha;
+          ctx.globalCompositeOperation = 'screen';
+          ctx.drawImage(sealImg, -baseSize / 2, -baseSize / 2, baseSize, baseSize);
+          ctx.restore();
         }
 
-        // 4) 触纸瞬间触发阻尼微震 + 印记浮现 (t >= 1170ms)
-        if (!impacted && t >= 1170) {
+        // 4) 第三幕：1310ms 盖印瞬间闪光 + 阻尼微震 + 赤红回纹琉璃方印浮现
+        if (!impacted && t >= 1310) {
           impacted = true;
           const shell = document.querySelector('.shell');
           if (shell && typeof shell.animate === 'function') {
             shell.animate([
               { transform: 'translate3d(0, 0, 0)' },
-              { transform: 'translate3d(0, 3px, 0)' },
-              { transform: 'translate3d(0, -1.5px, 0)' },
+              { transform: 'translate3d(0, 4px, 0)' },
+              { transform: 'translate3d(0, -2px, 0)' },
+              { transform: 'translate3d(0, 1px, 0)' },
               { transform: 'translate3d(0, 0, 0)' },
-            ], { duration: 180, easing: 'ease-out' });
+            ], { duration: 220, easing: 'ease-out' });
           }
           if (typeof imprint.animate === 'function') {
             imprint.animate([
-              { opacity: 0, transform: 'translate(-50%, -50%) scale(1.18) rotate(-7deg)' },
-              { opacity: 0.98, transform: 'translate(-50%, -50%) scale(0.98) rotate(-5deg)', offset: 0.16 },
-              { opacity: 0.96, transform: 'translate(-50%, -50%) scale(1) rotate(-5deg)', offset: 0.74 },
-              { opacity: 0, transform: 'translate(-50%, -54%) scale(0.97) rotate(-4deg)' },
-            ], { duration: 1120, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
+              { opacity: 0, transform: 'translate(-50%, -50%) scale(1.25) rotate(-8deg)' },
+              { opacity: 1, transform: 'translate(-50%, -50%) scale(0.96) rotate(-4deg)', offset: 0.14 },
+              { opacity: 0.98, transform: 'translate(-50%, -50%) scale(1) rotate(-4deg)', offset: 0.72 },
+              { opacity: 0, transform: 'translate(-50%, -55%) scale(0.95) rotate(-3deg)' },
+            ], { duration: 1450, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
           }
         }
 
-        // 5) 3D 俯视透视地面冲击波 + 重力抛物线火花 (t >= 1170ms)
-        if (t >= 1170) {
-          const dt = t - 1170;
-          for (let wIdx = 0; wIdx < 2; wIdx++) {
-            const wp = Math.max(0, Math.min(1, (dt - wIdx * 110) / 680));
+        // 5) 盖印瞬间炽金闪光 + 三重 3D 俯视冲击波 + 54 粒重力火花
+        if (t >= 1310) {
+          const dt = t - 1310;
+          if (dt < 220) {
+            const fa = (1 - dt / 220) * 0.32;
+            const flash = ctx.createRadialGradient(cx, cy + 20, 10, cx, cy + 20, Math.max(W, H) * 0.55);
+            flash.addColorStop(0, `rgba(255, 240, 190, ${fa.toFixed(3)})`);
+            flash.addColorStop(0.5, `rgba(226, 62, 46, ${(fa * 0.45).toFixed(3)})`);
+            flash.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = flash;
+            ctx.fillRect(0, 0, W, H);
+          }
+          for (let wIdx = 0; wIdx < 3; wIdx++) {
+            const wp = Math.max(0, Math.min(1, (dt - wIdx * 100) / 820));
             if (wp > 0 && wp < 1) {
               const ew = 1 - ((1 - wp) ** 3);
-              const rx = 56 + ew * (195 + wIdx * 55);
-              const ry = rx * 0.42;
-              ctx.strokeStyle = `rgba(${colRGB[0]}, ${colRGB[1]}, ${colRGB[2]}, ${((1 - wp) * 0.82).toFixed(3)})`;
-              ctx.lineWidth = Math.max(0.8, 3.2 * (1 - wp));
+              const rx = 70 + ew * (Math.min(W, 680) * 0.48 + wIdx * 70);
+              const ry = rx * 0.38;
+              const rgb = wIdx === 1 ? crimRGB : goldRGB;
+              ctx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${((1 - wp) * 0.88).toFixed(3)})`;
+              ctx.lineWidth = Math.max(0.8, (3.8 - wIdx * 0.7) * (1 - wp));
               ctx.beginPath();
-              ctx.ellipse(cx, cy + 12, rx, ry, 0, 0, Math.PI * 2);
+              ctx.ellipse(cx, cy + 24, rx, ry, 0, 0, Math.PI * 2);
               ctx.stroke();
             }
           }
-          if (dt < 760) {
+          if (dt < 950) {
             for (const sp of sparks) {
               sp.x += sp.vx;
               sp.y += sp.vy;
               sp.z += sp.vz;
-              sp.vy += 0.22;
-              if (sp.y > 14) { sp.y = 14; sp.vy *= -0.35; }
+              sp.vy += 0.24;
+              if (sp.y > 22) { sp.y = 22; sp.vy *= -0.38; }
               const pr = project([sp.x, -sp.y, sp.z]);
-              const sa = Math.max(0, 1 - dt / 760);
-              ctx.fillStyle = `rgba(${hiRGB[0]}, ${hiRGB[1]}, ${hiRGB[2]}, ${sa.toFixed(3)})`;
+              const sa = Math.max(0, 1 - dt / 950);
+              const rgb = sp.crimson ? crimRGB : hiRGB;
+              ctx.fillStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${sa.toFixed(3)})`;
               ctx.beginPath();
-              ctx.arc(pr[0], pr[1] + 10, Math.max(1, 2.4 * pr[2] * sa), 0, Math.PI * 2);
+              ctx.arc(pr[0], pr[1] + 20, Math.max(1, 2.8 * pr[2] * sa), 0, Math.PI * 2);
               ctx.fill();
             }
           }
         }
 
         if (u < 1) {
-          requestAnimationFrame(render3D);
+          requestAnimationFrame(renderFrame);
         } else {
           canvas.remove();
           imprint.remove();
         }
       }
-      requestAnimationFrame(render3D);
+      requestAnimationFrame(renderFrame);
     }
     window.previewSealStamp = (label = '破壁', gold = true) => showSealStampOverlay(label, gold);
 

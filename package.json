@@ -83,6 +83,7 @@
           "extension/manifest.json",
           "extension/popup.html",
           "extension/popup.js",
+          "ui-modules/dragon-seal.jpg",
           "ui-modules/host3.css",
           "ui-modules/host3-app.js",
           "ui-modules/host3-v31.css",
