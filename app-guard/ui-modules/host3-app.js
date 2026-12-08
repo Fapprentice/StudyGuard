@@ -1103,16 +1103,23 @@
             ? `✦ 无感托管 · 距自动结算 ${ap.remainingMin} 分 (${ap.progressPct}%)`
             : `✦ 无感托管中（每 ${ap.blockMin} 分自动结算）`;
           if (apArc) {
-            apArc.setAttribute('stroke-dashoffset', String((138.2 * (1 - (ap.progressPct || 0) / 100)).toFixed(1)));
-            const ringColor = (ch && ch.ultradianAlert) ? '#b88a3e' : ((coh && coh.status === 'deep') ? '#1d6f52' : 'var(--ink)');
+            apArc.setAttribute('stroke-dashoffset', String((201.1 * (1 - (ap.progressPct || 0) / 100)).toFixed(1)));
+            const ringColor = (ch && ch.ultradianAlert) ? 'var(--warn)' : ((coh && coh.status === 'deep') ? 'var(--ok)' : 'var(--gold)');
             apArc.setAttribute('stroke', ringColor);
+          }
+          const hrDot = document.getElementById('astrolabeHourDot');
+          if (hrDot) {
+            const nowD = new Date();
+            const ang = (((nowD.getHours() + nowD.getMinutes() / 60) / 24) * Math.PI * 2) - Math.PI / 2;
+            hrDot.setAttribute('cx', (44 + Math.cos(ang) * 40).toFixed(1));
+            hrDot.setAttribute('cy', (44 + Math.sin(ang) * 40).toFixed(1));
           }
           if (apPct) apPct.textContent = `${ap.progressPct || 0}%`;
           if (apSub) apSub.textContent = ap.progressPct > 0 ? `距自动结算 ${ap.remainingMin} 分` : `满 ${ap.blockMin} 分自动入账`;
         } else {
           apEl.className = 'pill';
           apEl.textContent = '手动托管模式（点击开启无感托管）';
-          if (apArc) apArc.setAttribute('stroke-dashoffset', '138.2');
+          if (apArc) apArc.setAttribute('stroke-dashoffset', '201.1');
           if (apPct) apPct.textContent = '手动';
           if (apSub) apSub.textContent = '当前为手动模式';
         }
@@ -1470,13 +1477,16 @@
           ? 'warn'
           : (a.trustTier === 'mastery' ? 'ok' : '');
         const tierLabel = isRevoked ? '已诚实撤回' : (isDismissed ? '已退回' : (a.trustLabel || a.evidenceType));
+        const sealHtml = (!isRevoked && !isDismissed && a.status === 'verified')
+          ? `<span class="seal-stamp ${a.trustTier === 'mastery' ? 'mastery' : ''}" title="客观证据已留痕">${a.trustTier === 'mastery' ? '破壁' : '已证'}</span>`
+          : '';
         return `
         <div class="feed-item" style="${isRevoked || isDismissed ? 'opacity:.5;' : ''}">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
             <div>
               <span class="ts">${fmtTime(a.ts)}</span>
               <strong>${esc(a.questTitle)}</strong>
-              <span class="pill ${tierClass}" style="margin-left:4px;">${esc(tierLabel)}</span>
+              <span class="pill ${tierClass}" style="margin-left:4px;">${esc(tierLabel)}</span>${sealHtml}
             </div>
             ${(!isRevoked && a.status === 'verified')
               ? `<button class="icon-btn danger" style="font-size:11px; padding:2px 7px;" aria-label="撤回成果：${esc(a.questTitle)}" data-click="revokeArt" data-a0="${esc(a.id)}">撤回</button>`
@@ -3932,6 +3942,102 @@
         document.getElementById('shortcutsDlg')?.showModal();
       }
     });
+
+    // Living Order Stardust Canvas: 专注/心流越深，星尘越有序收敛成同心星轨；空闲时松散漂移
+    (function initOrderStardust() {
+      const canvas = document.getElementById('ambientCanvas');
+      if (!canvas || !canvas.getContext) return;
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const ctx = canvas.getContext('2d');
+      let W = 0, H = 0, dpr = 1;
+      const mouse = { x: -9999, y: -9999 };
+      const N = 30;
+      const particles = Array.from({ length: N }, (_, i) => ({
+        x: Math.random() * 1200,
+        y: Math.random() * 800,
+        vx: (Math.random() - 0.5) * 0.22,
+        vy: (Math.random() - 0.5) * 0.22,
+        r: 1 + (i % 3) * 0.55,
+        angle: (Math.PI * 2 * i) / N,
+        ring: 140 + (i % 3) * 75,
+        speed: 0.0022 + (i % 4) * 0.0005,
+      }));
+
+      function resize() {
+        dpr = Math.min(2, window.devicePixelRatio || 1);
+        W = window.innerWidth;
+        H = window.innerHeight;
+        canvas.width = Math.round(W * dpr);
+        canvas.height = Math.round(H * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      resize();
+      window.addEventListener('resize', resize);
+      window.addEventListener('pointermove', (ev) => { mouse.x = ev.clientX; mouse.y = ev.clientY; });
+      window.addEventListener('pointerleave', () => { mouse.x = -9999; mouse.y = -9999; });
+
+      function frame() {
+        if (!document.hidden) {
+          ctx.clearRect(0, 0, W, H);
+          const dark = document.body.classList.contains('dark-theme');
+          const focused = Boolean(runningSession) || document.body.classList.contains('zen-mode')
+            || Boolean(PROACTIVE_STATE && PROACTIVE_STATE.interruptibility && PROACTIVE_STATE.interruptibility.allowImmediate === false);
+          const cx = W * 0.54;
+          const cy = H * 0.36;
+          const dotColor = dark ? 'rgba(217, 179, 108, 0.26)' : 'rgba(139, 95, 24, 0.17)';
+          const lineColor = dark ? 'rgba(217, 179, 108, 0.07)' : 'rgba(139, 95, 24, 0.055)';
+
+          for (const p of particles) {
+            if (focused) {
+              p.angle += p.speed;
+              const tx = cx + Math.cos(p.angle) * p.ring;
+              const ty = cy + Math.sin(p.angle) * (p.ring * 0.62);
+              p.x += (tx - p.x) * 0.025;
+              p.y += (ty - p.y) * 0.025;
+            } else {
+              p.x += p.vx;
+              p.y += p.vy;
+              if (p.x < 0) p.x = W;
+              if (p.x > W) p.x = 0;
+              if (p.y < 0) p.y = H;
+              if (p.y > H) p.y = 0;
+            }
+            const dx = p.x - mouse.x;
+            const dy = p.y - mouse.y;
+            const dist2 = dx * dx + dy * dy;
+            if (dist2 < 14000 && dist2 > 4) {
+              const f = (1 - Math.sqrt(dist2) / 118) * 0.6;
+              p.x += (dx / Math.sqrt(dist2)) * f;
+              p.y += (dy / Math.sqrt(dist2)) * f;
+            }
+          }
+
+          ctx.strokeStyle = lineColor;
+          ctx.lineWidth = 0.8;
+          for (let i = 0; i < N; i++) {
+            for (let j = i + 1; j < N; j++) {
+              const dx = particles[i].x - particles[j].x;
+              const dy = particles[i].y - particles[j].y;
+              if (dx * dx + dy * dy < 14400) {
+                ctx.beginPath();
+                ctx.moveTo(particles[i].x, particles[i].y);
+                ctx.lineTo(particles[j].x, particles[j].y);
+                ctx.stroke();
+              }
+            }
+          }
+
+          ctx.fillStyle = dotColor;
+          for (const p of particles) {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    })();
 
     refresh();
     window.loadLearningPath();

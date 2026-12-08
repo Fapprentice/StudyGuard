@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/assets/host3.css" />
 </head>
 <body>
+  <canvas id="ambientCanvas" class="ambient-canvas" aria-hidden="true"></canvas>
   <div class="scroll-progress-bar" aria-hidden="true"></div>
   <div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
   <div class="ceremony-mask" id="ceremonyMask" data-click="__hideSelf">
@@ -198,16 +199,22 @@
         <button class="primary" data-click="openAwaken">立即觉醒</button>
       </div>
 
-      <!-- Autopilot Command Deck · 系统实时脉搏舱（无感专注进度环 + 唯一首推决策） -->
-      <div id="briefingBanner" class="briefing" style="padding:14px 16px; gap:16px; align-items:center;">
-        <div style="position:relative; width:56px; height:56px; flex:0 0 56px; cursor:pointer;" data-click="__triggerClick" data-a0="autopilotPill" title="无感托管专注进度环：实测有效学习满一轮自动结算 EXP 与预算">
-          <svg viewBox="0 0 56 56" width="56" height="56" style="transform:rotate(-90deg);">
-            <circle cx="28" cy="28" r="22" fill="none" stroke="var(--line)" stroke-width="4.5" />
-            <circle id="autopilotRingArc" cx="28" cy="28" r="22" fill="none" stroke="var(--ink)" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="138.2" stroke-dashoffset="138.2" style="transition:stroke-dashoffset .5s ease;" />
+      <!-- Autopilot Command Deck · 浑天心流仪 + 唯一首推决策 -->
+      <div id="briefingBanner" class="briefing" style="padding:16px 18px; gap:18px; align-items:center;">
+        <div class="astrolabe-wrap" data-click="__triggerClick" data-a0="autopilotPill" title="浑天心流仪：外环 24h 昼夜刻度 · 中环专注进度 · 内环实时心流轨道（点击切换无感托管）">
+          <svg class="astrolabe-svg" viewBox="0 0 88 88" width="84" height="84">
+            <!-- 外环：24 小时精密刻度轨道 -->
+            <circle cx="44" cy="44" r="40" fill="none" stroke="var(--hairline-strong)" stroke-width="1" stroke-dasharray="1.5 8.97" />
+            <circle id="astrolabeHourDot" cx="44" cy="4" r="2.6" fill="var(--gold)" />
+            <!-- 中环：无感专注进度弧 -->
+            <circle cx="44" cy="44" r="32" fill="none" stroke="var(--hairline)" stroke-width="4" />
+            <circle id="autopilotRingArc" cx="44" cy="44" r="32" fill="none" stroke="var(--gold)" stroke-width="4" stroke-linecap="round" stroke-dasharray="201.1" stroke-dashoffset="201.1" transform="rotate(-90 44 44)" />
+            <!-- 内环：缓慢公转星轨 -->
+            <circle class="astrolabe-orbit" cx="44" cy="44" r="24" fill="none" stroke="var(--gold)" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="4 6" />
           </svg>
-          <div style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; line-height:1;">
-            <span id="autopilotRingPct" style="font-family:var(--mono); font-size:12px; font-weight:700; color:var(--ink);">0%</span>
-            <span style="font-size:9px; color:var(--muted); margin-top:2px;">无感</span>
+          <div class="astrolabe-core">
+            <span id="autopilotRingPct">0%</span>
+            <small>心流仪</small>
           </div>
         </div>
         <div style="flex:1; min-width:220px;">
