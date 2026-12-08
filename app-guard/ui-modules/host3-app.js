@@ -471,6 +471,15 @@
       document.getElementById('cerTitle').textContent = title || '系统突破';
       document.getElementById('cerSub').textContent = sub || '';
       mask.style.display = 'grid';
+      const card = mask.querySelector('.ceremony-card');
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (card && !reduced && typeof card.animate === 'function') {
+        card.animate([
+          { opacity: 0, transform: 'translateY(16px) scale(0.92)', boxShadow: '0 0 0 0 rgba(217,179,108,0.55)' },
+          { opacity: 1, transform: 'translateY(-2px) scale(1.02)', boxShadow: '0 24px 60px rgba(0,0,0,0.38), 0 0 0 8px transparent' },
+          { opacity: 1, transform: 'none', boxShadow: '0 24px 60px rgba(0,0,0,0.36)' },
+        ], { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+      }
       if (ceremonyTimer) clearTimeout(ceremonyTimer);
       ceremonyTimer = setTimeout(() => { mask.style.display = 'none'; }, 3600);
     }
@@ -752,8 +761,7 @@
         (v) => `余量 ${v} 分${q.paused ? '（暂停）' : ''}`
       );
       const coinsVal = Number(STATE.coins) || 0;
-      const coinsEl = document.getElementById('coinsBox');
-      if (coinsEl) coinsEl.textContent = `◈ ${coinsVal} 币`;
+      tweenNumberText(document.getElementById('coinsBox'), coinsVal, (v) => `◈ ${v} 币`);
       updateMijiaPill(STATE.mijia);
       const pauseBtn = document.getElementById('pauseBtn');
       pauseBtn.textContent = q.paused ? '恢复计费' : '暂停计费 30 分';
@@ -1227,17 +1235,17 @@
           const edgeSvg = edges.map((e) => {
             const a = pos[e.source], b = pos[e.target];
             if (!a || !b) return '';
-            return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#d6d3cb" stroke-width="${Math.min(2.5, 0.8 + e.weight * 0.5)}" />`;
+            return `<line class="sg-kg-edge" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="var(--hairline-strong)" stroke-width="${Math.min(2.5, 0.8 + e.weight * 0.5)}" />`;
           }).join('');
           const nodeSvg = nodes.map((n, idx) => {
             const p = pos[n.id];
             const r = Math.round(13 + (n.weight / maxW) * 10);
-            const fill = idx === 0 ? '#18181b' : '#ffffff';
-            const stroke = idx === 0 ? '#18181b' : '#52525b';
-            const textColor = idx === 0 ? '#f6f5f0' : '#18181b';
+            const fill = idx === 0 ? 'var(--ink)' : 'var(--surface)';
+            const stroke = idx === 0 ? 'var(--gold)' : 'var(--hairline-strong)';
+            const textColor = idx === 0 ? 'var(--bg)' : 'var(--ink)';
             return `
-              <g style="cursor:pointer;" data-click="filterKbByConcept" data-a0="${esc(n.label)}">
-                <circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="1.4" />
+              <g class="sg-kg-node" style="animation-delay:${Math.min(240, idx * 32)}ms;" data-click="filterKbByConcept" data-a0="${esc(n.label)}">
+                <circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="1.5" />
                 <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="${textColor}">${esc(n.label.slice(0, 6))}</text>
               </g>
             `;

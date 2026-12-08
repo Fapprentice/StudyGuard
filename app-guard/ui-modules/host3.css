@@ -839,6 +839,16 @@
     }
     .sg-radar-dot:hover { transform: scale(1.65); }
 
+    /* Knowledge Graph SVG nodes spring entrance & hover glow */
+    .sg-kg-node {
+      cursor: pointer; transform-box: fill-box; transform-origin: center;
+      transition: transform .32s var(--spring-snappy), filter .18s ease;
+      animation: sgKgPop .42s var(--spring-snappy) both;
+    }
+    .sg-kg-node:hover { transform: scale(1.16); filter: drop-shadow(0 4px 10px rgba(217, 179, 108, 0.38)); }
+    .sg-kg-edge { transition: stroke .18s ease, stroke-opacity .18s ease; }
+    @keyframes sgKgPop { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: scale(1); } }
+
     /* Named View Transitions: sidebar & topbar stay anchored, only active view cross-fades */
     .view.active { view-transition-name: sg-view; }
     ::view-transition-old(sg-view) {
