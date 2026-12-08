@@ -28,18 +28,18 @@ export const SEAL_CEREMONY_CONFIG = Object.freeze({
     imprintFadeStart: 2.68,
   }),
   camera: Object.freeze({
-    fov: 36,
+    fov: 40,
     near: 0.1,
-    far: 40,
-    startPos: Object.freeze([0.95, 2.55, 6.25]),
-    impactPos: Object.freeze([0.0, 2.05, 5.45]),
-    lookAt: Object.freeze([0.0, 1.12, 0.0]),
+    far: 50,
+    startPos: Object.freeze([1.45, 3.15, 8.60]),
+    impactPos: Object.freeze([0.0, 2.55, 7.65]),
+    lookAt: Object.freeze([0.0, 1.48, 0.0]),
   }),
   stage: Object.freeze({
-    maxWidthPx: 960,
-    maxHeightPx: 840,
-    widthRatio: 0.92,
-    heightRatio: 0.88,
+    maxWidthPx: 1120,
+    maxHeightPx: 920,
+    widthRatio: 0.96,
+    heightRatio: 0.94,
   }),
   colors: Object.freeze({
     gold: 0xe8be6c,
@@ -1127,28 +1127,28 @@ export function createDragonSealCeremony() {
       rootEl.style.opacity = backdropAlpha.toFixed(3);
 
       // Seal vertical motion & authoritative 3D rotation (NO cartoon bounce!)
-      let sealY = 0.48;
+      let sealY = 0.40;
       let rotY = 0.0;
       let rotX = 0.0;
 
       if (t < tl.anticipationStart) {
         const k = t / tl.anticipationStart;
-        sealY = 0.56 - 0.12 * smoothstep(0.0, 1.0, k);
+        sealY = 0.44 - 0.10 * smoothstep(0.0, 1.0, k);
         rotY = (1.0 - smoothstep(0.0, 1.0, k)) * 0.62;
-        rotX = -0.06 * (1.0 - k);
+        rotX = -0.05 * (1.0 - k);
       } else if (t < tl.anticipationEnd) {
         // Heavy upward gather before strike
         const k = (t - tl.anticipationStart) / (tl.anticipationEnd - tl.anticipationStart);
         const ease = smoothstep(0.0, 1.0, k);
-        sealY = 0.44 + ease * 0.48;
+        sealY = 0.34 + ease * 0.40;
         rotY = 0.0;
-        rotX = -0.05 * ease;
+        rotX = -0.04 * ease;
       } else if (t < tl.slamEnd) {
         // Short, heavy cubic-in drop (140ms) — zero bounce!
         const k = (t - tl.slamStart) / (tl.slamEnd - tl.slamStart);
         const heavyDrop = k * k * k;
-        sealY = 0.92 * (1.0 - heavyDrop);
-        rotX = -0.05 * (1.0 - heavyDrop);
+        sealY = 0.74 * (1.0 - heavyDrop);
+        rotX = -0.04 * (1.0 - heavyDrop);
       } else if (t < tl.holdEnd) {
         // Locked dead-weight contact on the stamp plane
         sealY = 0.0;
@@ -1157,7 +1157,7 @@ export function createDragonSealCeremony() {
         // Dignified vertical lift revealing the vermilion seal imprint
         const k = clamp01((t - tl.holdEnd) / (tl.liftEnd - tl.holdEnd));
         const ease = 1.0 - ((1.0 - k) ** 2);
-        sealY = ease * 0.86;
+        sealY = ease * 0.68;
         rotY = ease * 0.16;
       }
 
@@ -1193,15 +1193,16 @@ export function createDragonSealCeremony() {
       forgeLight.position.y = 0.4 + smoothstep(0.0, 1.5, t) * 2.1;
       forgeLight.intensity = 2.2 + (1.0 - smoothstep(1.5, 2.2, t)) * 2.4;
 
-      // Camera subtle orbital convergence + critically damped impact micro-impulse
+      // Camera subtle orbital convergence + aspect-ratio distance compensation + damped impact impulse
       const camEase = smoothstep(0.0, 1.65, t);
       const sp = SEAL_CEREMONY_CONFIG.camera.startPos;
       const ip = SEAL_CEREMONY_CONFIG.camera.impactPos;
+      const aspectComp = camera.aspect < 1.15 ? (1.15 / Math.max(0.55, camera.aspect)) : 1.0;
       const impactShake = t >= tl.slamEnd ? Math.exp(-(t - tl.slamEnd) * 18.0) * 0.08 : 0.0;
       camera.position.set(
-        sp[0] + (ip[0] - sp[0]) * camEase,
+        (sp[0] + (ip[0] - sp[0]) * camEase) * aspectComp,
         sp[1] + (ip[1] - sp[1]) * camEase - impactShake,
-        sp[2] + (ip[2] - sp[2]) * camEase,
+        (sp[2] + (ip[2] - sp[2]) * camEase) * aspectComp,
       );
       camera.lookAt(
         SEAL_CEREMONY_CONFIG.camera.lookAt[0],
