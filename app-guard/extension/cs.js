@@ -168,14 +168,45 @@
       ? `<div class="proto">契约触发：如果${esc(proto.ifTrigger)}，就<strong>${esc(proto.thenAction)}</strong></div>`
       : '';
 
+    const shownAt = Date.now();
+    let feedbackSent = false;
+    function sendBrakeFeedback(action) {
+      if (feedbackSent) return;
+      feedbackSent = true;
+      try {
+        chrome.runtime.sendMessage({
+          type: 'proactive_feedback',
+          kind: 'mind_brake',
+          action,
+          contextKey: `ext:${location.hostname}`,
+          latencyMs: Math.max(0, Date.now() - shownAt),
+        }).catch(() => {});
+      } catch (err) { console.warn('[sg-ext]', err); }
+    }
+
     shadow.innerHTML = `
       <style>
-        .pill {
-          display:flex; flex-direction:column; gap:8px; max-width:430px;
-          background:#18181b; color:#f6f5f0; border:1px solid rgba(217,179,108,0.55);
-          border-radius:14px; padding:12px 14px; box-shadow:0 12px 32px rgba(0,0,0,0.32);
-          font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+        @keyframes sgBrakeIn {
+          from { opacity:0; transform:translateY(-10px) scale(0.97); }
+          to { opacity:1; transform:none; }
         }
+        @keyframes sgBrakeDecay { from { transform:scaleX(1); } to { transform:scaleX(0); } }
+        .pill {
+          position:relative; overflow:hidden;
+          display:flex; flex-direction:column; gap:8px; max-width:430px;
+          background:rgba(24,24,27,0.96); color:#f6f5f0; border:1px solid rgba(217,179,108,0.52);
+          border-radius:14px; padding:13px 15px 14px;
+          box-shadow:0 16px 40px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.06);
+          backdrop-filter:blur(10px);
+          font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+          animation:sgBrakeIn .22s cubic-bezier(.16,1,.3,1);
+        }
+        .decay {
+          position:absolute; left:0; right:0; bottom:0; height:2px;
+          background:linear-gradient(90deg,#d9b36c,rgba(217,179,108,0.3));
+          transform-origin:0 50%; animation:sgBrakeDecay 22s linear forwards;
+        }
+        .pill:hover .decay { animation-play-state:paused; }
         .top { display:flex; align-items:flex-start; gap:8px; }
         .star { color:#d9b36c; font-size:15px; flex:0 0 auto; margin-top:1px; }
         .txt { flex:1; }
@@ -186,12 +217,17 @@
         .btns { display:flex; gap:6px; justify-content:flex-end; }
         button {
           cursor:pointer; border-radius:8px; padding:6px 11px; font:600 12px/1 inherit;
-          border:1px solid rgba(246,245,240,0.25); background:transparent; color:#f6f5f0;
+          border:1px solid rgba(246,245,240,0.22); background:transparent; color:#f6f5f0;
+          transition:background .12s ease, border-color .12s ease, transform .08s ease;
         }
+        button:hover { background:rgba(255,255,255,0.08); border-color:rgba(217,179,108,0.55); }
+        button:active { transform:translateY(0.5px); }
         button.go { background:#f6f5f0; color:#18181b; border-color:#f6f5f0; }
-        button.honor { background:#1d6f52; color:#f6f5f0; border-color:#1d6f52; }
+        button.go:hover { background:#ffffff; }
+        button.honor { background:#1f6b45; color:#f6f5f0; border-color:#1f6b45; }
+        button.honor:hover { background:#257d51; }
       </style>
-      <div class="pill">
+      <div class="pill" id="sgPill">
         <div class="top">
           <span class="star">✦</span>
           <span class="txt" id="sgMsg">${esc(msg)}</span>
@@ -202,11 +238,13 @@
           <button class="go" id="sgGo">回到系统</button>
           <button id="sgClose">继续看</button>
         </div>
+        <div class="decay"></div>
       </div>
     `;
     const honorBtn = shadow.getElementById('sgHonor');
     if (honorBtn && proto) {
       honorBtn.onclick = () => {
+        sendBrakeFeedback('engaged');
         honorBtn.disabled = true;
         honorBtn.textContent = '结算中…';
         try {
@@ -225,11 +263,28 @@
       };
     }
     shadow.getElementById('sgGo').onclick = () => {
+      sendBrakeFeedback('engaged');
       window.location.href = targetHostUrl;
     };
-    shadow.getElementById('sgClose').onclick = () => host.remove();
+    shadow.getElementById('sgClose').onclick = () => {
+      sendBrakeFeedback('dismissed');
+      host.remove();
+    };
     document.documentElement.appendChild(host);
-    setTimeout(() => { try { host.remove(); } catch (err) { console.warn('[sg-ext]', err); } }, 22000);
+    let hideTimer = setTimeout(() => {
+      sendBrakeFeedback('ignored');
+      try { host.remove(); } catch (err) { console.warn('[sg-ext]', err); }
+    }, 22000);
+    const pillEl = shadow.getElementById('sgPill');
+    if (pillEl) {
+      pillEl.addEventListener('mouseenter', () => { clearTimeout(hideTimer); });
+      pillEl.addEventListener('mouseleave', () => {
+        hideTimer = setTimeout(() => {
+          sendBrakeFeedback('ignored');
+          try { host.remove(); } catch (err) { console.warn('[sg-ext]', err); }
+        }, 8000);
+      });
+    }
   }
 
   try {

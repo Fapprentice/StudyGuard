@@ -152,6 +152,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, msg: String(e.message || e) }));
     return true;
   }
+  if (msg.type === 'proactive_feedback') {
+    if (!sender.tab || sender.tab.id == null) {
+      sendResponse({ ok: false, msg: 'forbidden sender' });
+      return true;
+    }
+    post('/api/proactive/feedback', {
+      kind: msg.kind || 'mind_brake',
+      action: msg.action || 'dismissed',
+      contextKey: msg.contextKey || '',
+      latencyMs: msg.latencyMs != null ? Number(msg.latencyMs) : null,
+    })
+      .then((r) => sendResponse(r))
+      .catch((e) => sendResponse({ ok: false, msg: String(e.message || e) }));
+    return true;
+  }
   if (msg.type === 'hit_protocol') {
     if (!sender.tab || sender.tab.id == null) {
       sendResponse({ ok: false, msg: 'forbidden sender' });
