@@ -2204,17 +2204,31 @@
       await refresh();
     };
 
-    // Recall
+    // FSRS-6 4-Grade Active Recall
     window.revealRecall = (artifactId) => {
       document.getElementById('recallAnswerBox').style.display = 'block';
       document.getElementById('recallActions').innerHTML = `
-        <button class="primary" data-click="submitRecall" data-a0="${esc(artifactId)}" data-b1="true">记住了（+10 EXP）</button>
-        <button data-click="submitRecall" data-a0="${esc(artifactId)}" data-b1="false">模糊已重温（+15 EXP）</button>
+        <div class="fsrs-grid">
+          <button class="fsrs-btn r1" data-click="submitRecall" data-a0="${esc(artifactId)}" data-n1="1">忘了<small>1 · 重学 +15</small></button>
+          <button class="fsrs-btn r2" data-click="submitRecall" data-a0="${esc(artifactId)}" data-n1="2">模糊<small>2 · 加固 +15</small></button>
+          <button class="fsrs-btn r3" data-click="submitRecall" data-a0="${esc(artifactId)}" data-n1="3">记得<small>3 · 稳定 +10</small></button>
+          <button class="fsrs-btn r4" data-click="submitRecall" data-a0="${esc(artifactId)}" data-n1="4">熟练<small>4 · 跃迁 +10</small></button>
+        </div>
       `;
     };
-    window.submitRecall = async (artifactId, remembered) => {
-      const r = await api('/api/growth/recall', { method: 'POST', body: JSON.stringify({ artifactId, remembered }) });
-      if (r && r.ok) showToast(`间隔回忆已巩固：+${r.rewardExp || 0} EXP`);
+    window.submitRecall = async (artifactId, ratingOrBool) => {
+      const rating = typeof ratingOrBool === 'number'
+        ? ratingOrBool
+        : (ratingOrBool ? 3 : 2);
+      const r = await api('/api/growth/recall', {
+        method: 'POST',
+        body: JSON.stringify({ artifactId, rating, remembered: rating >= 3 }),
+      });
+      if (r && r.ok) {
+        const stab = Number(r.memoryStability);
+        const stabText = Number.isFinite(stab) && stab > 0 ? ` · 记忆稳定性 ${stab.toFixed(1)} 天` : '';
+        showToast(`✦ FSRS-6 已巩固：+${r.rewardExp || 0} EXP${stabText}`);
+      }
       await refresh();
     };
 

@@ -281,18 +281,29 @@ export async function handleMobileRoutes(req, res, { url, port, cors, originOk, 
         res.end('invalid or missing token');
         return true;
       }
-      const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>StudyGuard 拍照入库</title>
-  <style>body{font-family:system-ui,sans-serif;background:#f5f4ef;color:#18181b;margin:0;padding:20px}
-  .card{background:#fff;border-radius:16px;padding:18px;box-shadow:0 6px 20px rgba(0,0,0,.08);max-width:460px;margin:0 auto}
-  input,button{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;font-size:15px;margin-top:10px}
-  input[type=text]{border:1px solid #d4d4d8}
-  button{background:#18181b;color:#fff;border:0;font-weight:700}
-  .muted{font-size:13px;color:#71717a;line-height:1.5}</style></head>
+      const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+  <title>StudyGuard 4.0 · 拍照入库</title>
+  <style>
+  :root{color-scheme:light dark;--bg:#f5f4ef;--surface:#fff;--ink:#18181b;--muted:#62626b;--line:rgba(24,24,27,.12);--gold:#8b5f18;--gold-soft:rgba(184,138,62,.14)}
+  @media(prefers-color-scheme:dark){:root{--bg:#101012;--surface:#1a1a1e;--ink:#f4f2ec;--muted:#8b8a92;--line:rgba(244,242,236,.12);--gold:#d9b36c;--gold-soft:rgba(217,179,108,.16)}}
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;background:var(--bg);color:var(--ink);margin:0;padding:calc(20px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px;box-shadow:0 10px 30px rgba(0,0,0,.08);max-width:460px;margin:0 auto}
+  .tag{display:inline-block;font-size:11px;font-weight:600;color:var(--gold);background:var(--gold-soft);padding:2px 8px;border-radius:6px;margin-bottom:8px}
+  .drop{display:block;border:1.5px dashed var(--line);border-radius:12px;padding:14px;text-align:center;margin-top:12px;cursor:pointer}
+  #preview{display:none;width:100%;max-height:220px;object-fit:contain;border-radius:10px;margin-top:10px;border:1px solid var(--line)}
+  input[type=text],button{width:100%;padding:12px;border-radius:10px;font-size:15px;margin-top:10px}
+  input[type=text]{border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+  button{background:var(--ink);color:var(--bg);border:0;font-weight:600;cursor:pointer}
+  button:disabled{opacity:.5;cursor:wait}
+  .muted{font-size:13px;color:var(--muted);line-height:1.55}
+  </style></head>
   <body><div class="card">
-  <h2 style="margin:0 0 6px">📷 纸质书 / 白板拍照入库</h2>
-  <div class="muted">照片仅在局域网内传给本机 PC 本地视觉模型，零云端上传，自动转 Markdown 写入 Obsidian 并加入 FSRS 费曼题库。</div>
-  <input id="file" type="file" accept="image/*" capture="environment"/>
+  <span class="tag">STUDYGUARD 4.0 · 零云端上传</span>
+  <h2 style="margin:0 0 6px;font-size:18px">纸质书 / 白板拍照入库</h2>
+  <div class="muted">照片仅在局域网内传给本机 PC 本地视觉模型，自动转为结构化 Markdown 写入 Obsidian 并加入 FSRS-6 复习池。</div>
+  <label class="drop">点击拍照或从相册选图<input id="file" type="file" accept="image/*" capture="environment" style="display:none"/></label>
+  <img id="preview" alt="照片预览"/>
   <input id="hint" type="text" placeholder="可选：补充章节/主题提示（如：系统设计第3章）"/>
   <button id="go">上传给 PC 本地 AI 识图入库</button>
   <div id="msg" class="muted" style="margin-top:12px"></div>
@@ -300,8 +311,9 @@ export async function handleMobileRoutes(req, res, { url, port, cors, originOk, 
   <script>
   let TOKEN = '';
   fetch('/api/mobile/complete-pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pairToken:${JSON.stringify(pairToken)}})}).then(r=>r.json()).then(j=>{if(j.ok)TOKEN=j.token;else document.getElementById('msg').textContent=j.error||'配对失败，请重新扫码';}).catch(()=>{});
+  document.getElementById('file').addEventListener('change',(e)=>{const f=e.target.files&&e.target.files[0];const p=document.getElementById('preview');if(f){p.src=URL.createObjectURL(f);p.style.display='block';}else{p.style.display='none';}});
   function compress(file){return new Promise((res,rej)=>{const img=new Image();img.onload=()=>{const max=1280;let w=img.width,h=img.height;if(w>max||h>max){const r=Math.min(max/w,max/h);w=Math.round(w*r);h=Math.round(h*r);}const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(img,0,0,w,h);res(c.toDataURL('image/jpeg',0.82));};img.onerror=rej;img.src=URL.createObjectURL(file);});}
-  document.getElementById('go').onclick=async()=>{const f=document.getElementById('file').files[0];const m=document.getElementById('msg');if(!TOKEN){m.textContent='配对码已过期或无效，请重新扫码';return;}if(!f){m.textContent='请先拍照或选择一张图片';return;}m.textContent='正在压缩并传送给 PC 本地视觉模型…';try{const dataUrl=await compress(f);const r=await fetch('/api/ai/vision-note',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+TOKEN},body:JSON.stringify({imageDataUrl:dataUrl,hint:document.getElementById('hint').value,folder:'手机拍照摘录'})});const j=await r.json();m.textContent=j.ok?('✅ 入库成功：《'+j.note.title+'》已写入 Obsidian 并生成费曼考题！'):('❌ '+(j.error||j.msg||'入库失败'));}catch(e){m.textContent='❌ '+e.message;}};
+  document.getElementById('go').onclick=async()=>{const btn=document.getElementById('go');const f=document.getElementById('file').files[0];const m=document.getElementById('msg');if(!TOKEN){m.textContent='配对码已过期或无效，请重新扫码';return;}if(!f){m.textContent='请先拍照或选择一张图片';return;}btn.disabled=true;btn.textContent='压缩并识图中…';m.textContent='正在压缩并传送给 PC 本地视觉模型…';try{const dataUrl=await compress(f);const r=await fetch('/api/ai/vision-note',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+TOKEN},body:JSON.stringify({imageDataUrl:dataUrl,hint:document.getElementById('hint').value,folder:'手机拍照摘录'})});const j=await r.json();m.textContent=j.ok?('入库成功：《'+j.note.title+'》已写入 Obsidian 并生成费曼考题！'):('入库失败：'+(j.error||j.msg||'请重试'));}catch(e){m.textContent='错误：'+e.message;}finally{btn.disabled=false;btn.textContent='上传给 PC 本地 AI 识图入库';}};
   </script></body></html>`;
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(html);
