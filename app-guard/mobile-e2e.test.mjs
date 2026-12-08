@@ -120,7 +120,7 @@ test('e2e: phone report to relay charges the PC monthly pool once', async () => 
     assert.equal(res.status, 200);
 
     let sync = await (await fetch(`${guardBase}/api/mobile/sync`, { method: 'POST' })).json();
-    assert.equal(sync.ok, true);
+    assert.equal(sync.ok, true, JSON.stringify(sync));
     let study = await (await fetch(`${guardBase}/api/study`)).json();
     assert.equal(study.quota2.usedMobileSec, 0); // 首次基线
 
@@ -133,7 +133,7 @@ test('e2e: phone report to relay charges the PC monthly pool once', async () => 
     assert.equal(res.status, 200);
 
     sync = await (await fetch(`${guardBase}/api/mobile/sync`, { method: 'POST' })).json();
-    assert.equal(sync.ok, true);
+    assert.equal(sync.ok, true, JSON.stringify(sync));
     assert.equal(sync.deficitSec, 120); // 60s × 视频 2
 
     study = await (await fetch(`${guardBase}/api/study`)).json();

@@ -22,7 +22,7 @@ function dpapiProtectWin32(rawBuf) {
   ].join(' ');
   const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',
-    timeout: 4000,
+    timeout: 15000,
     windowsHide: true,
   }).trim();
   if (!out) throw new Error('DPAPI protect returned empty');
@@ -40,7 +40,7 @@ function dpapiUnprotectWin32(protectedB64) {
   ].join(' ');
   const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',
-    timeout: 4000,
+    timeout: 15000,
     windowsHide: true,
   }).trim();
   const buf = Buffer.from(out, 'base64');

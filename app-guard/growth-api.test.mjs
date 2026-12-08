@@ -275,6 +275,47 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
       body: JSON.stringify({ id: addedShop.item.id }),
     })).json();
     assert.equal(deletedShop.ok, true);
+
+    // 8. Non-/api/growth/ routes delegated to growth/copilot modules must stay reachable & origin-guarded
+    const evilCam = await fetch(`${base}/api/camera/pulse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ present: true }),
+    });
+    assert.equal(evilCam.status, 403);
+    const camRes = await fetch(`${base}/api/camera/pulse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ enabled: true, present: true, awaySec: 0, ambientLuma: 120, postureHint: 'normal' }),
+    });
+    assert.equal(camRes.status, 200);
+    const camJson = await camRes.json();
+    assert.equal(camJson.ok, true);
+    assert.equal(camJson.cameraState.present, true);
+
+    const brakeRes = await fetch(`${base}/api/ext/brake-context`, {
+      headers: { Origin: 'chrome-extension://abcdefghijklmnop' },
+    });
+    assert.equal(brakeRes.status, 200);
+    const brakeJson = await brakeRes.json();
+    assert.equal(brakeJson.ok, true);
+    assert.ok(brakeJson.quota && typeof brakeJson.quota.remainMin === 'number');
+
+    const evilEmergency = await fetch(`${base}/api/ledger/emergency`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ minutes: 10, reason: '恶意放行' }),
+    });
+    assert.equal(evilEmergency.status, 403);
+    const emergencyRes = await fetch(`${base}/api/ledger/emergency`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ minutes: 10, reason: '回归测试应急放行' }),
+    });
+    assert.equal(emergencyRes.status, 200);
+    const emergencyJson = await emergencyRes.json();
+    assert.equal(emergencyJson.ok, true);
+    assert.equal(emergencyJson.minutes, 10);
   } finally {
     if (oldExtId === undefined) delete process.env.STUDYGUARD_EXTENSION_ID;
     else process.env.STUDYGUARD_EXTENSION_ID = oldExtId;
