@@ -606,24 +606,40 @@
     .icon-btn.danger:focus-visible { color: #b91c1c; border-color: rgba(185,28,28,0.35); background: #fef2f2; }
 
     /* Briefing & Active Session */
+    /* Global Pointer-Aware Warm Gold Sheen (all cards & hero surfaces, zero layout overhead) */
+    .card, .briefing, .resume-card, .quest-main, .realm-banner, .host-card-mini, .pro-metric {
+      position: relative;
+      overflow: hidden;
+    }
+    .card::before, .briefing::before, .resume-card::before,
+    .quest-main::before, .realm-banner::before, .host-card-mini::before, .pro-metric::before {
+      content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 2;
+      background: radial-gradient(300px circle at var(--mx, 50%) var(--my, 50%), rgba(184, 138, 62, 0.13), transparent 72%);
+      opacity: 0; transition: opacity .26s ease;
+    }
+    body.dark-theme .card::before, body.dark-theme .briefing::before, body.dark-theme .resume-card::before,
+    body.dark-theme .quest-main::before, body.dark-theme .realm-banner::before,
+    body.dark-theme .host-card-mini::before, body.dark-theme .pro-metric::before {
+      background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 50%), rgba(217, 179, 108, 0.17), transparent 72%);
+    }
+    .card:hover::before, .briefing:hover::before, .resume-card:hover::before,
+    .quest-main:hover::before, .realm-banner:hover::before,
+    .host-card-mini:hover::before, .pro-metric:hover::before {
+      opacity: 1;
+    }
+    .card:hover, .briefing:hover, .resume-card:hover, .realm-banner:hover, .host-card-mini:hover {
+      box-shadow: var(--shadow-md);
+    }
+
     .briefing {
-      position: relative; overflow: hidden;
       display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
       padding: 15px 18px; border-radius: var(--radius);
       background: var(--surface); border: 1px solid var(--hairline);
       border-left: 3px solid var(--gold);
       box-shadow: var(--shadow-sm);
       margin-bottom: 18px;
-      transition: border-color .2s ease, box-shadow .2s ease;
+      transition: border-color .2s ease, box-shadow .22s ease;
     }
-    .briefing::before, .resume-card::before {
-      content: ""; position: absolute; inset: 0; pointer-events: none;
-      background: radial-gradient(280px circle at var(--mx, 50%) var(--my, 50%), rgba(217, 179, 108, 0.1), transparent 72%);
-      opacity: 0; transition: opacity .28s ease;
-    }
-    .briefing:hover::before, .resume-card:hover::before { opacity: 1; }
-    .briefing > *, .resume-card > * { position: relative; z-index: 1; }
-    .briefing:hover { box-shadow: var(--shadow-md); }
     .briefing-tag {
       font-size: 11px; font-weight: 600; color: var(--gold); letter-spacing: 0.02em;
       padding: 2px 8px; border-radius: 6px; background: var(--gold-soft); margin-right: 4px;

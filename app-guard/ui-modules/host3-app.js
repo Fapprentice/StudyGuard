@@ -370,16 +370,26 @@
       requestAnimationFrame(step);
     }
 
-    // Pointer-aware subtle sheen on hero briefing & resume cards
-    for (const id of ['briefingBanner', 'resumeCardBanner']) {
-      const card = document.getElementById(id);
-      if (!card) continue;
-      card.addEventListener('pointermove', (ev) => {
-        const rect = card.getBoundingClientRect();
-        card.style.setProperty('--mx', `${Math.round(ev.clientX - rect.left)}px`);
-        card.style.setProperty('--my', `${Math.round(ev.clientY - rect.top)}px`);
-      });
-    }
+    // Global delegated pointer-aware sheen (1 passive listener + rAF throttle for all static & dynamic cards)
+    (function initGlobalCardSheen() {
+      const SEL = '.card, .briefing, .resume-card, .quest-main, .realm-banner, .host-card-mini, .pro-metric';
+      let rafId = 0;
+      let pendingEv = null;
+      document.addEventListener('pointermove', (ev) => {
+        pendingEv = ev;
+        if (rafId) return;
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          const e = pendingEv;
+          if (!e || !e.target || typeof e.target.closest !== 'function') return;
+          const card = e.target.closest(SEL);
+          if (!card) return;
+          const rect = card.getBoundingClientRect();
+          card.style.setProperty('--mx', `${Math.round(e.clientX - rect.left)}px`);
+          card.style.setProperty('--my', `${Math.round(e.clientY - rect.top)}px`);
+        });
+      }, { passive: true });
+    })();
 
     // Web Animations API (WAAPI) micro-celebration spring pulse (respects prefers-reduced-motion)
     function pulseElement(el, accent = 'rgba(217, 179, 108, 0.55)') {
