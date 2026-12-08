@@ -1108,12 +1108,18 @@
             apArc.setAttribute('stroke', ringColor);
           }
           const hrDot = document.getElementById('astrolabeHourDot');
+          const hrHalo = document.getElementById('astrolabeHourHalo');
           if (hrDot) {
             const nowD = new Date();
             const ang = (((nowD.getHours() + nowD.getMinutes() / 60) / 24) * Math.PI * 2) - Math.PI / 2;
-            hrDot.setAttribute('cx', (44 + Math.cos(ang) * 40).toFixed(1));
-            hrDot.setAttribute('cy', (44 + Math.sin(ang) * 40).toFixed(1));
+            const hx = (44 + Math.cos(ang) * 40).toFixed(1);
+            const hy = (44 + Math.sin(ang) * 40).toFixed(1);
+            hrDot.setAttribute('cx', hx);
+            hrDot.setAttribute('cy', hy);
+            if (hrHalo) { hrHalo.setAttribute('cx', hx); hrHalo.setAttribute('cy', hy); }
           }
+          const astroWrap = document.querySelector('.astrolabe-wrap');
+          if (astroWrap) astroWrap.classList.toggle('in-flow', Boolean(runningSession) || (coh && coh.status === 'deep'));
           if (apPct) apPct.textContent = `${ap.progressPct || 0}%`;
           if (apSub) apSub.textContent = ap.progressPct > 0 ? `距自动结算 ${ap.remainingMin} 分` : `满 ${ap.blockMin} 分自动入账`;
         } else {
@@ -3976,27 +3982,48 @@
       window.addEventListener('pointermove', (ev) => { mouse.x = ev.clientX; mouse.y = ev.clientY; });
       window.addEventListener('pointerleave', () => { mouse.x = -9999; mouse.y = -9999; });
 
-      function frame() {
-        if (!document.hidden) {
+      let lastFrameMs = 0;
+      let focusBlend = 0;
+      function frame(nowMs) {
+        // 节能限帧 ~30fps（每 32ms 一帧），肉眼平滑且 CPU/GPU 占用减半；切后台彻底零计算
+        if (!document.hidden && nowMs - lastFrameMs >= 32) {
+          lastFrameMs = nowMs;
           ctx.clearRect(0, 0, W, H);
           const dark = document.body.classList.contains('dark-theme');
           const focused = Boolean(runningSession) || document.body.classList.contains('zen-mode')
             || Boolean(PROACTIVE_STATE && PROACTIVE_STATE.interruptibility && PROACTIVE_STATE.interruptibility.allowImmediate === false);
+          focusBlend += ((focused ? 1 : 0) - focusBlend) * 0.06;
           const cx = W * 0.54;
           const cy = H * 0.36;
-          const dotColor = dark ? 'rgba(217, 179, 108, 0.26)' : 'rgba(139, 95, 24, 0.17)';
-          const lineColor = dark ? 'rgba(217, 179, 108, 0.07)' : 'rgba(139, 95, 24, 0.055)';
+          const dotColor = dark ? 'rgba(217, 179, 108, 0.28)' : 'rgba(139, 95, 24, 0.18)';
+          const lineColor = dark ? 'rgba(217, 179, 108, 0.075)' : 'rgba(139, 95, 24, 0.055)';
+
+          // 专注/心流态渐显极淡黄道同心参考环，与浑天心流仪呼应
+          if (focusBlend > 0.02) {
+            ctx.save();
+            ctx.strokeStyle = dark
+              ? `rgba(217, 179, 108, ${(0.09 * focusBlend).toFixed(3)})`
+              : `rgba(139, 95, 24, ${(0.07 * focusBlend).toFixed(3)})`;
+            ctx.setLineDash([3, 7]);
+            ctx.lineWidth = 0.9;
+            for (const rad of [140, 215, 290]) {
+              ctx.beginPath();
+              ctx.ellipse(cx, cy, rad, rad * 0.62, 0, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
 
           for (const p of particles) {
             if (focused) {
-              p.angle += p.speed;
+              p.angle += p.speed * 1.6;
               const tx = cx + Math.cos(p.angle) * p.ring;
               const ty = cy + Math.sin(p.angle) * (p.ring * 0.62);
-              p.x += (tx - p.x) * 0.025;
-              p.y += (ty - p.y) * 0.025;
+              p.x += (tx - p.x) * 0.045;
+              p.y += (ty - p.y) * 0.045;
             } else {
-              p.x += p.vx;
-              p.y += p.vy;
+              p.x += p.vx * 1.6;
+              p.y += p.vy * 1.6;
               if (p.x < 0) p.x = W;
               if (p.x > W) p.x = 0;
               if (p.y < 0) p.y = H;
@@ -4006,9 +4033,10 @@
             const dy = p.y - mouse.y;
             const dist2 = dx * dx + dy * dy;
             if (dist2 < 14000 && dist2 > 4) {
-              const f = (1 - Math.sqrt(dist2) / 118) * 0.6;
-              p.x += (dx / Math.sqrt(dist2)) * f;
-              p.y += (dy / Math.sqrt(dist2)) * f;
+              const dist = Math.sqrt(dist2);
+              const f = (1 - dist / 118) * 0.85;
+              p.x += (dx / dist) * f;
+              p.y += (dy / dist) * f;
             }
           }
 

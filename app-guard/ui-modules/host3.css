@@ -128,10 +128,16 @@
     }
     .astrolabe-wrap:hover { transform: scale(1.04); }
     .astrolabe-orbit {
-      transform-origin: 44px 44px;
-      animation: sgAstrolabeSpin 38s linear infinite;
+      transform-origin: 44px 44px; will-change: transform;
+      animation: sgAstrolabeSpin 42s linear infinite;
     }
-    .astrolabe-wrap:hover .astrolabe-orbit { animation-duration: 12s; }
+    .astrolabe-orbit-rev {
+      transform-origin: 44px 44px; will-change: transform;
+      animation: sgAstrolabeSpin 64s linear infinite reverse;
+    }
+    .astrolabe-wrap:hover .astrolabe-orbit { animation-duration: 14s; }
+    .astrolabe-wrap:hover .astrolabe-orbit-rev { animation-duration: 22s; }
+    .astrolabe-wrap.in-flow .astrolabe-core small { color: var(--ok); }
     @keyframes sgAstrolabeSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     .astrolabe-core {
       position: absolute; inset: 0; display: flex; flex-direction: column;
@@ -143,7 +149,7 @@
     }
     .astrolabe-core small { font-size: 9.5px; color: var(--muted); margin-top: 2px; }
 
-    /* Tactile Artifact Verification Seal Stamp (朱砂/鎏金验印) */
+    /* Tactile Artifact Verification Seal Stamp (朱砂/鎏金落印动效) */
     .seal-stamp {
       display: inline-flex; align-items: center; justify-content: center;
       font-family: "Songti SC", "STSong", "SimSun", Georgia, serif;
@@ -152,6 +158,13 @@
       color: #a63228; border: 1.5px solid rgba(166, 50, 40, 0.72);
       box-shadow: inset 0 0 0 1px rgba(166, 50, 40, 0.2);
       transform: rotate(-5deg); user-select: none;
+      transition: transform .22s var(--ease-out), border-color .18s ease;
+      animation: sgSealDrop .32s var(--ease-out) both;
+    }
+    .seal-stamp:hover { transform: rotate(-1deg) scale(1.06); }
+    @keyframes sgSealDrop {
+      from { opacity: 0; transform: scale(1.42) rotate(-13deg); }
+      to { opacity: 1; transform: scale(1) rotate(-5deg); }
     }
     body.dark-theme .seal-stamp {
       color: #e07a68; border-color: rgba(224, 122, 104, 0.65);
@@ -252,6 +265,8 @@
       width: 24px; height: 24px; border-radius: 7px; background: var(--ink);
       display: grid; place-items: center; flex: 0 0 auto;
     }
+    .brand-mark svg { transition: transform .42s var(--ease-out); }
+    .brand:hover .brand-mark svg { transform: rotate(45deg); }
     .brand-name { font-weight: 600; font-size: 14px; letter-spacing: -0.01em; }
     .brand-ver { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 
@@ -269,7 +284,8 @@
       view-transition-name: sg-nav-active;
     }
     .nav-left { display: flex; align-items: center; gap: 9px; }
-    .nav-icon { width: 16px; height: 16px; color: var(--muted); flex: 0 0 auto; }
+    .nav-icon { width: 16px; height: 16px; color: var(--muted); flex: 0 0 auto; transition: transform .18s var(--ease-out), color .15s ease; }
+    .nav-btn:hover .nav-icon { transform: translateX(1.5px); color: var(--gold); }
     .nav-btn.active .nav-icon { color: var(--ink); }
     .nav-section {
       font-size: 11px; font-weight: 500; color: var(--muted);
@@ -542,7 +558,16 @@
     }
     button:hover { background: var(--surface-subtle); border-color: rgba(24,24,27,0.3); }
     button:active { transform: translateY(0.5px); }
-    button.primary { background: var(--ink); color: #faf9f5; border-color: var(--ink); }
+    button.primary {
+      position: relative; overflow: hidden;
+      background: var(--ink); color: #faf9f5; border-color: var(--ink);
+    }
+    button.primary::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: linear-gradient(105deg, transparent 35%, rgba(217, 179, 108, 0.22) 50%, transparent 65%);
+      transform: translateX(-120%); transition: transform .55s var(--ease-out);
+    }
+    button.primary:hover::after { transform: translateX(120%); }
     button.primary:hover { background: #2c2c32; }
     button:disabled { opacity: .48; cursor: not-allowed; }
     button.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
@@ -731,7 +756,12 @@
     .attr-row:last-child { margin-bottom: 0; }
     .attr-head { display: flex; justify-content: space-between; align-items: center; font-size: 13px; margin-bottom: 5px; }
     .bar { height: 6px; border-radius: 999px; background: rgba(24,24,27,0.08); overflow: hidden; }
-    .bar > i { display: block; height: 100%; background: var(--ink); border-radius: 999px; transition: width .25s ease; }
+    .bar > i {
+      display: block; height: 100%; background: var(--ink); border-radius: 999px;
+      transform-origin: left; animation: sgBarExpand .45s var(--ease-out) both;
+      transition: width .35s var(--ease-out);
+    }
+    @keyframes sgBarExpand { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 
     .day-strip { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin: 8px 0 10px; }
     .day-cell.met { background: var(--ink); color: #f6f5f0; border-color: var(--ink); font-weight: 600; }
