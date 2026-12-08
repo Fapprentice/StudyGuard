@@ -48,7 +48,7 @@ flowchart TB
 |---|---|---|---|
 | **L1 宿主感知层** | 采集 PC 活动、手机用量、手表体征 | [guard.mjs](../app-guard/guard.mjs)、`extension/`、[mobile.mjs](../app-guard/mobile.mjs)、[watch.mjs](../app-guard/watch.mjs)、`android/` | 做成**可插拔传感**：单 PC 可完整运行；手机补齐分心感知与轻量提醒；手表字段补齐**单字段原始测量时间**与质量状态 |
 | **L2 可信规则引擎** | 娱乐预算结算、暂停、重置、跨端同步 | [quota2.mjs](../app-guard/quota2.mjs)、[mobile.mjs](../app-guard/mobile.mjs)、`relay/` | 引入**统一账本事件流**（整数秒、`eventId` 幂等、`epoch` 重置代次、`pauseIntervals` 暂停区间、跨端墙钟去重） |
-| **L3 成长与任务核心** | 宿主档案、多维属性、主线/支线任务、宿主面板 | [taskv2.mjs](../app-guard/taskv2.mjs)、[system.mjs](../app-guard/system.mjs)、[学习计划系统.html](../learn-tracker/学习计划系统.html) | 抽离 `profile.json`；任务升级为**主线 + 日常/体能支线 + 状态触发事件**；证据分三档；首页重构为“宿主面板” |
+| **L3 成长与任务核心** | 宿主档案、多维属性、主线/支线任务、宿主面板 | [taskv2.mjs](../app-guard/taskv2.mjs)、[system.mjs](../app-guard/system.mjs)、[host3.html](../app-guard/host3.html) | 抽离 `profile.json`；任务升级为**主线 + 日常/体能支线 + 状态触发事件**；证据分三档；首页重构为“宿主面板” |
 | **L4 AI 系统大脑** | 懂宿主的动态派单、难度调节、人格播报、周期复盘 | [agent.mjs](../app-guard/agent.mjs)、[mcp.mjs](../app-guard/mcp.mjs)、[brain.mjs](../app-guard/brain.mjs) | 接入宿主档案与近期记忆；支持选择系统人格；结合体征与行为动态调参；无 AI 时退化为本地模板与状态机 |
 
 ---
@@ -180,7 +180,7 @@ flowchart TB
   - 升级 `taskv2.mjs`（或新建 `quests.mjs`）：支持主线接续（入口 + 留痕）、日常支线、基于 `hostVitalState` 的状态触发事件，以及三档证据与“待核对”纠错。
   - 同步升级 `agent.mjs` / `mcp.mjs`：把宿主档案、体征状态和近期主线留痕注入 Agent 上下文；无 Agent 时本地模板完整可用。
 - [ ] **1.5 PC 新宿主面板落地**
-  - 结合[交互原型](archive/studyguard-3/index.html)的视觉方向，在 `learn-tracker/学习计划系统.html` 中落地新版宿主面板（状态条 + 主线推进 + 属性面板 + 预算流水与纠错）。
+  - 按交互原型的视觉方向，在 `app-guard/host3.html` 中落地新版宿主面板（状态条 + 主线推进 + 属性面板 + 预算流水与纠错）。
 
 ### Phase 2：定制能力产品化（一号宿主连续使用 2 周验证后启动）
 - [ ] **2.1 “系统觉醒”首次引导流**：5 分钟生成个人专属 `profile.json`。

@@ -37,7 +37,7 @@
 - **可执行副脑 & 极速交互快捷键**：
   - 副脑支持自然语言/语音（Web Speech API）直接立项主线、铸造契约、触发奇遇或启动推进，并支持可选 Web Speech TTS 语音播报；
   - 快捷键：**`Alt+Shift+S`** 呼出/隐藏主界面｜**`Alt+Shift+H`** 唤出置顶可操控「悬浮系统眼」HUD｜**`Alt+Z`** 切换心流极简模式｜**`Ctrl+K`** 打开全局命令面板。
-- **跨端三屏联动**：电脑、手表（`StudyGuard-Watch-0.1.0-debug.apk`）、手机（`StudyGuardMobile-0.1.0-debug.apk`）共享倒计时、精力值 Readiness、心流通道、超日休整提醒、事件与属性；三端已统一为深墨 × 成长刻度环 × 四芒星图标。
+- **跨端联动**：Android 手机、手表采集端与 PC 通过 Relay 同步用量或健康数据；手机和手表工程位于 `android/`，手表接入细节见下文文档链接。
 - **AI 系统大脑 / MCP（`app-guard/agent.mjs`）**：暴露 `growth_dashboard`、`memory_search`（本地 BM25 RAG）、`quest_create`、`quest_review` 工具，受 `observer / coach / admin` 权限边界约束。
 
 ---
@@ -61,34 +61,35 @@
 ## 目录
 
 ```
-D:\d\dist
-├─ app-guard\            守护主程序
-│  ├─ guard.mjs          路由 / 计时 / 计费 / 任务结算
-│  ├─ mobile.mjs         手机用量拉取、分类与增量扣池
-│  ├─ watch.mjs          手表健康快照拉取与学习状态
-│  ├─ quota2.mjs         月度额度池账本
-│  ├─ validtime.mjs      有效分钟采样
-│  ├─ taskv2.mjs         任务证据判定与奖励计算
-│  ├─ system.mjs         成长 / 随机奖励 / 道具
-│  ├─ brain.mjs          人格与措辞
-│  ├─ pagebrain.mjs      页面判定 T0/T1/T2
-│  ├─ agent.mjs          Agent 接口与 MCP 工具
-│  ├─ extension\         浏览器扩展（Chrome / Edge）
-│  └─ config.json        默认配置
-├─ learn-tracker\学习计划系统.html   单文件界面
-├─ relay\                手机用量云中转（Docker + Node）
-├─ android\              Android 采集端（Kotlin）
-├─ docs\                 规格与历史交接资料
-└─ build\                当前 portable 构建产物（重新构建可覆盖）
+.
+├─ main.js                Electron 桌面入口
+├─ app-guard\             守护服务、Web 面板与业务模块
+│  ├─ guard.mjs           HTTP 服务、计时与命令行入口
+│  ├─ host3.html          StudyGuard 主界面
+│  ├─ ui-modules\         主界面 ESM/CSS 模块
+│  ├─ routes-*.mjs        API 路由模块
+│  ├─ growth*.mjs         成长、任务与证据逻辑
+│  ├─ quota2.mjs          月度额度账本
+│  ├─ mobile.mjs / watch.mjs  手机同步与手表数据
+│  ├─ extension\          Chrome / Edge 扩展
+│  └─ config.json         默认配置
+├─ relay\                 手机与手表同步中转服务及测试
+├─ android\               Android 手机、手表与探针工程
+├─ docs\                  接入说明、研究与历史设计资料
+└─ build\                 electron-builder 输出目录
 ```
 
 ## 运行
 
 ```
-node app-guard\guard.mjs --all              # 守护 + 面板（默认 39100）
-node app-guard\guard.mjs --quota2           # 看月度池与今日有效分钟
-node app-guard\guard.mjs --tasks            # 看今日任务与判定理由
+npm install
+npm start                                      # Electron 桌面应用
+node app-guard/guard.mjs --all                 # 守护 + Web 面板（默认 39100）
+node app-guard/guard.mjs --quota2              # 月度账本与有效学习时间
+node app-guard/guard.mjs --tasks               # 今日任务与判定理由
 ```
+
+开发检查：`npm run lint`；运行全量 lint 与测试：`npm run verify`（或分别运行 `npm run lint`、`npm test`）。
 
 数据在 `%APPDATA%\study-guard\data`：
 - `monthly.json` 月度池（base / earned / used / penalty / bonus）
@@ -108,12 +109,10 @@ node app-guard\guard.mjs --tasks            # 看今日任务与判定理由
 ## 打包
 
 ```
-cd /d D:\d\dist
 npm run dist
 ```
 
-electron 必须锁 `45.4.1`（写 `^` 会装 45.5.0，本地缓存里没有）。
-`node_modules\electron\dist` 是从缓存 zip 手动解压的。
+`npm run dist` 通过 electron-builder 生成 Windows x64 portable 包，输出到 `build/`；Electron 固定为 `45.4.1`。
 
 ## 从 v1 迁移
 
@@ -124,7 +123,7 @@ electron 必须锁 `45.4.1`（写 `^` 会装 45.5.0，本地缓存里没有）�
 
 ## 手机用量（可选）
 
-Android 端（`android/StudyGuardMobile-0.1.0-debug.apk`）只采集各应用前台时长与启动次数，经自有云 relay（`relay/`）回传；PC 按“学习 ×0、视频 ×2、游戏 ×3、娱乐 ×1”从同一月度池扣减，启动次数只记录。首次拉取建立基线，不追溯历史。
+Android 手机端从 `android/app/` 构建，只采集各应用前台时长与启动次数，经自有 relay（`relay/`）回传；PC 按“学习 ×0、视频 ×2、游戏 ×3、娱乐 ×1”从同一月度池扣减，启动次数只记录。首次拉取建立基线，不追溯历史。APK 为本地构建产物，不随源码仓库提供。
 
 部署、接口和权限说明见 [docs/手机同步-接口与部署.md](docs/手机同步-接口与部署.md)。
 
