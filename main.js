@@ -3,7 +3,7 @@
 // 为什么不直接开浏览器：守护进程必须在，界面可以关。
 // 所以关窗口只是隐藏，守护继续计时；只有托盘里「退出」才真的停。
 
-const { app, BrowserWindow, Tray, Menu, shell, dialog, nativeImage, globalShortcut, screen } = require('electron');
+const { app, BrowserWindow, Tray, Menu, shell, dialog, nativeImage, globalShortcut, screen, utilityProcess } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -68,6 +68,7 @@ function startupPreflight() {
   } catch (err) {
     if (err && err.code !== 'ENOENT') console.warn('[preflight] read marker failed:', err.message);
   }
+  const quotaMode = cfg.mode !== 'lock';
   const monthlyMinutes = Number(cfg.quota2 && cfg.quota2.monthlyMinutes);
   const quotaText = Number.isFinite(monthlyMinutes) ? monthlyMinutes + ' 分钟' : '未配置';
   const passwordSet = !!cfg.passwordHash;
@@ -202,21 +203,21 @@ async function ensureGuard() {
     return { ok: false, err: '找不到守护脚本：' + p.guard };
   }
 
-  // 用 Electron 自带的 node 跑（ELECTRON_RUN_AS_NODE=1），打包后不需要另外装 Node
+  // 使用 Electron 原生 utilityProcess.fork 启动后台守护，摆脱对 ELECTRON_RUN_AS_NODE=1 的依赖（配合 runAsNode:false 熔丝加固）
   fs.mkdirSync(p.dataDir, { recursive: true });
   // 端口必须跟着传下去，否则 guard 会退回默认端口、和本进程要访问的端口对不上
   // 截图调试时只起界面，不跑守护循环，避免误杀进程、误计时
   const guardMode = process.env.STUDYGUARD_SHOT ? '--ui' : '--all';
-  guardProc = spawn(process.execPath, [p.guard, guardMode, String(PORT)], {
+  guardProc = utilityProcess.fork(p.guard, [guardMode, String(PORT)], {
     cwd: p.guardDir,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', GUARD_NO_OPEN: '1', GUARD_DATA_DIR: p.dataDir },
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
+    env: { ...process.env, GUARD_NO_OPEN: '1', GUARD_DATA_DIR: p.dataDir },
+    stdio: 'pipe',
+    serviceName: 'StudyGuard Daemon',
   });
   startedByUs = true;
 
-  guardProc.stdout.on('data', (d) => process.stdout.write('[guard] ' + d));
-  guardProc.stderr.on('data', (d) => process.stderr.write('[guard] ' + d));
+  guardProc.stdout?.on('data', (d) => process.stdout.write('[guard] ' + d));
+  guardProc.stderr?.on('data', (d) => process.stderr.write('[guard] ' + d));
   guardProc.on('exit', (code) => {
     guardProc = null;
     if (quitting) return;
@@ -441,11 +442,19 @@ async function createTray(stopGuardOnExit) {
 
 function stopGuard() {
   if (!guardProc || !startedByUs) return;
+  const pid = guardProc.pid;
   try {
-    // Windows 上要连子进程一起收掉
-    spawn('taskkill', ['/PID', String(guardProc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    guardProc.kill();
   } catch (err) {
-    console.warn('[guard] stop taskkill failed:', err.message);
+    console.warn('[guard] utilityProcess kill failed:', err.message);
+  }
+  if (pid) {
+    try {
+      // Windows 上连带回收子进程树（例如持久化的 probe.ps1）
+      spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    } catch (err) {
+      console.warn('[guard] stop taskkill failed:', err.message);
+    }
   }
   guardProc = null;
 }

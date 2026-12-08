@@ -9,7 +9,7 @@
 </head>
 <body>
   <div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
-  <div class="ceremony-mask" id="ceremonyMask" onclick="this.style.display='none'">
+  <div class="ceremony-mask" id="ceremonyMask" data-click="__hideSelf">
     <div class="ceremony-card">
       <div class="ceremony-tag" id="cerTag">SYSTEM BREAKTHROUGH</div>
       <h3 class="ceremony-title" id="cerTitle">属性突破</h3>
@@ -31,19 +31,19 @@
       </div>
 
       <nav class="sidebar-navigation" aria-label="主导航与系统工具">
-      <button class="nav-btn active" data-view="today" aria-current="page" onclick="switchView('today')">
+      <button class="nav-btn active" data-view="today" aria-current="page" data-click="switchView" data-a0="today">
         <span class="nav-left">
           <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
           今日推进
         </span>
       </button>
-      <button class="nav-btn" data-view="growth" onclick="switchView('growth')">
+      <button class="nav-btn" data-view="growth" data-click="switchView" data-a0="growth">
         <span class="nav-left">
           <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><polygon points="12 2 19 8 16 19 8 19 5 8"/></svg>
           成长星图与里程碑
         </span>
       </button>
-      <button class="nav-btn" data-view="kb" onclick="switchView('kb')">
+      <button class="nav-btn" data-view="kb" data-click="switchView" data-a0="kb">
         <span class="nav-left">
           <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h8M8 11h6"/></svg>
           成果知识库
@@ -51,26 +51,26 @@
       </button>
 
       <div class="nav-section">系统工具</div>
-      <button class="nav-btn" onclick="openCmdPalette()">
+      <button class="nav-btn" data-click="openCmdPalette">
         <span class="nav-left">
           <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           命令面板
         </span>
         <span class="kbd">Ctrl+K</span>
       </button>
-      <button class="nav-btn" onclick="openDevices('apps')">
+      <button class="nav-btn" data-click="openDevices" data-a0="apps">
         <span class="nav-left">
           <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
           终端与白名单
         </span>
       </button>
-      <button class="nav-btn" onclick="openShareCard()">
+      <button class="nav-btn" data-click="openShareCard">
         <span class="nav-left">
           <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h5"/></svg>
           生成战报卡
         </span>
       </button>
-      <button class="nav-btn" onclick="openAwaken()">
+      <button class="nav-btn" data-click="openAwaken">
         <span class="nav-left">
           <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v18M3 12h18"/></svg>
           系统觉醒与剧本
@@ -141,22 +141,22 @@
           <button class="pill" id="camSensorPill" style="cursor:pointer" title="纯本地零上传视觉感知（160×120 离屏分析，绝不存图或上传）：支持离座休整自动裁决与夜间暗光/过近护眼提醒">
             ◉ 视觉感知：关
           </button>
-          <button class="pill" id="mijiaPill" style="cursor:pointer" onclick="openMijiaModal()" title="米家扫码直连领普 ES3BB 毫米波人体存在雷达（零第三方软件，扫码一次永久自动同步在座与光照）">
+          <button class="pill" id="mijiaPill" style="cursor:pointer" data-click="openMijiaModal" title="米家扫码直连领普 ES3BB 毫米波人体存在雷达（零第三方软件，扫码一次永久自动同步在座与光照）">
             📡 雷达：扫码接入
           </button>
-          <button class="pill ok" id="healthPill" style="cursor:pointer" onclick="openHealthModal()" title="全链路健康诊断：查看账本、手机 Relay、手表、雷达、Obsidian 与凭据加密实时状态">
+          <button class="pill ok" id="healthPill" style="cursor:pointer" data-click="openHealthModal" title="全链路健康诊断：查看账本、手机 Relay、手表、雷达、Obsidian 与凭据加密实时状态">
             🩺 链路正常
           </button>
         </div>
         <div class="topbar-right">
           <button class="ghost mobile-copilot-toggle" id="mobileCopilotToggle" type="button" aria-controls="sideCopilot" aria-expanded="false">◉ 副脑</button>
           <button class="budget-pill" id="budgetBox" title="查看 P0 账本因果流水">余量 -- 分</button>
-          <button class="budget-pill" id="coinsBox" title="系统成长币：兑换自定义现实奖励（娱乐余量满软上限后自动 1:2 转入防通胀）" onclick="switchView('growth'); setTimeout(()=>document.getElementById('shopCard')?.scrollIntoView({behavior:'smooth'}),80)">◈ 0 币</button>
+          <button class="budget-pill" id="coinsBox" title="系统成长币：兑换自定义现实奖励（娱乐余量满软上限后自动 1:2 转入防通胀）" data-click="__openShop">◈ 0 币</button>
           <button class="ghost" id="themeBtn" aria-label="切换护眼主题" aria-pressed="false" title="切换暖纸 / 深墨护眼主题">◐</button>
           <button class="ghost" id="zenModeBtn" title="切换心流极简专注视图 (Alt+Z)">◎ 极简心流</button>
           <button class="ghost" id="pauseBtn" title="暂停娱乐额度计费 30 分钟">暂停计费 30 分</button>
           <button class="ghost" id="emergencyBtn" title="临时放行娱乐额度 15 分钟，需要登记原因并记入账本流水">应急放行 15 分</button>
-          <button class="ghost cmd-shortcut-topbar" onclick="openCmdPalette()" title="打开命令面板">Ctrl+K</button>
+          <button class="ghost cmd-shortcut-topbar" data-click="openCmdPalette" title="打开命令面板">Ctrl+K</button>
         </div>
       </div>
 
@@ -166,12 +166,12 @@
           <span class="briefing-tag">系统觉醒</span>
           <span>1 分钟选定你的成长剧本、系统人格与首条主线</span>
         </div>
-        <button class="primary" onclick="openAwaken()">立即觉醒</button>
+        <button class="primary" data-click="openAwaken">立即觉醒</button>
       </div>
 
       <!-- Autopilot Command Deck · 系统实时脉搏舱（无感专注进度环 + 唯一首推决策） -->
       <div id="briefingBanner" class="briefing" style="padding:14px 16px; gap:16px; align-items:center;">
-        <div style="position:relative; width:56px; height:56px; flex:0 0 56px; cursor:pointer;" onclick="document.getElementById('autopilotPill').click()" title="无感托管专注进度环：实测有效学习满一轮自动结算 EXP 与预算">
+        <div style="position:relative; width:56px; height:56px; flex:0 0 56px; cursor:pointer;" data-click="__triggerClick" data-a0="autopilotPill" title="无感托管专注进度环：实测有效学习满一轮自动结算 EXP 与预算">
           <svg viewBox="0 0 56 56" width="56" height="56" style="transform:rotate(-90deg);">
             <circle cx="28" cy="28" r="22" fill="none" stroke="var(--line)" stroke-width="4.5" />
             <circle id="autopilotRingArc" cx="28" cy="28" r="22" fill="none" stroke="var(--ink)" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="138.2" stroke-dashoffset="138.2" style="transition:stroke-dashoffset .5s ease;" />
@@ -194,8 +194,8 @@
             <span class="pill" id="chronoPill" style="display:none;" title="昼夜节律与 90 分钟超日节律"></span>
             <span class="pill warn" id="streakRiskPill" style="display:none;" title="护签风险预警"></span>
             <span class="pill warn" id="dormancyPill" style="display:none;" title="温和惯性休眠：不扣旧账，推进 10 分钟立即唤醒"></span>
-            <button class="pill warn" id="reentryBtn" style="display:none;cursor:pointer;" onclick="startReentryQuest()">从 10 分钟小步重新开始</button>
-            <button class="pill warn" id="relapsePill" style="display:none; cursor:pointer;" onclick="triggerRelapseCountermeasure()" title="JITAI 心魔雷达预警：点击立即执行推荐防御结界"></button>
+            <button class="pill warn" id="reentryBtn" style="display:none;cursor:pointer;" data-click="startReentryQuest">从 10 分钟小步重新开始</button>
+            <button class="pill warn" id="relapsePill" style="display:none; cursor:pointer;" data-click="triggerRelapseCountermeasure" title="JITAI 心魔雷达预警：点击立即执行推荐防御结界"></button>
             <span id="buffPills" style="display:inline-flex; gap:5px; flex-wrap:wrap;"></span>
             <span class="muted" id="autoStatsLine" style="font-size:11.5px; margin-left:4px;"></span>
           </div>
@@ -261,7 +261,7 @@
             <div class="card">
               <div class="card-head">
                 <h2 class="card-title">近期成果留档</h2>
-                <button class="ghost" onclick="switchView('kb')">查看全部</button>
+                <button class="ghost" data-click="switchView" data-a0="kb">查看全部</button>
               </div>
               <div id="artifactList"></div>
             </div>
@@ -273,7 +273,7 @@
                 <h2 class="card-title">7 日成长节奏</h2>
                 <div style="display:flex; align-items:center; gap:6px;">
                   <span class="pill" id="streakPill">连击 0 天</span>
-                  <button class="ghost" onclick="openWeeklyReview()" style="padding:3px 8px; font-size:11.5px;">周报诊断</button>
+                  <button class="ghost" data-click="openWeeklyReview" style="padding:3px 8px; font-size:11.5px;">周报诊断</button>
                 </div>
               </div>
               <div class="day-strip" id="dayStrip"></div>
@@ -298,7 +298,7 @@
                 <div class="card">
                   <div class="card-head">
                     <h2 class="card-title">属性星图</h2>
-                    <button class="ghost" onclick="switchView('growth')">管理属性</button>
+                    <button class="ghost" data-click="switchView" data-a0="growth">管理属性</button>
                   </div>
                   <div id="attrRadarWrap" style="display:flex; justify-content:center;"></div>
                 </div>
@@ -346,7 +346,7 @@
             <label>现实限制（必填）<input id="lpConstraints" required placeholder="设备、预算、时间、照护等" /></label>
             <label>地区/就业市场（必填）<input id="lpRegion" required placeholder="如：中国大陆 / 江苏" /></label>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;"><button class="primary" onclick="saveLearningProfile()">保存档案</button><button id="lpAnalyzeBtn" disabled title="请先补齐并保存必填资料" onclick="analyzeLearningDirections()">第一阶段：分析方向</button><button id="lpReviewBtn" disabled title="请先生成候选方向" onclick="reviewLearningDirections()">云端复核</button><button id="lpTasksBtn" disabled title="请先确认一个学习方向" onclick="generateLearningTasks()">第二阶段：生成本周任务</button><button id="lpRollbackBtn" disabled title="切换过方向后可一键恢复上一方向与任务" onclick="rollbackLearningDirection()">恢复上一方向</button><button onclick="resetLearningPath()">清空此学习档案</button></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;"><button class="primary" data-click="saveLearningProfile">保存档案</button><button id="lpAnalyzeBtn" disabled title="请先补齐并保存必填资料" data-click="analyzeLearningDirections">第一阶段：分析方向</button><button id="lpReviewBtn" disabled title="请先生成候选方向" data-click="reviewLearningDirections">云端复核</button><button id="lpTasksBtn" disabled title="请先确认一个学习方向" data-click="generateLearningTasks">第二阶段：生成本周任务</button><button id="lpRollbackBtn" disabled title="切换过方向后可一键恢复上一方向与任务" data-click="rollbackLearningDirection">恢复上一方向</button><button data-click="resetLearningPath">清空此学习档案</button></div>
           <label style="display:flex;gap:7px;align-items:flex-start;font-size:11px;color:var(--muted);margin:8px 0;"><input id="lpCloudConsent" type="checkbox" style="width:auto;margin:2px 0 0;">仅授权本次云端复核：发送候选方向与公开信号。发送前过滤常见姓名写法、电话、邮箱、证件号、详细地址及 URL 查询参数；自由文本里的未标记姓名可能漏识别，请先检查内容。个人档案原文、学习记录、体征不发送。</label>
           <div id="learningAdjustment" class="muted" style="font-size:12px;margin:8px 0;"></div>
           <details style="margin:8px 0;"><summary style="cursor:pointer;color:var(--muted);font-size:12px;">试点验收统计（断点恢复率 · 试炼纠错率 · 独立掌握率 · 进化反馈）</summary>
@@ -357,10 +357,10 @@
           <div id="learningTasks" style="display:grid;gap:8px;"></div>
           <details style="margin-top:10px;"><summary style="cursor:pointer;color:var(--muted);font-size:12px;">本地多源证据授权与聚合（Obsidian 笔记 / 成长作品 / Git 留痕，取消勾选立即撤回）</summary>
             <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:8px 0;font-size:12px;">
-              <label style="display:flex;gap:5px;align-items:center;"><input id="lpEvObsidian" type="checkbox" style="width:auto;" onchange="saveEvidenceSources()">Obsidian 笔记</label>
-              <label style="display:flex;gap:5px;align-items:center;"><input id="lpEvArtifacts" type="checkbox" style="width:auto;" onchange="saveEvidenceSources()">成长作品</label>
-              <label style="display:flex;gap:5px;align-items:center;"><input id="lpEvGit" type="checkbox" style="width:auto;" onchange="saveEvidenceSources()">Git 提交留痕</label>
-              <button onclick="syncLocalEvidence()">刷新本地证据</button>
+              <label style="display:flex;gap:5px;align-items:center;"><input id="lpEvObsidian" type="checkbox" style="width:auto;" data-change="saveEvidenceSources">Obsidian 笔记</label>
+              <label style="display:flex;gap:5px;align-items:center;"><input id="lpEvArtifacts" type="checkbox" style="width:auto;" data-change="saveEvidenceSources">成长作品</label>
+              <label style="display:flex;gap:5px;align-items:center;"><input id="lpEvGit" type="checkbox" style="width:auto;" data-change="saveEvidenceSources">Git 提交留痕</label>
+              <button data-click="syncLocalEvidence">刷新本地证据</button>
             </div>
             <div id="learningEvidenceList" class="muted" style="font-size:11.5px;"></div>
           </details>
@@ -375,8 +375,8 @@
                 <input id="lpSrcCadence" type="number" min="1" max="90" value="7" aria-label="核验周期天数" placeholder="周期(天)" />
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button onclick="addSignalSource()">添加订阅源</button>
-                <button onclick="syncSignalSources()">立即核验全部外部源</button>
+                <button data-click="addSignalSource">添加订阅源</button>
+                <button data-click="syncSignalSources">立即核验全部外部源</button>
               </div>
               <div id="learningSignalSources" style="margin-top:8px;"></div>
             </div>
@@ -385,7 +385,7 @@
               <select id="lpSignalStatus" aria-label="信号状态"><option value="proposed">征求意见/提议</option><option value="published">已发布</option><option value="effective">已生效</option><option value="superseded">已被替代</option></select>
               <input id="lpSignalPublished" type="date" aria-label="发布日期" /><input id="lpSignalEffective" type="date" aria-label="生效日期" />
               <input id="lpSignalSummary" aria-label="信号摘要与对方向的影响" placeholder="摘要与对方向的影响" />
-            </div><button onclick="addLearningSignal()">保存手动信号</button><div id="learningSignals" style="margin-top:8px;"></div>
+            </div><button data-click="addLearningSignal">保存手动信号</button><div id="learningSignals" style="margin-top:8px;"></div>
           </details>
         </div>
         <!-- 4-Metric Executive System Telemetry Strip -->
@@ -492,7 +492,7 @@
             <h2 class="card-title">现实奖励商店 · 成长币兑换</h2>
             <div style="display:flex; align-items:center; gap:8px;">
               <span class="pill ok" id="shopCoinPill">◈ 0 币</span>
-              <button class="primary" id="shopAddBtn" style="padding:5px 10px; font-size:12px;" onclick="addShopItemUi()">+ 自定义奖励</button>
+              <button class="primary" id="shopAddBtn" style="padding:5px 10px; font-size:12px;" data-click="addShopItemUi">+ 自定义奖励</button>
             </div>
           </div>
           <div class="muted" id="shopCapHint" style="font-size:12px; margin-bottom:10px;">
@@ -540,9 +540,9 @@
           <div class="card-head">
             <h2 class="card-title">个人成长成果知识库</h2>
             <div style="display:flex; gap:6px;">
-              <button class="ghost" onclick="openLocalVault()" title="在资源管理器打开自动归档的 Markdown 知识库目录">打开本地年鉴库</button>
-              <button class="ghost" onclick="location.href='/api/growth/export/markdown'" title="Obsidian / Logseq 兼容，含 [[概念双链]]">导出 Markdown</button>
-              <button class="ghost" onclick="location.href='/api/growth/export'">导出 JSON</button>
+              <button class="ghost" data-click="openLocalVault" title="在资源管理器打开自动归档的 Markdown 知识库目录">打开本地年鉴库</button>
+              <button class="ghost" data-click="__navigate" data-a0="/api/growth/export/markdown" title="Obsidian / Logseq 兼容，含 [[概念双链]]">导出 Markdown</button>
+              <button class="ghost" data-click="__navigate" data-a0="/api/growth/export">导出 JSON</button>
             </div>
           </div>
           <div id="obsidianBar" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; margin-bottom:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface-2);">
@@ -551,10 +551,10 @@
               <span class="muted" id="obsidianMetaText">正在读取仓库状态…</span>
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button class="primary" style="padding:4px 10px; font-size:12px;" onclick="openVisionNoteModal()">📷 识图入库</button>
-              <button class="ghost" style="padding:4px 10px; font-size:12px;" onclick="syncObsidianNow()">↻ 立即同步</button>
-              <button class="ghost" style="padding:4px 10px; font-size:12px;" onclick="openObsidianConfig()">⚙ 绑定设置</button>
-              <button class="ghost" style="padding:4px 10px; font-size:12px;" onclick="openObsidianFolder()">↗ 打开目录</button>
+              <button class="primary" style="padding:4px 10px; font-size:12px;" data-click="openVisionNoteModal">📷 识图入库</button>
+              <button class="ghost" style="padding:4px 10px; font-size:12px;" data-click="syncObsidianNow">↻ 立即同步</button>
+              <button class="ghost" style="padding:4px 10px; font-size:12px;" data-click="openObsidianConfig">⚙ 绑定设置</button>
+              <button class="ghost" style="padding:4px 10px; font-size:12px;" data-click="openObsidianFolder">↗ 打开目录</button>
             </div>
           </div>
           <div style="display:flex; gap:8px; margin-bottom:14px;">
@@ -576,7 +576,7 @@
     </div>
     <div style="display:flex; justify-content:flex-end; gap:8px;">
       <button class="primary" id="weeklyAdoptBtn" style="display:none;">采纳杠杆为主线</button>
-      <button onclick="document.getElementById('weeklyDlg').close()">关闭</button>
+      <button data-click="__closeDialog" data-a0="weeklyDlg">关闭</button>
     </div>
   </dialog>
 
@@ -626,10 +626,10 @@
       </div>
     </div>
     <div class="dlg-actions">
-      <button class="ghost" id="mijiaRefreshQrBtn" style="display:none;" onclick="startMijiaQr()">刷新二维码</button>
-      <button class="ghost" id="mijiaRediscoverBtn" style="display:none;" onclick="rediscoverMijia()">刷新设备</button>
-      <button class="ghost" id="mijiaLogoutBtn" style="display:none; color:var(--warn);" onclick="logoutMijia()">解除绑定</button>
-      <button class="primary" onclick="closeMijiaModal()">关闭</button>
+      <button class="ghost" id="mijiaRefreshQrBtn" style="display:none;" data-click="startMijiaQr">刷新二维码</button>
+      <button class="ghost" id="mijiaRediscoverBtn" style="display:none;" data-click="rediscoverMijia">刷新设备</button>
+      <button class="ghost" id="mijiaLogoutBtn" style="display:none; color:var(--warn);" data-click="logoutMijia">解除绑定</button>
+      <button class="primary" data-click="closeMijiaModal">关闭</button>
     </div>
   </dialog>
 
@@ -639,7 +639,7 @@
     <div class="muted" style="font-size:12.5px; line-height:1.5; margin-bottom:12px;">
       直接按 <code>Ctrl+V</code> 粘贴截图，或选择书页 / 手写笔记 / PPT 照片，本机 STRATA 多模态模型将自动提炼 Markdown 写入 Obsidian 并生成费曼考题（+30 EXP · +10 分）。
     </div>
-    <div id="visionDropZone" role="button" tabindex="0" aria-label="选择图片或粘贴截图" style="border:1.5px dashed var(--line-strong); border-radius:10px; padding:16px; text-align:center; background:var(--surface-2); margin-bottom:10px; cursor:pointer;" onclick="document.getElementById('visionFileInput').click()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();document.getElementById('visionFileInput').click()}">
+    <div id="visionDropZone" role="button" tabindex="0" aria-label="选择图片或粘贴截图" style="border:1.5px dashed var(--line-strong); border-radius:10px; padding:16px; text-align:center; background:var(--surface-2); margin-bottom:10px; cursor:pointer;" data-click="__triggerClick" data-a0="visionFileInput" data-keydown="__keyTriggerClick" data-a0="visionFileInput">
       <input type="file" id="visionFileInput" aria-label="选择要识图入库的图片" accept="image/*" style="display:none;" />
       <img id="visionPreviewImg" style="display:none; max-width:100%; max-height:200px; border-radius:8px; margin:0 auto 8px;" />
       <div id="visionDropHint" class="muted" style="font-size:12.5px;">点击选择图片 / 拖拽至此 / 直接 Ctrl+V 粘贴截图</div>
@@ -650,8 +650,8 @@
     </div>
     <div id="visionStatusBox" class="muted" style="display:none; font-size:12.5px; padding:9px 11px; border-radius:8px; background:var(--surface-2); border:1px solid var(--line); margin-bottom:10px; white-space:pre-line;"></div>
     <div class="dlg-actions">
-      <button class="ghost" onclick="document.getElementById('visionNoteDlg').close()">关闭</button>
-      <button class="primary" id="visionSubmitBtn" onclick="submitVisionNote()">本地 AI 提炼并写入 Obsidian</button>
+      <button class="ghost" data-click="__closeDialog" data-a0="visionNoteDlg">关闭</button>
+      <button class="primary" id="visionSubmitBtn" data-click="submitVisionNote">本地 AI 提炼并写入 Obsidian</button>
     </div>
   </dialog>
 
@@ -664,9 +664,9 @@
     <textarea id="feynmanAiAnswer" aria-label="费曼考题答案" rows="3" placeholder="合上笔记，用你自己的大白话回答上面的问题…" style="width:100%; margin-bottom:10px;"></textarea>
     <div id="feynmanAiGradeBox" style="display:none; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--surface-2); font-size:12.5px; line-height:1.6; margin-bottom:10px;"></div>
     <div class="dlg-actions">
-      <button class="ghost" onclick="regenFeynmanQuiz()">换一题</button>
-      <button class="ghost" onclick="document.getElementById('feynmanAiDlg').close()">关闭</button>
-      <button class="primary" id="feynmanGradeBtn" onclick="submitFeynmanGrade()">提交本地 AI 批改</button>
+      <button class="ghost" data-click="regenFeynmanQuiz">换一题</button>
+      <button class="ghost" data-click="__closeDialog" data-a0="feynmanAiDlg">关闭</button>
+      <button class="primary" id="feynmanGradeBtn" data-click="submitFeynmanGrade">提交本地 AI 批改</button>
     </div>
   </dialog>
 
@@ -680,8 +680,8 @@
       <div id="healthErrList" style="font-size:11.5px; max-height:130px; overflow:auto; padding:8px; border-radius:8px; background:var(--surface-2); border:1px solid var(--line);"></div>
     </div>
     <div class="dlg-actions">
-      <button class="ghost" onclick="refreshHealthModal()">↻ 刷新检测</button>
-      <button class="primary" onclick="document.getElementById('healthDlg').close()">关闭</button>
+      <button class="ghost" data-click="refreshHealthModal">↻ 刷新检测</button>
+      <button class="primary" data-click="__closeDialog" data-a0="healthDlg">关闭</button>
     </div>
   </dialog>
 
@@ -710,8 +710,8 @@
       </div>
     </div>
     <div class="dlg-actions">
-      <button class="ghost" onclick="document.getElementById('obsidianDlg').close()">取消</button>
-      <button class="primary" onclick="saveObsidianConfig()">保存并立即同步</button>
+      <button class="ghost" data-click="__closeDialog" data-a0="obsidianDlg">取消</button>
+      <button class="primary" data-click="saveObsidianConfig">保存并立即同步</button>
     </div>
   </dialog>
 
@@ -758,7 +758,7 @@
       <input id="cmpResume" placeholder="例：D:\notes\ch3.md 或 https://..." />
     </div>
     <div class="dlg-actions">
-      <button class="ghost" onclick="document.getElementById('completeDlg').close()">取消</button>
+      <button class="ghost" data-click="__closeDialog" data-a0="completeDlg">取消</button>
       <button class="primary" id="cmpSubmit">确认结算</button>
     </div>
   </dialog>
@@ -789,7 +789,7 @@
       <button class="icon-btn" id="adjBtn" style="white-space:nowrap">记录</button>
     </div>
     <div class="dlg-actions">
-      <button class="ghost" onclick="document.getElementById('profileDlg').close()">取消</button>
+      <button class="ghost" data-click="__closeDialog" data-a0="profileDlg">取消</button>
       <button class="primary" id="pfSave">保存配置</button>
     </div>
   </dialog>
@@ -821,10 +821,10 @@
       <option value="strict">硬核（额度耗尽拦截）</option>
     </select>
     <div class="dlg-actions">
-      <button class="ghost" onclick="exportSystemTemplate()">导出剧本</button>
-      <button class="ghost" onclick="importSystemTemplate()">导入剧本</button>
+      <button class="ghost" data-click="exportSystemTemplate">导出剧本</button>
+      <button class="ghost" data-click="importSystemTemplate">导入剧本</button>
       <span style="flex:1"></span>
-      <button class="ghost" onclick="document.getElementById('awakenDlg').close()">稍后</button>
+      <button class="ghost" data-click="__closeDialog" data-a0="awakenDlg">稍后</button>
       <button class="primary" id="awSubmit">激活系统</button>
     </div>
   </dialog>
@@ -839,7 +839,7 @@
       <canvas id="cardCanvas" width="640" height="820" style="width:100%; max-width:340px; border-radius:10px; border:1px solid var(--hairline);"></canvas>
     </div>
     <div class="dlg-actions">
-      <button class="ghost" onclick="document.getElementById('shareCardDlg').close()">关闭</button>
+      <button class="ghost" data-click="__closeDialog" data-a0="shareCardDlg">关闭</button>
       <button class="primary" id="cardDownloadBtn">下载高清 PNG</button>
     </div>
   </dialog>
@@ -874,7 +874,7 @@
       <input id="qeResume" placeholder="例：D:\notes\ch2.md 或 https://..." />
     </div>
     <div class="dlg-actions">
-      <button class="ghost" onclick="document.getElementById('questEditorDlg').close()">取消</button>
+      <button class="ghost" data-click="__closeDialog" data-a0="questEditorDlg">取消</button>
       <button class="primary" id="qeSave">保存</button>
     </div>
   </dialog>
@@ -890,7 +890,7 @@
     <label for="trSteps">关键节点（每行 1 个，共 3–5 个）</label>
     <textarea id="trSteps" placeholder="完成核心架构设计与原型&#10;攻克最难的底层模块并跑通测试&#10;完成真实环境发布与复盘"></textarea>
     <div class="dlg-actions">
-      <button class="ghost" onclick="document.getElementById('trialDlg').close()">取消</button>
+      <button class="ghost" data-click="__closeDialog" data-a0="trialDlg">取消</button>
       <button class="primary" id="trSave">立下试炼</button>
     </div>
   </dialog>
@@ -901,7 +901,7 @@
     <div class="muted" id="ledgerMeta">加载中…</div>
     <div id="ledgerEvents" style="max-height:320px; overflow:auto; margin-top:12px;"></div>
     <div class="dlg-actions">
-      <button class="primary" onclick="document.getElementById('ledgerDlg').close()">关闭</button>
+      <button class="primary" data-click="__closeDialog" data-a0="ledgerDlg">关闭</button>
     </div>
   </dialog>
 
@@ -910,16 +910,16 @@
     <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
       <h3 style="margin:0; font-size:16px;">终端与白名单控制中心</h3>
       <div style="display:flex; gap:6px;">
-        <button class="icon-btn" id="tabAppsBtn" onclick="switchDevTab('apps')">应用白名单</button>
-        <button class="icon-btn" id="tabWatchBtn" onclick="switchDevTab('watch')">手表体征</button>
-        <button class="icon-btn" id="tabMobileBtn" onclick="switchDevTab('mobile')">手机与配对</button>
+        <button class="icon-btn" id="tabAppsBtn" data-click="switchDevTab" data-a0="apps">应用白名单</button>
+        <button class="icon-btn" id="tabWatchBtn" data-click="switchDevTab" data-a0="watch">手表体征</button>
+        <button class="icon-btn" id="tabMobileBtn" data-click="switchDevTab" data-a0="mobile">手机与配对</button>
       </div>
     </div>
     <div id="devTabApps" style="max-height:360px; overflow:auto;"></div>
     <div id="devTabWatch" style="display:none; max-height:360px; overflow:auto;"></div>
     <div id="devTabMobile" style="display:none; max-height:360px; overflow:auto;"></div>
     <div class="dlg-actions">
-      <button class="primary" onclick="document.getElementById('devicesDlg').close()">关闭</button>
+      <button class="primary" data-click="__closeDialog" data-a0="devicesDlg">关闭</button>
     </div>
   </dialog>
 
@@ -934,7 +934,7 @@
     </div>
     <div id="aiSuggestList" style="margin-top:14px;"></div>
     <div class="dlg-actions">
-      <button class="ghost" onclick="document.getElementById('aiDecomposeDlg').close()">关闭</button>
+      <button class="ghost" data-click="__closeDialog" data-a0="aiDecomposeDlg">关闭</button>
     </div>
   </dialog>
 

@@ -466,7 +466,7 @@ export function createEvolutionEngine({
         }
         if (changed) GROWTH.saveQuests(q);
       } catch (error) {
-        log('EVOLUTION-CONTRACT-ARCHIVE', error.message || String(error));
+        console.warn('[evolution-contract-archive]', error.message || String(error));
       }
     }
 

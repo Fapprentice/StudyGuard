@@ -29,6 +29,21 @@ export function openStateDb(dbPath) {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_state_events_kind_id ON state_events(kind, id DESC);
+    CREATE VIRTUAL TABLE IF NOT EXISTS fts_docs USING fts5(
+      doc_id UNINDEXED,
+      kind UNINDEXED,
+      title,
+      body,
+      tokenize = 'unicode61'
+    );
+    CREATE TABLE IF NOT EXISTS embeddings (
+      id TEXT PRIMARY KEY,
+      model TEXT NOT NULL,
+      text_hash TEXT NOT NULL,
+      vector_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);
   `);
 
   const getStmt = db.prepare('SELECT value_json FROM kv_store WHERE key = ?');
@@ -40,6 +55,29 @@ export function openStateDb(dbPath) {
   const insertEventStmt = db.prepare('INSERT INTO state_events (kind, payload_json, created_at) VALUES (?, ?, ?)');
   const listEventsStmt = db.prepare('SELECT id, kind, payload_json, created_at FROM state_events WHERE kind = ? ORDER BY id DESC LIMIT ?');
   const listAllEventsStmt = db.prepare('SELECT id, kind, payload_json, created_at FROM state_events ORDER BY id DESC LIMIT ?');
+  const deleteFtsStmt = db.prepare('DELETE FROM fts_docs WHERE doc_id = ?');
+  const insertFtsStmt = db.prepare('INSERT INTO fts_docs (doc_id, kind, title, body) VALUES (?, ?, ?, ?)');
+  const searchFtsAllStmt = db.prepare(
+    'SELECT doc_id, kind, title, body, bm25(fts_docs) AS rank FROM fts_docs WHERE fts_docs MATCH ? ORDER BY rank ASC LIMIT ?'
+  );
+  const searchFtsKindStmt = db.prepare(
+    'SELECT doc_id, kind, title, body, bm25(fts_docs) AS rank FROM fts_docs WHERE fts_docs MATCH ? AND kind = ? ORDER BY rank ASC LIMIT ?'
+  );
+  const setEmbeddingStmt = db.prepare(`
+    INSERT INTO embeddings (id, model, text_hash, vector_json, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      model = excluded.model,
+      text_hash = excluded.text_hash,
+      vector_json = excluded.vector_json,
+      updated_at = excluded.updated_at
+  `);
+  const getEmbeddingStmt = db.prepare('SELECT id, model, text_hash, vector_json, updated_at FROM embeddings WHERE id = ?');
+  const listEmbeddingsStmt = db.prepare('SELECT id, model, text_hash, vector_json, updated_at FROM embeddings');
+  const listEmbeddingsByModelStmt = db.prepare('SELECT id, model, text_hash, vector_json, updated_at FROM embeddings WHERE model = ?');
+  const countKvStmt = db.prepare('SELECT COUNT(*) AS n FROM kv_store');
+  const countEventsStmt = db.prepare('SELECT COUNT(*) AS n FROM state_events');
+  const countFtsStmt = db.prepare('SELECT COUNT(*) AS n FROM fts_docs');
+  const countEmbStmt = db.prepare('SELECT COUNT(*) AS n FROM embeddings');
 
   function assertKey(key) {
     if (typeof key !== 'string' || !key.trim()) throw new TypeError('State key must be a non-empty string');
@@ -109,9 +147,111 @@ export function openStateDb(dbPath) {
     return imported;
   }
 
+  function buildFtsQuery(rawQuery) {
+    const terms = String(rawQuery || '')
+      .replace(/["'*()[\]{}^~:\\/+-]/g, ' ')
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2)
+      .slice(0, 12);
+    if (!terms.length) return '';
+    return terms.map((t) => `"${t}"`).join(' OR ');
+  }
+
+  function upsertSearchDoc(id, { kind = 'artifact', title = '', body = '' } = {}) {
+    assertKey(id);
+    const k = String(kind || 'artifact').trim() || 'artifact';
+    deleteFtsStmt.run(id);
+    insertFtsStmt.run(id, k, String(title || ''), String(body || ''));
+  }
+
+  function deleteSearchDoc(id) {
+    assertKey(id);
+    deleteFtsStmt.run(id);
+  }
+
+  function searchDocs(query, { kind = '', limit = 10 } = {}) {
+    const ftsQuery = buildFtsQuery(query);
+    if (!ftsQuery) return [];
+    const lim = Math.max(1, Math.min(100, Number(limit) || 10));
+    const rows = kind
+      ? searchFtsKindStmt.all(ftsQuery, String(kind), lim)
+      : searchFtsAllStmt.all(ftsQuery, lim);
+    return rows.map((r) => ({
+      id: r.doc_id,
+      kind: r.kind,
+      title: r.title,
+      body: r.body,
+      rank: Number(r.rank),
+    }));
+  }
+
+  function setEmbedding(id, { model, textHash, vector } = {}) {
+    assertKey(id);
+    if (typeof model !== 'string' || !model.trim()) throw new TypeError('Embedding model must be a non-empty string');
+    if (typeof textHash !== 'string' || !textHash.trim()) throw new TypeError('Embedding textHash must be a non-empty string');
+    if (!Array.isArray(vector) || vector.length === 0 || !vector.every((v) => Number.isFinite(Number(v)))) {
+      throw new TypeError('Embedding vector must be a non-empty array of finite numbers');
+    }
+    const cleanVec = vector.map((v) => Number(v));
+    setEmbeddingStmt.run(id, model.trim(), textHash.trim(), JSON.stringify(cleanVec), new Date().toISOString());
+  }
+
+  function getEmbedding(id, { model = '', textHash = '' } = {}) {
+    assertKey(id);
+    const row = getEmbeddingStmt.get(id);
+    if (!row) return null;
+    if (model && row.model !== model) return null;
+    if (textHash && row.text_hash !== textHash) return null;
+    return {
+      id: row.id,
+      model: row.model,
+      textHash: row.text_hash,
+      vector: JSON.parse(row.vector_json),
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function listEmbeddings({ model = '' } = {}) {
+    const rows = model ? listEmbeddingsByModelStmt.all(String(model)) : listEmbeddingsStmt.all();
+    return rows.map((r) => ({
+      id: r.id,
+      model: r.model,
+      textHash: r.text_hash,
+      vector: JSON.parse(r.vector_json),
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  function stats() {
+    return {
+      kvCount: Number(countKvStmt.get().n || 0),
+      eventCount: Number(countEventsStmt.get().n || 0),
+      ftsCount: Number(countFtsStmt.get().n || 0),
+      embeddingCount: Number(countEmbStmt.get().n || 0),
+    };
+  }
+
   function close() {
     db.close();
   }
 
-  return { db, getJson, setJson, deleteKey, appendEvent, listEvents, transaction, importJsonFiles, close };
+  return {
+    db,
+    getJson,
+    setJson,
+    deleteKey,
+    appendEvent,
+    listEvents,
+    transaction,
+    importJsonFiles,
+    upsertSearchDoc,
+    deleteSearchDoc,
+    searchDocs,
+    setEmbedding,
+    getEmbedding,
+    listEmbeddings,
+    stats,
+    close,
+  };
 }

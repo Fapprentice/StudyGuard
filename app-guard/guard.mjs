@@ -85,6 +85,8 @@ import { createLearningPath } from './learning-path.mjs';
 import { gradeFeynmanOffline } from './causal-insights.mjs';
 // StudyGuard 3.0 个人成长核心：宿主档案 + 多维属性 + 三类任务流
 import { createGrowthEngine, isSubstantiveNote } from './growth.mjs';
+// StudyGuard 4.0 原生 SQLite WAL 事务状态库（FTS5 + Embedding 缓存）
+import { openStateDb } from './state-db.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -474,9 +476,19 @@ const WATCH = createWatchSync({
   log: (...a) => log(...a),
 });
 
+const STATE_DB = openStateDb(path.join(DATA_DIR, 'state.sqlite'));
+try {
+  if (STATE_DB.stats().kvCount === 0) {
+    STATE_DB.importJsonFiles(DATA_DIR);
+  }
+} catch (err) {
+  log('STATE-DB-INIT', '', (err && err.message) || String(err));
+}
+
 const GROWTH = createGrowthEngine({
   dataDir: DATA_DIR,
   log: (...a) => log(...a),
+  stateDb: STATE_DB,
 });
 const LEARNING_PATH = createLearningPath(DATA_DIR);
 
@@ -1036,7 +1048,7 @@ const EVOLUTION = createEvolutionEngine({
   GROWTH,
   getStudySecToday: () => {
     try {
-      const vt = VALIDTIME && typeof VALIDTIME.summary === 'function' ? VALIDTIME.summary() : null;
+      const vt = VALIDT && typeof VALIDT.summary === 'function' ? VALIDT.summary() : null;
       if (vt && Number.isFinite(Number(vt.validMinutes))) return Math.round(Number(vt.validMinutes) * 60);
     } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     const qSum = QUOTA2 && typeof QUOTA2.summary === 'function' ? QUOTA2.summary() : null;
@@ -5306,7 +5318,7 @@ function startUi(port) {
     return h;
   }
 
-  const HOST3_CSP = "default-src 'self'; script-src 'self'; script-src-elem 'self'; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
+  const HOST3_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
   const HUD_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
 
   const server = http.createServer(async (req, res) => {
@@ -6636,7 +6648,8 @@ function setPause(m) {
   console.log(`已暂停计费 ${m} 分钟。`);
 }
 
-const { idx, val } = cliArgs(process.argv.slice(2));
+const args = process.argv.slice(2);
+const { idx, val } = cliArgs(args);
 
 // ---------- 单例 ----------
 //
@@ -6686,6 +6699,7 @@ function acquireGuardLock(port, mode) {
     try { OBSIDIAN.stopWatcher(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     try { if (typeof QUOTA2.flush === 'function') QUOTA2.flush(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     try { if (typeof VALIDT.flush === 'function') VALIDT.flush(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+    try { STATE_DB.close(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     drop();
   };
   process.on('exit', gracefulStop);

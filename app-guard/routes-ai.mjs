@@ -2,6 +2,8 @@ import { chatText } from './pagebrain.mjs';
 import { computeCausalInsights, gradeFeynmanOffline } from './causal-insights.mjs';
 import { diagnoseKnowledgeBlindspots, draftStudyNoteFromContext, explainSelectionToNote, extractVisionNote, generateDynamicAdventure, generateEpiphanyQuest, generateFeynmanQuiz, generatePersonaBriefing, generateRelapseIcebreaker, gradeFeynmanAnswer, proposeAdaptiveTuning, suggestSemanticLinks, summarizeLocalChangeTrace } from './local-ai.mjs';
 
+import { existsSync, statSync, readFileSync, appendFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { sendJson } from './http-utils.mjs';
 

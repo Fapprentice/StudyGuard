@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { TOOLS, validate, manifest, levelAllowed, scrub, tokenOk } from './agent.mjs';
@@ -198,6 +198,27 @@ test('state-db: native SQLite WAL transactions, rollback, JSON import, and fail-
     const imported = store.importJsonFiles(dir, ['monthly']);
     assert.deepEqual(imported, ['monthly']);
     assert.deepEqual(store.getJson('monthly'), { remainMin: 88 });
+
+    // FTS5 全文索引与安全查询
+    assert.throws(() => store.upsertSearchDoc('', { title: 'bad' }), TypeError);
+    store.upsertSearchDoc('doc1', { kind: 'artifact', title: 'SQLite WAL 架构', body: '使用 FTS5 加速本地全文检索' });
+    store.upsertSearchDoc('doc2', { kind: 'artifact', title: 'Rust 所有权', body: '借用检查器与生命周期' });
+    const ftsHits = store.searchDocs('SQLite "FTS5" + WAL');
+    assert.equal(ftsHits.length, 1);
+    assert.equal(ftsHits[0].id, 'doc1');
+
+    // Embedding 向量持久化缓存与 fail-fast
+    assert.throws(() => store.setEmbedding('doc1', { model: '', textHash: 'h1', vector: [1, 0] }), TypeError);
+    assert.throws(() => store.setEmbedding('doc1', { model: 'nomic', textHash: 'h1', vector: [] }), TypeError);
+    assert.throws(() => store.setEmbedding('doc1', { model: 'nomic', textHash: 'h1', vector: [NaN] }), TypeError);
+    store.setEmbedding('doc1', { model: 'nomic-embed', textHash: 'sha1', vector: [0.8, 0.2, 0] });
+    const cachedEmb = store.getEmbedding('doc1', { model: 'nomic-embed', textHash: 'sha1' });
+    assert.deepEqual(cachedEmb.vector, [0.8, 0.2, 0]);
+    assert.equal(store.getEmbedding('doc1', { model: 'other-model' }), null);
+    assert.equal(store.listEmbeddings({ model: 'nomic-embed' }).length, 1);
+
+    const st = store.stats();
+    assert.ok(st.kvCount >= 2 && st.eventCount >= 1 && st.ftsCount === 2 && st.embeddingCount === 1);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -231,7 +252,53 @@ test('growth: FSRS-6 rating recall wiring and hybrid embedding memory retrieval'
     assert.equal(hits.length, 1);
     assert.equal(hits[0].id, c1.artifact.id);
     assert.ok(hits[0].rrfScore > 0);
+    // 通过 stateDb 持久化 Embedding 缓存召回（无需直接写入 quests.json）
+    const db2 = openStateDb(path.join(dir, 'state.sqlite'));
+    try {
+      const g2 = createGrowthEngine({ dataDir: dir, stateDb: db2 });
+      const q2 = g2.createQuest({ kind: 'main', title: '理解 QUIC 连接迁移', attrId: 'craft' });
+      const c2 = g2.completeQuest(q2.id, {
+        evidenceType: 'artifact',
+        note: '整理了 Connection ID 路由与弱网切换机制',
+        sessionValidSec: 600,
+      });
+      assert.equal(c2.ok, true);
+      db2.setEmbedding(c2.artifact.id, { model: 'bge-small', textHash: 'h2', vector: [0, 0.99, 0.1] });
+      const dbHits = g2.retrieveRelatedMemories('完全无关词', {
+        limit: 3,
+        queryEmbedding: [0, 1, 0],
+        model: 'bge-small',
+      });
+      assert.equal(dbHits.length, 1);
+      assert.equal(dbHits[0].id, c2.artifact.id);
+      assert.ok(db2.stats().ftsCount >= 1);
+    } finally {
+      db2.close();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('ui-csp: host3 and hud contain zero inline event handlers and strict script-src self', () => {
+  const host3Html = readFileSync(path.join(process.cwd(), 'app-guard/host3.html'), 'utf8');
+  const host3Js = readFileSync(path.join(process.cwd(), 'app-guard/ui-modules/host3-app.js'), 'utf8');
+  const hudHtml = readFileSync(path.join(process.cwd(), 'app-guard/hud.html'), 'utf8');
+  const guardSrc = readFileSync(path.join(process.cwd(), 'app-guard/guard.mjs'), 'utf8');
+  const inlineHandlerRe = /\bon(click|change|input|submit|keydown)=/i;
+  assert.equal(inlineHandlerRe.test(host3Html), false, 'host3.html must not contain inline on*= handlers');
+  assert.equal(inlineHandlerRe.test(host3Js), false, 'host3-app.js must not contain inline on*= handlers');
+  assert.equal(inlineHandlerRe.test(hudHtml), false, 'hud.html must not contain inline on*= handlers');
+  assert.equal(guardSrc.includes("script-src-attr 'unsafe-inline'"), false, 'HOST3_CSP must not allow unsafe-inline script attributes');
+});
+
+test('electron-hardening: main.js uses utilityProcess without ELECTRON_RUN_AS_NODE and defines quotaMode', () => {
+  const mainSrc = readFileSync(path.join(process.cwd(), 'main.js'), 'utf8');
+  const pkg = JSON.parse(readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+  assert.equal(mainSrc.includes('utilityProcess.fork('), true);
+  assert.equal(mainSrc.includes("ELECTRON_RUN_AS_NODE: '1'"), false);
+  assert.equal(/\bconst\s+quotaMode\s*=/.test(mainSrc), true);
+  assert.equal(pkg.build.electronFuses.runAsNode, false);
+  assert.equal(pkg.build.electronFuses.enableNodeOptionsEnvironmentVariable, false);
+  assert.equal(pkg.build.electronFuses.enableNodeCliInspectArguments, false);
 });

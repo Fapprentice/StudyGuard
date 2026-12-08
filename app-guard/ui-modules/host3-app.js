@@ -94,14 +94,14 @@
         const cands = r.state.candidates || [];
         const comps = r.state.comparisons || [];
         const starterHtml = cands.length >= 2
-          ? `<div style="border:1px dashed var(--line);border-radius:9px;padding:9px;margin-bottom:8px;font-size:12px;"><strong>双方向短实践对比（15–25 分钟同尺小样）</strong><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px;margin:7px 0;"><select id="lpCompA">${cands.map((c, idx) => `<option value="${esc(c.id)}" ${idx === 0 ? 'selected' : ''}>A: ${esc(c.title)}</option>`).join('')}</select><select id="lpCompB">${cands.map((c, idx) => `<option value="${esc(c.id)}" ${idx === 1 ? 'selected' : ''}>B: ${esc(c.title)}</option>`).join('')}</select><input id="lpCompMin" type="number" min="15" max="25" value="20" placeholder="小样分钟(15-25)" /><input id="lpCompTaskA" placeholder="方向 A 小样任务" /><input id="lpCompTaskB" placeholder="方向 B 小样任务" /></div><button onclick="startLearningComparison()">发起双方向小样对比</button></div>`
+          ? `<div style="border:1px dashed var(--line);border-radius:9px;padding:9px;margin-bottom:8px;font-size:12px;"><strong>双方向短实践对比（15–25 分钟同尺小样）</strong><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px;margin:7px 0;"><select id="lpCompA">${cands.map((c, idx) => `<option value="${esc(c.id)}" ${idx === 0 ? 'selected' : ''}>A: ${esc(c.title)}</option>`).join('')}</select><select id="lpCompB">${cands.map((c, idx) => `<option value="${esc(c.id)}" ${idx === 1 ? 'selected' : ''}>B: ${esc(c.title)}</option>`).join('')}</select><input id="lpCompMin" type="number" min="15" max="25" value="20" placeholder="小样分钟(15-25)" /><input id="lpCompTaskA" placeholder="方向 A 小样任务" /><input id="lpCompTaskB" placeholder="方向 B 小样任务" /></div><button data-click="startLearningComparison">发起双方向小样对比</button></div>`
           : '';
         const listHtml = comps.slice(0, 3).map((comp) => {
           const slotRow = (slot, info, res) => {
             if (res) {
               return `<div class="muted" style="font-size:11.5px;margin-top:4px;">${slot}（${esc(info.title)}）：${res.completed ? '已完成' : '未完成'} · ${res.actualMinutes} 分钟 · ${esc(res.assistMode)} · ${res.canExplain ? '可独立解释' : '暂难独立解释'} · ${res.wantContinue ? '愿意继续' : '暂不想继续'}</div>`;
             }
-            return `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:5px;font-size:11.5px;"><span>${slot}（${esc(info.title)} · ${esc(info.task)}）：</span><label><input id="lpCRDone-${esc(comp.id)}-${slot}" type="checkbox" style="width:auto;" checked>完成</label><label><input id="lpCRExplain-${esc(comp.id)}-${slot}" type="checkbox" style="width:auto;" checked>能独立解释</label><label><input id="lpCRCont-${esc(comp.id)}-${slot}" type="checkbox" style="width:auto;" checked>想继续</label><input id="lpCRMin-${esc(comp.id)}-${slot}" type="number" min="1" max="120" value="${info.minutes}" style="width:68px;" /><select id="lpCRAssist-${esc(comp.id)}-${slot}"><option value="independent">独立</option><option value="reference">查资料</option><option value="ai_assisted">AI提示</option></select><button onclick="recordComparisonSlot('${esc(comp.id)}','${slot}')">提交${slot}</button></div>`;
+            return `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:5px;font-size:11.5px;"><span>${slot}（${esc(info.title)} · ${esc(info.task)}）：</span><label><input id="lpCRDone-${esc(comp.id)}-${slot}" type="checkbox" style="width:auto;" checked>完成</label><label><input id="lpCRExplain-${esc(comp.id)}-${slot}" type="checkbox" style="width:auto;" checked>能独立解释</label><label><input id="lpCRCont-${esc(comp.id)}-${slot}" type="checkbox" style="width:auto;" checked>想继续</label><input id="lpCRMin-${esc(comp.id)}-${slot}" type="number" min="1" max="120" value="${info.minutes}" style="width:68px;" /><select id="lpCRAssist-${esc(comp.id)}-${slot}"><option value="independent">独立</option><option value="reference">查资料</option><option value="ai_assisted">AI提示</option></select><button data-click="recordComparisonSlot" data-a0="${esc(comp.id)}" data-a1="${slot}">提交${slot}</button></div>`;
           };
           return `<article style="border:1px solid var(--line);border-radius:9px;padding:9px;margin-bottom:6px;font-size:12px;"><div><strong>小样对比：${esc(comp.candidateA.title)} vs ${esc(comp.candidateB.title)}</strong> <span class="pill">${comp.status === 'completed' ? '已完成' : '进行中'}</span></div>${slotRow('A', comp.candidateA, comp.results?.A)}${slotRow('B', comp.candidateB, comp.results?.B)}${comp.summary ? `<div style="margin-top:6px;color:var(--accent);">${esc(comp.summary)}</div>` : ''}</article>`;
         }).join('');
@@ -111,7 +111,7 @@
       if (srcEl) {
         const srcs = r.state.signalSources || [];
         srcEl.innerHTML = srcs.length
-          ? srcs.map((s) => `<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:11.5px;padding:4px 0;border-top:1px solid var(--line);"><div><strong>${esc(s.label)}</strong> [${esc(s.kind)} · ${esc(s.jurisdiction)}] · 状态：<span class="pill">${esc(s.lastStatus)}</span>${s.lastCheckedAt ? ` · 上次核验 ${esc(s.lastCheckedAt.slice(0, 16).replace('T', ' '))}` : ''}${s.lastError ? ` · 错误：${esc(s.lastError)}` : ''}</div><button class="ghost" onclick="removeSignalSource('${esc(s.id)}')">移除</button></div>`).join('')
+          ? srcs.map((s) => `<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:11.5px;padding:4px 0;border-top:1px solid var(--line);"><div><strong>${esc(s.label)}</strong> [${esc(s.kind)} · ${esc(s.jurisdiction)}] · 状态：<span class="pill">${esc(s.lastStatus)}</span>${s.lastCheckedAt ? ` · 上次核验 ${esc(s.lastCheckedAt.slice(0, 16).replace('T', ' '))}` : ''}${s.lastError ? ` · 错误：${esc(s.lastError)}` : ''}</div><button class="ghost" data-click="removeSignalSource" data-a0="${esc(s.id)}">移除</button></div>`).join('')
           : '<div class="muted" style="font-size:11.5px;">暂无订阅源；添加后可一键核验 GitHub Releases 或公开 RSS/Atom 公告。</div>';
       }
       const stageText = { profile: canAnalyze ? '可开始分析' : `还缺 ${r.readiness.missing.length} 项资料`, analysis: '可开始分析', 'choose-direction': '等待确认方向', active: '方向已确认 · 执行中' };
@@ -123,21 +123,21 @@
         const demandSignals = c.demandSignals.length
           ? `<p class="muted" style="font-size:11px;">待核实的技术/政策信号：${esc(c.demandSignals.join('；'))}</p>`
           : '';
-        return `<article style="border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0;"><strong>${esc(c.title)}</strong><p class="muted" style="font-size:12px;">${esc(c.summary)}</p><p class="muted" style="font-size:11px;">模型自评把握度（非统计概率）：${confidenceLabels[c.confidence]}</p><div style="font-size:12px;">${(c.rationale || []).map((x) => `<div>• ${esc(x)}</div>`).join('')}</div>${demandSignals}<p class="muted" style="font-size:11px;">待验证风险：${esc((c.risks || []).join('；'))}</p><p style="font-size:12px;">首个验证项目：${esc((c.firstProjects || []).join('；'))}</p><button onclick="chooseLearningDirection('${esc(c.id)}')">确认选择此方向</button></article>`;
+        return `<article style="border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0;"><strong>${esc(c.title)}</strong><p class="muted" style="font-size:12px;">${esc(c.summary)}</p><p class="muted" style="font-size:11px;">模型自评把握度（非统计概率）：${confidenceLabels[c.confidence]}</p><div style="font-size:12px;">${(c.rationale || []).map((x) => `<div>• ${esc(x)}</div>`).join('')}</div>${demandSignals}<p class="muted" style="font-size:11px;">待验证风险：${esc((c.risks || []).join('；'))}</p><p style="font-size:12px;">首个验证项目：${esc((c.firstProjects || []).join('；'))}</p><button data-click="chooseLearningDirection" data-a0="${esc(c.id)}">确认选择此方向</button></article>`;
       }).join('');
       if (r.state.review) document.getElementById('learningDirection').insertAdjacentHTML('afterbegin', `<aside class="pill" style="display:block;white-space:normal;margin:8px 0;">云端复核：${esc(r.state.review.review)}<br>核验项：${esc((r.state.review.checks || []).join('；'))}</aside>`);
-      document.getElementById('learningTasks').innerHTML = (r.state.tasks || []).map((t) => `<article style="border:1px solid var(--line);border-radius:9px;padding:9px;font-size:12px;"><strong>${esc(t.title)}</strong> · ${t.minutes} 分钟 <span class="pill">${esc(t.status)}</span>${t.promptLevel ? ` <span class="pill">${esc(promptLevelLabels[t.promptLevel] || t.promptLevel)}</span>` : ''}${t.masteryState ? ` <span class="pill">${esc(masteryLabels[t.masteryState] || t.masteryState)}</span>` : ''}<div>交付：${esc(t.deliverable)}</div>${t.scheduleReason ? `<div class="muted">调度理由：${esc(t.scheduleReason)}</div>` : ''}<div class="muted">验收：${esc((t.rubric || []).join('；'))}</div>${t.source ? `<a href="${esc(t.source)}" target="_blank" rel="noreferrer">学习材料</a>` : ''}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;"><select id="lpResult-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的完成情况" required><option value="" disabled ${t.status === 'pending' ? 'selected' : ''}>选择完成情况</option><option value="completed" ${t.status === 'completed' ? 'selected' : ''}>完成</option><option value="partial" ${t.status === 'partial' ? 'selected' : ''}>部分完成</option><option value="blocked" ${t.status === 'blocked' ? 'selected' : ''}>受阻</option><option value="skipped" ${t.status === 'skipped' ? 'selected' : ''}>跳过</option></select><select id="lpAssist-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的工具与提示条件"><option value="independent" ${t.assistMode === 'independent' ? 'selected' : ''}>独立作答</option><option value="reference" ${t.assistMode === 'reference' ? 'selected' : ''}>允许查资料</option><option value="ai_assisted" ${t.assistMode === 'ai_assisted' ? 'selected' : ''}>用了 AI 提示</option><option value="unobserved" ${t.assistMode === 'unobserved' ? 'selected' : ''}>跳过/未观察</option></select><select id="lpMastery-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的掌握状态"><option value="" ${!t.masteryState ? 'selected' : ''}>自动判定掌握</option><option value="pending" ${t.masteryState === 'pending' ? 'selected' : ''}>待观察</option><option value="guided" ${t.masteryState === 'guided' ? 'selected' : ''}>需提示</option><option value="independent_pass" ${t.masteryState === 'independent_pass' ? 'selected' : ''}>独立通过</option><option value="transfer_pass" ${t.masteryState === 'transfer_pass' ? 'selected' : ''}>换题复测通过</option></select><input id="lpActualMin-${esc(t.id)}" type="number" min="1" max="360" style="width:92px;" aria-label="实际耗时分钟" placeholder="实际分钟" value="${t.actualMinutes || ''}" /><input id="lpDifficulty-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的难度、卡点或产出摘要" placeholder="产出/难度/卡点" /><button onclick="recordLearningOutcome('${esc(t.id)}')">记录反馈</button></div></article>`).join('');
+      document.getElementById('learningTasks').innerHTML = (r.state.tasks || []).map((t) => `<article style="border:1px solid var(--line);border-radius:9px;padding:9px;font-size:12px;"><strong>${esc(t.title)}</strong> · ${t.minutes} 分钟 <span class="pill">${esc(t.status)}</span>${t.promptLevel ? ` <span class="pill">${esc(promptLevelLabels[t.promptLevel] || t.promptLevel)}</span>` : ''}${t.masteryState ? ` <span class="pill">${esc(masteryLabels[t.masteryState] || t.masteryState)}</span>` : ''}<div>交付：${esc(t.deliverable)}</div>${t.scheduleReason ? `<div class="muted">调度理由：${esc(t.scheduleReason)}</div>` : ''}<div class="muted">验收：${esc((t.rubric || []).join('；'))}</div>${t.source ? `<a href="${esc(t.source)}" target="_blank" rel="noreferrer">学习材料</a>` : ''}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;"><select id="lpResult-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的完成情况" required><option value="" disabled ${t.status === 'pending' ? 'selected' : ''}>选择完成情况</option><option value="completed" ${t.status === 'completed' ? 'selected' : ''}>完成</option><option value="partial" ${t.status === 'partial' ? 'selected' : ''}>部分完成</option><option value="blocked" ${t.status === 'blocked' ? 'selected' : ''}>受阻</option><option value="skipped" ${t.status === 'skipped' ? 'selected' : ''}>跳过</option></select><select id="lpAssist-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的工具与提示条件"><option value="independent" ${t.assistMode === 'independent' ? 'selected' : ''}>独立作答</option><option value="reference" ${t.assistMode === 'reference' ? 'selected' : ''}>允许查资料</option><option value="ai_assisted" ${t.assistMode === 'ai_assisted' ? 'selected' : ''}>用了 AI 提示</option><option value="unobserved" ${t.assistMode === 'unobserved' ? 'selected' : ''}>跳过/未观察</option></select><select id="lpMastery-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的掌握状态"><option value="" ${!t.masteryState ? 'selected' : ''}>自动判定掌握</option><option value="pending" ${t.masteryState === 'pending' ? 'selected' : ''}>待观察</option><option value="guided" ${t.masteryState === 'guided' ? 'selected' : ''}>需提示</option><option value="independent_pass" ${t.masteryState === 'independent_pass' ? 'selected' : ''}>独立通过</option><option value="transfer_pass" ${t.masteryState === 'transfer_pass' ? 'selected' : ''}>换题复测通过</option></select><input id="lpActualMin-${esc(t.id)}" type="number" min="1" max="360" style="width:92px;" aria-label="实际耗时分钟" placeholder="实际分钟" value="${t.actualMinutes || ''}" /><input id="lpDifficulty-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的难度、卡点或产出摘要" placeholder="产出/难度/卡点" /><button data-click="recordLearningOutcome" data-a0="${esc(t.id)}">记录反馈</button></div></article>`).join('');
       document.getElementById('learningSignals').innerHTML = (r.state.signals || []).slice(-8).reverse().map((s) => `<div class="muted" style="font-size:11px;padding:4px 0;">[${esc(s.status)} · ${esc(s.jurisdiction)}] <a href="${esc(s.url)}" target="_blank" rel="noreferrer">${esc(s.title)}</a> · ${esc(s.source)} ${s.effectiveAt ? '· 生效 ' + esc(s.effectiveAt) : ''}</div>`).join('');
     };
     window.saveLearningProfile = async () => {
       const r = await learningPathAction('/api/learning-path/profile', { method: 'POST', body: JSON.stringify({ profile: { interests: document.getElementById('lpInterests').value.split(/[，,、]/).map((x) => x.trim()).filter(Boolean), experience: document.getElementById('lpExperience').value, goal: document.getElementById('lpGoal').value, weeklyHours: document.getElementById('lpHours').value, constraints: document.getElementById('lpConstraints').value, region: document.getElementById('lpRegion').value } }) });
       showToast(r.ok ? (r.readiness.ready ? '档案完整，可以开始方向分析' : `已保存，还缺：${r.readiness.missing.join('、')}`) : r.error);
-      await loadLearningPath();
+      await window.loadLearningPath();
     };
-    window.analyzeLearningDirections = async () => { const r = await learningPathAction('/api/learning-path/analyze', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('本地模型已生成方向候选'); await loadLearningPath(); };
-    window.reviewLearningDirections = async () => { const consent = document.getElementById('lpCloudConsent'); if (!consent.checked) return showToast('请勾选本次云端复核授权'); consent.checked = false; syncLearningReviewButton(); const r = await learningPathAction('/api/learning-path/review', { method: 'POST', body: JSON.stringify({ consent: true }) }); if (!r.ok) return showToast(r.error); const counts = r.state?.review?.evidence?.redactions || {}; const total = Object.values(counts).reduce((sum, value) => sum + Number(value), 0); showToast(`云端复核完成，已自动脱敏 ${total} 项；请留意未标记姓名可能漏识别`); await loadLearningPath(); };
-    window.chooseLearningDirection = async (id) => { const r = await learningPathAction('/api/learning-path/choose', { method: 'POST', body: JSON.stringify({ id }) }); if (!r.ok) return showToast(r.error); showToast('方向已确认，可以生成本周任务'); await loadLearningPath(); };
-    window.rollbackLearningDirection = async () => { const r = await learningPathAction('/api/learning-path/rollback', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('已恢复上一方向与任务计划'); await loadLearningPath(); };
+    window.analyzeLearningDirections = async () => { const r = await learningPathAction('/api/learning-path/analyze', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('本地模型已生成方向候选'); await window.loadLearningPath(); };
+    window.reviewLearningDirections = async () => { const consent = document.getElementById('lpCloudConsent'); if (!consent.checked) return showToast('请勾选本次云端复核授权'); consent.checked = false; syncLearningReviewButton(); const r = await learningPathAction('/api/learning-path/review', { method: 'POST', body: JSON.stringify({ consent: true }) }); if (!r.ok) return showToast(r.error); const counts = r.state?.review?.evidence?.redactions || {}; const total = Object.values(counts).reduce((sum, value) => sum + Number(value), 0); showToast(`云端复核完成，已自动脱敏 ${total} 项；请留意未标记姓名可能漏识别`); await window.loadLearningPath(); };
+    window.chooseLearningDirection = async (id) => { const r = await learningPathAction('/api/learning-path/choose', { method: 'POST', body: JSON.stringify({ id }) }); if (!r.ok) return showToast(r.error); showToast('方向已确认，可以生成本周任务'); await window.loadLearningPath(); };
+    window.rollbackLearningDirection = async () => { const r = await learningPathAction('/api/learning-path/rollback', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('已恢复上一方向与任务计划'); await window.loadLearningPath(); };
     window.generateLearningTasks = async () => {
       const button = document.getElementById('lpTasksBtn');
       if (button.disabled) return;
@@ -149,7 +149,7 @@
         const r = await learningPathAction('/api/learning-path/tasks', { method: 'POST', body: '{}' });
         if (!r.ok) return showToast(r.error);
         showToast('已根据方向和近期完成反馈生成任务');
-        await loadLearningPath();
+        await window.loadLearningPath();
       } finally {
         button.textContent = label;
         button.disabled = !learningPathState.direction;
@@ -170,9 +170,9 @@
       const r = await learningPathAction('/api/learning-path/outcome', { method: 'POST', body: JSON.stringify(payload) });
       if (!r.ok) return showToast(r.error);
       showToast('反馈已记录；仅后续未开始任务会据此调整');
-      await loadLearningPath();
+      await window.loadLearningPath();
     };
-    window.addLearningSignal = async () => { const r = await learningPathAction('/api/learning-path/signals', { method: 'POST', body: JSON.stringify({ title: document.getElementById('lpSignalTitle').value, source: document.getElementById('lpSignalSource').value, url: document.getElementById('lpSignalUrl').value, jurisdiction: document.getElementById('lpSignalRegion').value, status: document.getElementById('lpSignalStatus').value, publishedAt: document.getElementById('lpSignalPublished').value, effectiveAt: document.getElementById('lpSignalEffective').value, summary: document.getElementById('lpSignalSummary').value }) }); if (!r.ok) return showToast(r.error); showToast('技术/政策信号已记录'); await loadLearningPath(); };
+    window.addLearningSignal = async () => { const r = await learningPathAction('/api/learning-path/signals', { method: 'POST', body: JSON.stringify({ title: document.getElementById('lpSignalTitle').value, source: document.getElementById('lpSignalSource').value, url: document.getElementById('lpSignalUrl').value, jurisdiction: document.getElementById('lpSignalRegion').value, status: document.getElementById('lpSignalStatus').value, publishedAt: document.getElementById('lpSignalPublished').value, effectiveAt: document.getElementById('lpSignalEffective').value, summary: document.getElementById('lpSignalSummary').value }) }); if (!r.ok) return showToast(r.error); showToast('技术/政策信号已记录'); await window.loadLearningPath(); };
     window.saveEvidenceSources = async () => {
       const r = await learningPathAction('/api/learning-path/evidence/sources', {
         method: 'POST',
@@ -186,13 +186,13 @@
       });
       if (!r.ok) return showToast(r.error);
       showToast('本地证据授权已更新（取消授权的来源已立即撤回）');
-      await loadLearningPath();
+      await window.loadLearningPath();
     };
     window.syncLocalEvidence = async () => {
       const r = await learningPathAction('/api/learning-path/evidence/sync', { method: 'POST', body: '{}' });
       if (!r.ok) return showToast(r.error);
       showToast(`已从已授权来源聚合 ${r.count} 条本地证据`);
-      await loadLearningPath();
+      await window.loadLearningPath();
     };
     window.startLearningComparison = async () => {
       const r = await learningPathAction('/api/learning-path/comparisons', {
@@ -207,7 +207,7 @@
       });
       if (!r.ok) return showToast(r.error);
       showToast('已创建双方向短实践小样对比');
-      await loadLearningPath();
+      await window.loadLearningPath();
     };
     window.recordComparisonSlot = async (comparisonId, slot) => {
       const r = await learningPathAction('/api/learning-path/comparisons/result', {
@@ -224,7 +224,7 @@
       });
       if (!r.ok) return showToast(r.error);
       showToast(`已记录方向 ${slot} 小样结果`);
-      await loadLearningPath();
+      await window.loadLearningPath();
     };
     window.addSignalSource = async () => {
       const r = await learningPathAction('/api/learning-path/signal-sources', {
@@ -239,13 +239,13 @@
       });
       if (!r.ok) return showToast(r.error);
       showToast('外部信号订阅源已保存');
-      await loadLearningPath();
+      await window.loadLearningPath();
     };
     window.removeSignalSource = async (id) => {
       const r = await learningPathAction('/api/learning-path/signal-sources/remove', { method: 'POST', body: JSON.stringify({ id }) });
       if (!r.ok) return showToast(r.error);
       showToast('已移除订阅源');
-      await loadLearningPath();
+      await window.loadLearningPath();
     };
     window.syncSignalSources = async () => {
       const r = await learningPathAction('/api/learning-path/signal-sources/sync', { method: 'POST', body: '{}' });
@@ -253,9 +253,9 @@
       const okCount = (r.results || []).filter((x) => x.ok).length;
       const errCount = (r.results || []).filter((x) => !x.ok).length;
       showToast(`外部源核验完成：成功 ${okCount}，失联/失败 ${errCount}`);
-      await loadLearningPath();
+      await window.loadLearningPath();
     };
-    window.resetLearningPath = async () => { if (!window.confirm('清空方向档案、候选、任务反馈和外部信号？已同步到成长主线的任务不会删除。')) return; const r = await learningPathAction('/api/learning-path/reset', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('方向档案已清空，成长主线保留'); await loadLearningPath(); };
+    window.resetLearningPath = async () => { if (!window.confirm('清空方向档案、候选、任务反馈和外部信号？已同步到成长主线的任务不会删除。')) return; const r = await learningPathAction('/api/learning-path/reset', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('方向档案已清空，成长主线保留'); await window.loadLearningPath(); };
     function esc(s) {
       return String(s || '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     }
@@ -690,7 +690,7 @@
             em.style.display = 'flex';
             em.style.justifyContent = 'space-between';
             em.style.alignItems = 'center';
-            em.innerHTML = `<span style="font-size:12.5px;">🧬 发现高频新兴领域「<strong>${esc(gen.emergingAttrCandidate.label)}</strong>」（已沉淀 ${gen.emergingAttrCandidate.weight} 次）</span><button class="primary" style="padding:4px 10px; font-size:11.5px;" onclick="awakenEmergingAttr('${esc(gen.emergingAttrCandidate.label).replace(/'/g, "\\'")}')">觉醒为新属性</button>`;
+            em.innerHTML = `<span style="font-size:12.5px;">🧬 发现高频新兴领域「<strong>${esc(gen.emergingAttrCandidate.label)}</strong>」（已沉淀 ${gen.emergingAttrCandidate.weight} 次）</span><button class="primary" style="padding:4px 10px; font-size:11.5px;" data-click="awakenEmergingAttr" data-a0="${esc(gen.emergingAttrCandidate.label)}">觉醒为新属性</button>`;
           } else {
             em.style.display = 'none';
           }
@@ -707,7 +707,7 @@
             <div class="feed-item" style="border:1px dashed var(--line-strong);">
               <div><strong>${esc(episode.actionName)}</strong> · ${esc(episode.contextKey)} <span class="muted">${episode.settlement === 'objective_settled' ? '客观结算后可补记' : '等待反馈'}</span></div>
               <div class="muted" style="font-size:11px;margin:3px 0 6px;">反馈用于区分实际情况，不直接替代客观学习时长证据。</div>
-              <div style="display:flex;gap:5px;flex-wrap:wrap;">${feedbackOptions.map(([label, response]) => `<button class="ghost" onclick="recordEvolutionExperienceUi('${esc(episode.id)}','${response}')">${label}</button>`).join('')}</div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">${feedbackOptions.map(([label, response]) => `<button class="ghost" data-click="recordEvolutionExperienceUi" data-a0="${esc(episode.id)}" data-a1="${response}">${label}</button>`).join('')}</div>
             </div>
           `).join('');
         }
@@ -748,13 +748,13 @@
               <div>
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
                   <strong style="font-size:13.5px; color:var(--ink);">${esc(it.title)}</strong>
-                  <button class="ghost" style="padding:1px 6px; font-size:11px; color:var(--muted);" onclick="deleteShopItemUi('${esc(it.id)}', '${esc(it.title).replace(/'/g, "\\'")}')" title="移除此奖励">×</button>
+                  <button class="ghost" style="padding:1px 6px; font-size:11px; color:var(--muted);" data-click="deleteShopItemUi" data-a0="${esc(it.id)}" data-a1="${esc(it.title)}" title="移除此奖励">×</button>
                 </div>
                 ${it.note ? `<div class="muted" style="font-size:11.5px; margin-top:3px;">${esc(it.note)}</div>` : ''}
               </div>
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                 <span style="font-family:var(--mono); font-size:12.5px; font-weight:600; color:var(--ink);">◈ ${it.costCoins} 币</span>
-                <button class="${canAfford ? 'primary' : 'ghost'}" style="padding:4px 10px; font-size:12px;" ${canAfford ? '' : 'disabled'} onclick="redeemShopItemUi('${esc(it.id)}', '${esc(it.title).replace(/'/g, "\\'")}', ${Number(it.costCoins) || 0})">${canAfford ? '立即兑换' : `差 ${Math.max(1, (Number(it.costCoins) || 0) - coinsVal)} 币`}</button>
+                <button class="${canAfford ? 'primary' : 'ghost'}" style="padding:4px 10px; font-size:12px;" ${canAfford ? '' : 'disabled'} data-click="redeemShopItemUi" data-a0="${esc(it.id)}" data-a1="${esc(it.title)}" data-n2="${Number(it.costCoins) || 0}">${canAfford ? '立即兑换' : `差 ${Math.max(1, (Number(it.costCoins) || 0) - coinsVal)} 币`}</button>
               </div>
             </div>
           `;
@@ -865,7 +865,7 @@
               <div style="font-size:13px; font-weight:600; color:var(--ink); margin-top:2px;">${esc(hq.title)}</div>
               <div class="muted" style="font-size:11.5px; margin-top:2px;">${esc(hq.desc || '')}</div>
             </div>
-            <button class="primary" style="white-space:nowrap; padding:6px 12px; font-size:12px;" onclick="acceptHiddenQuestUi()">接取任务</button>
+            <button class="primary" style="white-space:nowrap; padding:6px 12px; font-size:12px;" data-click="acceptHiddenQuestUi">接取任务</button>
           `;
         } else {
           hqEl.style.display = 'none';
@@ -910,7 +910,7 @@
               <div style="font-size:13px; font-weight:600; color:var(--ink);">⚡ 【${esc(b.conceptA)}】(${esc(b.attrAName)}) × 【${esc(b.conceptB)}】(${esc(b.attrBName)})</div>
               <div class="muted" style="font-size:12px; margin-top:3px; line-height:1.45;">${esc(b.prompt)}</div>
             </div>
-            <button class="primary" style="padding:6px 12px; font-size:12px; white-space:nowrap;" onclick="completeEpiphanyUi('${esc(b.conceptA).replace(/'/g, "\\'")}', '${esc(b.conceptB).replace(/'/g, "\\'")}', '${esc(b.attrA)}', '${esc(b.attrB)}')">写下顿悟 (+45 EXP · +25 币)</button>
+            <button class="primary" style="padding:6px 12px; font-size:12px; white-space:nowrap;" data-click="completeEpiphanyUi" data-a0="${esc(b.conceptA)}" data-a1="${esc(b.conceptB)}" data-a2="${esc(b.attrA)}" data-a3="${esc(b.attrB)}">写下顿悟 (+45 EXP · +25 币)</button>
           </div>
         `).join('') || '<div class="muted" style="font-size:12.5px;">在不同成长维度各沉淀几条真实成果后，系统会自动检测知识星图中的「结构洞」，提示你完成跨领域顿悟连接。</div>';
       }
@@ -1084,7 +1084,7 @@
             const stroke = idx === 0 ? '#18181b' : '#52525b';
             const textColor = idx === 0 ? '#f6f5f0' : '#18181b';
             return `
-              <g style="cursor:pointer;" onclick="filterKbByConcept('${esc(n.label).replace(/'/g, "\\'")}')">
+              <g style="cursor:pointer;" data-click="filterKbByConcept" data-a0="${esc(n.label)}">
                 <circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="1.4" />
                 <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="${textColor}">${esc(n.label.slice(0, 6))}</text>
               </g>
@@ -1097,7 +1097,7 @@
       if (STATE.hostTitle && STATE.hostTitle.name) {
         if (window.__seenRealmName && window.__seenRealmName !== STATE.hostTitle.name) {
           showCeremony('REALM BREAKTHROUGH', `境界突破：${STATE.hostTitle.mark} ${STATE.hostTitle.name}`, `宿主综合等级已达 Lv.${STATE.hostLevel}，已自动铭刻编年史`);
-          speakSystem(`恭喜宿主突破至${STATE.hostTitle.name}境界，当前等级${STATE.hostLevel}级。`);
+          window.speakSystem(`恭喜宿主突破至${STATE.hostTitle.name}境界，当前等级${STATE.hostLevel}级。`);
         }
         window.__seenRealmName = STATE.hostTitle.name;
       }
@@ -1123,7 +1123,7 @@
         const ansBox = document.getElementById('recallAnswerBox');
         ansBox.style.display = 'none';
         ansBox.textContent = rc.note || '';
-        document.getElementById('recallActions').innerHTML = `<button class="primary" onclick="revealRecall('${esc(rc.artifactId)}')">揭晓原话</button>`;
+        document.getElementById('recallActions').innerHTML = `<button class="primary" data-click="revealRecall" data-a0="${esc(rc.artifactId)}">揭晓原话</button>`;
       } else {
         rcSec.style.display = 'none';
       }
@@ -1148,15 +1148,15 @@
               ${m.lastReceipt ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">最近回执｜投入：${esc(m.lastReceipt.input?.summary || '')} · 产出：${esc(m.lastReceipt.output?.summary || '')} · 掌握：${esc(m.lastReceipt.mastery?.summary || '')}</div>` : ''}
             </div>
             <div style="display:flex; gap:5px; flex-shrink:0;">
-              <button class="icon-btn" aria-label="编辑主线：${esc(m.title)}" onclick="openQuestEditor('main', '${esc(m.id)}')">编辑</button>
-              <button class="icon-btn danger" aria-label="删除主线：${esc(m.title)}" onclick="removeQuest('${esc(m.id)}')">删除</button>
+              <button class="icon-btn" aria-label="编辑主线：${esc(m.title)}" data-click="openQuestEditor" data-a0="main" data-a1="${esc(m.id)}">编辑</button>
+              <button class="icon-btn danger" aria-label="删除主线：${esc(m.title)}" data-click="removeQuest" data-a0="${esc(m.id)}">删除</button>
             </div>
           </div>
           <div class="row">
             ${isRun
-              ? `<button class="primary" aria-label="结束并结算主线：${esc(m.title)}" onclick="finishRunning()">结束并结算</button>`
-              : `<button class="${isRecommended ? 'ghost' : 'primary'}" aria-label="开始推进主线：${esc(m.title)}，任务计时预估 ${m.estMin || 25} 分钟" title="按该主线的预估时长开启计时" onclick="startQuest('${esc(m.id)}')">开始推进 · 任务预估 ${m.estMin || 25} 分</button>
-                 <button class="ghost" aria-label="直接结算主线：${esc(m.title)}" onclick="openComplete('${esc(m.id)}')">直接结算</button>`}
+              ? `<button class="primary" aria-label="结束并结算主线：${esc(m.title)}" data-click="finishRunning">结束并结算</button>`
+              : `<button class="${isRecommended ? 'ghost' : 'primary'}" aria-label="开始推进主线：${esc(m.title)}，任务计时预估 ${m.estMin || 25} 分钟" title="按该主线的预估时长开启计时" data-click="startQuest" data-a0="${esc(m.id)}">开始推进 · 任务预估 ${m.estMin || 25} 分</button>
+                 <button class="ghost" aria-label="直接结算主线：${esc(m.title)}" data-click="openComplete" data-a0="${esc(m.id)}">直接结算</button>`}
             <span class="pill">${esc(attrTag)} +${m.rewardExp} EXP / +${m.rewardMin} 分</span>
             <span class="muted">累计推进 ${m.progressCount || 0} 轮</span>
           </div>
@@ -1172,7 +1172,7 @@
           </div>
           ${e.status === 'done'
             ? '<span class="pill ok">已完成</span>'
-            : `<button aria-label="完成状态事件：${esc(e.title)}，奖励 ${e.rewardMin} 分钟" onclick="quickComplete('${esc(e.id)}')">完成 · +${e.rewardMin}分</button>`}
+            : `<button aria-label="完成状态事件：${esc(e.title)}，奖励 ${e.rewardMin} 分钟" data-click="quickComplete" data-a0="${esc(e.id)}">完成 · +${e.rewardMin}分</button>`}
         </div>
       `).join('');
 
@@ -1185,8 +1185,8 @@
           <div style="display:flex; gap:6px; align-items:center;">
             ${d.status === 'done'
               ? '<span class="pill ok">今日已达成</span>'
-              : `<button aria-label="结算日常支线：${esc(d.title)}" onclick="openComplete('${esc(d.id)}', 0, 'daily')">结算</button>`}
-            <button class="icon-btn danger" aria-label="删除日常支线：${esc(d.title)}" onclick="removeQuest('${esc(d.id)}')">×</button>
+              : `<button aria-label="结算日常支线：${esc(d.title)}" data-click="openComplete" data-a0="${esc(d.id)}" data-n1="0" data-a2="daily">结算</button>`}
+            <button class="icon-btn danger" aria-label="删除日常支线：${esc(d.title)}" data-click="removeQuest" data-a0="${esc(d.id)}">×</button>
           </div>
         </div>
       `).join('') || '<div class="muted">暂无日常支线</div>';
@@ -1209,8 +1209,8 @@
             <span><strong>${esc(a.name)}</strong> <span class="kbd" style="margin-left:4px;">Lv.${a.level}</span>${a.dreyfusStage ? `<span class="muted" style="font-size:11px; margin-left:6px;">${esc(a.dreyfusStage.name)}</span>` : ''}${a.rusty ? `<span class="pill warn" style="margin-left:6px; padding:1px 6px; font-size:10.5px;">需温习 · ${a.daysSincePractice}天</span>` : ''}</span>
             <span style="display:flex; align-items:center; gap:6px;">
               <span class="muted" style="font-family:var(--mono);">${a.into}/${a.need}</span>
-              <button class="icon-btn" style="padding:2px 7px; font-size:11px;" aria-label="重命名成长属性：${esc(a.name)}" onclick="renameAttr('${esc(a.id)}')">改名</button>
-              ${(p.attributes || []).length > 1 ? `<button class="icon-btn danger" style="padding:2px 7px; font-size:11px;" aria-label="删除成长属性：${esc(a.name)}" onclick="removeAttr('${esc(a.id)}')">×</button>` : ''}
+              <button class="icon-btn" style="padding:2px 7px; font-size:11px;" aria-label="重命名成长属性：${esc(a.name)}" data-click="renameAttr" data-a0="${esc(a.id)}">改名</button>
+              ${(p.attributes || []).length > 1 ? `<button class="icon-btn danger" style="padding:2px 7px; font-size:11px;" aria-label="删除成长属性：${esc(a.name)}" data-click="removeAttr" data-a0="${esc(a.id)}">×</button>` : ''}
             </span>
           </div>
           <div class="bar"><i style="width:${a.pct || 0}%"></i></div>
@@ -1253,9 +1253,9 @@
           <div class="muted" style="font-size:11px;margin:4px 0;">标题只用于提出候选，不会自动推进或证明掌握。</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <select id="trialMatchTarget-${esc(match.id)}" aria-label="选择试炼关联目标">${options}</select>
-            <button onclick="resolveTrialMatchUi('${esc(match.id)}','confirm')">确认候选</button>
-            <button onclick="resolveTrialMatchUi('${esc(match.id)}','correct')">改为所选节点</button>
-            <button class="ghost" onclick="resolveTrialMatchUi('${esc(match.id)}','reject')">不相关</button>
+            <button data-click="resolveTrialMatchUi" data-a0="${esc(match.id)}" data-a1="confirm">确认候选</button>
+            <button data-click="resolveTrialMatchUi" data-a0="${esc(match.id)}" data-a1="correct">改为所选节点</button>
+            <button class="ghost" data-click="resolveTrialMatchUi" data-a0="${esc(match.id)}" data-a1="reject">不相关</button>
           </div>
         </div>`;
       }).join('');
@@ -1270,7 +1270,7 @@
               <div class="quest-title">${esc(t.title)} ${t.status === 'cleared' ? '<span class="pill ok" style="margin-left:6px;">已通关</span>' : ''}</div>
               <div class="muted">进度 ${doneCnt}/${total}（${pct}%）· 通关奖励 +${t.rewardExp} EXP / +${t.rewardMin} 分</div>
             </div>
-            <button class="icon-btn danger" aria-label="删除阶段试炼：${esc(t.title)}" onclick="removeTrial('${esc(t.id)}')">×</button>
+            <button class="icon-btn danger" aria-label="删除阶段试炼：${esc(t.title)}" data-click="removeTrial" data-a0="${esc(t.id)}">×</button>
           </div>
           <div class="bar" style="margin:8px 0 10px;"><i style="width:${pct}%; background:${t.status === 'cleared' ? 'var(--ok)' : 'var(--gold)'};"></i></div>
           <div>
@@ -1284,8 +1284,8 @@
                 ${s.done
                   ? `<span class="muted" style="font-size:11px; white-space:nowrap;">${s.autoVerified ? '⌚ 自动攻克' : '已攻克'}</span>`
                   : (s.failed
-                    ? `<div style="display:flex; align-items:center; gap:6px; flex-shrink:0;"><span class="pill warn" style="font-size:10.5px;">已超时失败</span><button class="icon-btn" aria-label="重置试炼「${esc(t.title)}」节点：${esc(s.title)}" onclick="resetTrialStepUi('${esc(t.id)}', '${esc(s.id)}')">重置再战</button></div>`
-                    : `<button class="icon-btn" aria-label="攻克试炼「${esc(t.title)}」节点：${esc(s.title)}" onclick="clearTrialStep('${esc(t.id)}', '${esc(s.id)}')">攻克节点</button>`)}
+                    ? `<div style="display:flex; align-items:center; gap:6px; flex-shrink:0;"><span class="pill warn" style="font-size:10.5px;">已超时失败</span><button class="icon-btn" aria-label="重置试炼「${esc(t.title)}」节点：${esc(s.title)}" data-click="resetTrialStepUi" data-a0="${esc(t.id)}" data-a1="${esc(s.id)}">重置再战</button></div>`
+                    : `<button class="icon-btn" aria-label="攻克试炼「${esc(t.title)}」节点：${esc(s.title)}" data-click="clearTrialStep" data-a0="${esc(t.id)}" data-a1="${esc(s.id)}">攻克节点</button>`)}
               </div>
             `).join('')}
           </div>
@@ -1319,12 +1319,12 @@
               <span class="pill ${tierClass}" style="margin-left:4px;">${esc(tierLabel)}</span>
             </div>
             ${(!isRevoked && a.status === 'verified')
-              ? `<button class="icon-btn danger" style="font-size:11px; padding:2px 7px;" aria-label="撤回成果：${esc(a.questTitle)}" onclick="revokeArt('${esc(a.id)}')">撤回</button>`
+              ? `<button class="icon-btn danger" style="font-size:11px; padding:2px 7px;" aria-label="撤回成果：${esc(a.questTitle)}" data-click="revokeArt" data-a0="${esc(a.id)}">撤回</button>`
               : ''}
           </div>
           ${!isDismissed ? `<div class="muted">${esc(a.note || '')}${!isRevoked && a.rewardMin ? ` · +${a.rewardMin}分 / +${a.rewardExp} EXP` : ''}</div>` : ''}
           ${a.status === 'pending_review'
-            ? `<div class="row"><button aria-label="确认结算成果：${esc(a.questTitle)}" onclick="resolveArt('${esc(a.id)}', true)">确认结算</button><button class="ghost" aria-label="退回成果：${esc(a.questTitle)}" onclick="resolveArt('${esc(a.id)}', false)">退回</button></div>`
+            ? `<div class="row"><button aria-label="确认结算成果：${esc(a.questTitle)}" data-click="resolveArt" data-a0="${esc(a.id)}" data-b1="true">确认结算</button><button class="ghost" aria-label="退回成果：${esc(a.questTitle)}" data-click="resolveArt" data-a0="${esc(a.id)}" data-b1="false">退回</button></div>`
             : ''}
         </div>`;
       }).join('') || '<div class="muted">完成一次推进后，你的成果会留在这里。</div>';
@@ -1342,8 +1342,8 @@
           <div style="display:flex; gap:5px; align-items:center; flex-shrink:0;">
             ${hitToday
               ? '<span class="pill ok">今日已践行</span>'
-              : `<button class="icon-btn" onclick="hitProtocol('${esc(pr.id)}')">践行 +15</button>`}
-            <button class="icon-btn danger" aria-label="删除行为契约：如果 ${esc(pr.ifTrigger)}，就 ${esc(pr.thenAction)}" onclick="removeProtocol('${esc(pr.id)}')">×</button>
+              : `<button class="icon-btn" data-click="hitProtocol" data-a0="${esc(pr.id)}">践行 +15</button>`}
+            <button class="icon-btn danger" aria-label="删除行为契约：如果 ${esc(pr.ifTrigger)}，就 ${esc(pr.thenAction)}" data-click="removeProtocol" data-a0="${esc(pr.id)}">×</button>
           </div>
         </div>`;
       }).join('') || '<div class="muted">写下你的「如果…就…」触发契约，把对抗冲动变成条件反射。</div>';
@@ -1370,25 +1370,25 @@
     function buildCommands() {
       const mainTop = STATE && STATE.quests && STATE.quests.main && STATE.quests.main[0];
       return [
-        ...(mainTop ? [{ label: `开始推进：${mainTop.title}`, sub: '主线倒计时并同步手表', run: () => startQuest(mainTop.id) }] : []),
+        ...(mainTop ? [{ label: `开始推进：${mainTop.title}`, sub: '主线倒计时并同步手表', run: () => window.startQuest(mainTop.id) }] : []),
         { label: 'AI 拆解新目标', sub: '结合体征拆出今天最小一步', run: () => document.getElementById('aiDecomposeBtn').click() },
-        { label: '探测今日限定奇遇', sub: '针对短板属性生成 2 小时限时奇遇', run: () => triggerEncounter() },
-        { label: '立下新的阶段试炼', sub: '多节点 Boss 战役与编年史铭刻', run: () => openTrialDlg() },
-        { label: '新建主线任务', sub: '添加新的长期目标', run: () => openQuestEditor('main') },
-        { label: '新建日常支线', sub: '添加习惯或体能项', run: () => openQuestEditor('daily') },
-        { label: '切换暖纸 / 深墨护眼主题', sub: '日间宣纸墨韵 · 夜间玄墨护眼', run: () => toggleTheme() },
-      { label: '切换心流极简模式（Zen Mode）', sub: '快捷键 Alt+Z · 隐藏干扰仅留当前主线', run: () => toggleZenMode() },
-      { label: '系统全域自检与即时备份', sub: '校验 P0 账本、AI 副脑与本地 7 日快照', run: () => runSelfCheck() },
-      { label: '触发系统自我进化评估（Genome）', sub: '基于实测数据自动调谐专注时长与灵敏度', run: () => triggerSystemEvolution() },
-      { label: '神经重置舱（斯坦福生理叹息 60 秒）', sub: '清除注意力残留 +15 EXP', run: () => openBreathingReset() },
-      { label: '切换系统语音播报（Web Speech TTS）', sub: '突破与高优先级脉冲语音提示', run: () => toggleSystemTts() },
+        { label: '探测今日限定奇遇', sub: '针对短板属性生成 2 小时限时奇遇', run: () => window.triggerEncounter() },
+        { label: '立下新的阶段试炼', sub: '多节点 Boss 战役与编年史铭刻', run: () => window.openTrialDlg() },
+        { label: '新建主线任务', sub: '添加新的长期目标', run: () => window.openQuestEditor('main') },
+        { label: '新建日常支线', sub: '添加习惯或体能项', run: () => window.openQuestEditor('daily') },
+        { label: '切换暖纸 / 深墨护眼主题', sub: '日间宣纸墨韵 · 夜间玄墨护眼', run: () => window.toggleTheme() },
+      { label: '切换心流极简模式（Zen Mode）', sub: '快捷键 Alt+Z · 隐藏干扰仅留当前主线', run: () => window.toggleZenMode() },
+      { label: '系统全域自检与即时备份', sub: '校验 P0 账本、AI 副脑与本地 7 日快照', run: () => window.runSelfCheck() },
+      { label: '触发系统自我进化评估（Genome）', sub: '基于实测数据自动调谐专注时长与灵敏度', run: () => window.triggerSystemEvolution() },
+      { label: '神经重置舱（斯坦福生理叹息 60 秒）', sub: '清除注意力残留 +15 EXP', run: () => window.openBreathingReset() },
+      { label: '切换系统语音播报（Web Speech TTS）', sub: '突破与高优先级脉冲语音提示', run: () => window.toggleSystemTts() },
       { label: '切换专注底噪（书房雨声）', sub: 'Web Audio 环境音', run: () => toggleFocusNoise(false) },
-        { label: '生成今日战报卡', sub: '导出高清 PNG 海报', run: () => openShareCard() },
+        { label: '生成今日战报卡', sub: '导出高清 PNG 海报', run: () => window.openShareCard() },
         { label: '查看账本因果流水', sub: 'P0 事件账本', run: () => document.getElementById('budgetBox').click() },
-        { label: '打开终端与白名单', sub: '应用白名单 / 手表体征 / 手机配对', run: () => openDevices('apps') },
+        { label: '打开终端与白名单', sub: '应用白名单 / 手表体征 / 手机配对', run: () => window.openDevices('apps') },
         { label: '应急放行 15 分钟', sub: '登记原因临时放行', run: () => document.getElementById('emergencyBtn').click() },
         { label: '定制系统配置', sub: '称呼 / 人格 / 约束强度 / 补偿', run: () => openProfileDlg() },
-        { label: '导出我的系统剧本', sub: '脱敏分享个人系统模板', run: () => exportSystemTemplate() },
+        { label: '导出我的系统剧本', sub: '脱敏分享个人系统模板', run: () => window.exportSystemTemplate() },
       ];
     }
     window.openCmdPalette = () => {
@@ -1429,7 +1429,7 @@
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        openCmdPalette();
+        window.openCmdPalette();
       }
     });
 
@@ -1445,9 +1445,9 @@
     window.finishRunning = () => {
       if (!runningSession) return;
       const elapsedMin = Math.max(1, Math.round((Date.now() - runningSession.startedAt) / 60000));
-      openComplete(runningSession.questId, elapsedMin);
+      window.openComplete(runningSession.questId, elapsedMin);
     };
-    document.getElementById('sessFinishBtn').onclick = () => finishRunning();
+    document.getElementById('sessFinishBtn').onclick = () => window.finishRunning();
     document.getElementById('sessCancelBtn').onclick = async () => {
       toggleFocusNoise(true);
       await api('/api/growth/session/stop', { method: 'POST', body: '{}' });
@@ -1704,7 +1704,7 @@
         refBtn.style.display = 'inline-flex';
         discBtn.style.display = 'none';
         outBtn.style.display = 'none';
-        startMijiaQr();
+        window.startMijiaQr();
       }
     }
     window.openMijiaModal = async () => {
@@ -1731,7 +1731,7 @@
       if (!ok) return;
       await api('/api/mijia/logout', { method: 'POST', body: '{}' });
       await refresh();
-      closeMijiaModal();
+      window.closeMijiaModal();
       showToast('已解除米家传感器绑定');
     };
 
@@ -1803,7 +1803,7 @@
       const cm = STATE && STATE.relapseRadar && STATE.relapseRadar.countermeasure;
       if (!cm) return;
       if (cm.action === 'breathing_reset') {
-        openBreathingReset();
+        window.openBreathingReset();
       } else if (cm.action === 'protocol_shield') {
         const firstProto = (STATE.protocols || [])[0];
         if (firstProto) {
@@ -1814,12 +1814,12 @@
             showToast('🛡 契约护盾已生效 · +15 EXP');
           }
         } else {
-          openBreathingReset();
+          window.openBreathingReset();
         }
       } else {
         const firstMain = (STATE.quests && STATE.quests.main || [])[0];
-        if (firstMain) await startQuest(firstMain.id);
-        else openBreathingReset();
+        if (firstMain) await window.startQuest(firstMain.id);
+        else window.openBreathingReset();
       }
     };
 
@@ -1914,8 +1914,8 @@
       document.getElementById('questEditorDlg').close();
       await refresh();
     };
-    document.getElementById('newMainBtn').onclick = () => openQuestEditor('main');
-    document.getElementById('newDailyBtn').onclick = () => openQuestEditor('daily');
+    document.getElementById('newMainBtn').onclick = () => window.openQuestEditor('main');
+    document.getElementById('newDailyBtn').onclick = () => window.openQuestEditor('daily');
 
     // Profile, Awaken, Pause, Emergency, Ledger
     function openProfileDlg() {
@@ -2053,8 +2053,8 @@
     window.revealRecall = (artifactId) => {
       document.getElementById('recallAnswerBox').style.display = 'block';
       document.getElementById('recallActions').innerHTML = `
-        <button class="primary" onclick="submitRecall('${esc(artifactId)}', true)">记住了（+10 EXP）</button>
-        <button onclick="submitRecall('${esc(artifactId)}', false)">模糊已重温（+15 EXP）</button>
+        <button class="primary" data-click="submitRecall" data-a0="${esc(artifactId)}" data-b1="true">记住了（+10 EXP）</button>
+        <button data-click="submitRecall" data-a0="${esc(artifactId)}" data-b1="false">模糊已重温（+15 EXP）</button>
       `;
     };
     window.submitRecall = async (artifactId, remembered) => {
@@ -2064,10 +2064,10 @@
     };
 
     // Devices & Whitelist Control Center
-    document.getElementById('vitalPill').onclick = () => openDevices('watch');
+    document.getElementById('vitalPill').onclick = () => window.openDevices('watch');
     window.openDevices = async (tab = 'apps') => {
       document.getElementById('devicesDlg').showModal();
-      await switchDevTab(tab);
+      await window.switchDevTab(tab);
     };
     window.switchDevTab = async (tab) => {
       for (const k of ['apps', 'watch', 'mobile']) {
@@ -2093,7 +2093,7 @@
           </div>
           ${a.state === 'system'
             ? '<span class="pill">系统</span>'
-            : `<button class="icon-btn" onclick="toggleWhitelist('${esc(a.key)}', ${a.state !== 'whitelist'})">${a.state === 'whitelist' ? '移出白名单' : '加入白名单'}</button>`}
+            : `<button class="icon-btn" data-click="toggleWhitelist" data-a0="${esc(a.key)}" data-b1="${a.state !== 'whitelist'}">${a.state === 'whitelist' ? '移出白名单' : '加入白名单'}</button>`}
         </div>
       `).join('') || '<div class="muted">未检测到窗口应用</div>';
     }
@@ -2123,7 +2123,7 @@
             <strong>${esc(vs.label || '未接入体征')}</strong>
             <div class="muted">${esc(vs.reason || '')}${vs.suggestion ? ' · ' + esc(vs.suggestion) : ''}</div>
           </div>
-          <button onclick="syncWatchNow()">立即同步</button>
+          <button data-click="syncWatchNow">立即同步</button>
         </div>
         ${latest ? `<div class="muted" style="font-size:11px;padding:3px 0 7px;">快照来源设备 ${esc(latest.device || '未知')} · 收到于 ${esc(latest.receivedAt ? fmtTime(latest.receivedAt) : '未知时间')}；各指标按自己的测量时间展示，历史回退保留原测量时间。</div>` : ''}
         ${items.map(([name, val, mt]) => {
@@ -2146,8 +2146,8 @@
             <div class="muted">今日前台 ${Math.round(((ms && ms.today && ms.today.totalSec) || 0) / 60)} 分钟 · 本月手机扣减 ${(ms && ms.month && ms.month.usedMobileMin) || 0} 分钟</div>
           </div>
           <div style="display:flex; gap:6px;">
-            <button onclick="syncMobileNow()">立即同步</button>
-            ${pair && pair.configured ? `<button class="ghost" onclick="copyPairUri('${esc(pair.pairUri)}')">复制配对码</button>` : ''}
+            <button data-click="syncMobileNow">立即同步</button>
+            ${pair && pair.configured ? `<button class="ghost" data-click="copyPairUri" data-a0="${esc(pair.pairUri)}">复制配对码</button>` : ''}
           </div>
         </div>
         ${apps.slice(0, 8).map((a) => `
@@ -2186,14 +2186,14 @@
             <strong>${esc(s.title)}</strong>
             <div class="muted">约 ${s.estMin} 分 · +${s.rewardExp} EXP / +${s.rewardMin} 分${s.why ? ' · ' + esc(s.why) : ''}</div>
           </div>
-          <button onclick="adoptAiQuest(${idx}, this)">加入主线</button>
+          <button data-click="adoptAiQuest" data-n0="${idx}" data-self1="1">加入主线</button>
         </div>
       `).join('');
       const woopHtml = window.__lastAiWoop ? `
         <div style="margin-top:10px; padding:10px 12px; border:1px dashed var(--line-strong); border-radius:10px; background:var(--surface-2);">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
             <strong style="font-size:12.5px;">WOOP 障碍预判与反制</strong>
-            <button style="padding:4px 9px; font-size:11.5px;" onclick="forgeWoopProtocol(this)">铸造为 If-Then 契约</button>
+            <button style="padding:4px 9px; font-size:11.5px;" data-click="forgeWoopProtocol" data-self0="1">铸造为 If-Then 契约</button>
           </div>
           <div class="muted" style="font-size:12px;">可能阻力：${esc(window.__lastAiWoop.obstacle)}</div>
           <div style="font-size:12.5px; margin-top:3px; color:var(--ink);">反制策略：${esc(window.__lastAiWoop.plan)}</div>
@@ -2276,7 +2276,7 @@
       const dlg = document.getElementById('healthDlg');
       if (!dlg) return;
       dlg.showModal();
-      await refreshHealthModal();
+      await window.refreshHealthModal();
     };
     const refreshHealthWhenVisible = () => {
       if (!document.hidden) void refreshHealthPill();
@@ -2392,12 +2392,12 @@
     document.getElementById('kbList').addEventListener('click', (e) => {
       const obsBtn = e.target && e.target.closest ? e.target.closest('.obs-open-btn') : null;
       if (obsBtn && obsBtn.dataset && obsBtn.dataset.obsRel) {
-        openInObsidian(obsBtn.dataset.obsRel);
+        window.openInObsidian(obsBtn.dataset.obsRel);
         return;
       }
       const fBtn = e.target && e.target.closest ? e.target.closest('.feynman-quiz-btn') : null;
       if (fBtn && fBtn.dataset && fBtn.dataset.feynmanId) {
-        openFeynmanAiModal(fBtn.dataset.feynmanId, fBtn.dataset.feynmanTitle || '');
+        window.openFeynmanAiModal(fBtn.dataset.feynmanId, fBtn.dataset.feynmanTitle || '');
       }
     });
 
@@ -2774,7 +2774,7 @@
         await refresh();
       }
     };
-    document.getElementById('encounterBtn').onclick = () => triggerEncounter();
+    document.getElementById('encounterBtn').onclick = () => window.triggerEncounter();
 
     window.openTrialDlg = () => {
       const attrs = (STATE && STATE.profile && STATE.profile.attributes) || [];
@@ -2783,7 +2783,7 @@
       document.getElementById('trSteps').value = '';
       document.getElementById('trialDlg').showModal();
     };
-    document.getElementById('newTrialBtn').onclick = () => openTrialDlg();
+    document.getElementById('newTrialBtn').onclick = () => window.openTrialDlg();
     document.getElementById('trSave').onclick = async () => {
       const title = document.getElementById('trTitle').value.trim();
       if (!title) return;
@@ -2913,9 +2913,9 @@
     document.getElementById('oracleCtaBtn').onclick = async () => {
       const nba = STATE && STATE.nextBestAction;
       if (!nba) return;
-      if (nba.action === 'breathing_reset') { openBreathingReset(); return; }
-      if (nba.action === 'accept_hidden_quest') { await acceptHiddenQuestUi(); return; }
-      if (nba.action === 'start_main' && nba.targetId) { await startQuest(nba.targetId, nba.durationMin); return; }
+      if (nba.action === 'breathing_reset') { window.openBreathingReset(); return; }
+      if (nba.action === 'accept_hidden_quest') { await window.acceptHiddenQuestUi(); return; }
+      if (nba.action === 'start_main' && nba.targetId) { await window.startQuest(nba.targetId, nba.durationMin); return; }
       if (nba.action === 'recall') {
         const sec = document.getElementById('recallSection');
         if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -2988,7 +2988,7 @@
       }
       showToast(dark ? '已切换至深墨护眼夜间模式' : '已切换至宣纸墨韵日间模式');
     };
-    document.getElementById('themeBtn').onclick = () => toggleTheme();
+    document.getElementById('themeBtn').onclick = () => window.toggleTheme();
     if (localStorage.getItem('sg3_theme') === 'dark') {
       document.body.classList.add('dark-theme');
       const tb = document.getElementById('themeBtn');
@@ -3003,16 +3003,16 @@
       localStorage.setItem('sg3_zen', on ? '1' : '0');
       const btn = document.getElementById('zenModeBtn');
       if (btn) btn.textContent = on ? '◎ 退出极简' : '◎ 极简心流';
-      if (on) switchView('today');
+      if (on) window.switchView('today');
     };
-    document.getElementById('zenModeBtn').onclick = () => toggleZenMode();
+    document.getElementById('zenModeBtn').onclick = () => window.toggleZenMode();
     if (localStorage.getItem('sg3_zen') === '1') {
       document.body.classList.add('zen-mode');
       const zb = document.getElementById('zenModeBtn');
       if (zb) zb.textContent = '◎ 退出极简';
     }
     window.addEventListener('keydown', (e) => {
-      if (e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); toggleZenMode(); }
+      if (e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); window.toggleZenMode(); }
     });
 
     document.getElementById('autopilotPill').onclick = async () => {
@@ -3051,7 +3051,7 @@
         if (r && r.evolved) {
           playSystemChime();
           showCeremony(`SYSTEM EVOLVED · GEN ${r.generation}`, '系统完成自我进化', r.entry ? r.entry.summary : '基因参数已对齐宿主真实节奏');
-          speakSystem(`系统完成自我进化，迈入第${r.generation}代。`);
+          window.speakSystem(`系统完成自我进化，迈入第${r.generation}代。`);
         } else {
           showToast((r && r.reason) || '当前系统基因与宿主节奏已高度契合');
         }
@@ -3060,7 +3060,7 @@
         if (btn) { btn.disabled = false; btn.textContent = '立即评估进化'; }
       }
     };
-    document.getElementById('evoRunBtn').onclick = () => triggerSystemEvolution();
+    document.getElementById('evoRunBtn').onclick = () => window.triggerSystemEvolution();
     window.awakenEmergingAttr = async (label) => {
       if (!label) return;
       const attrs = (STATE.profile.attributes || []).map((a) => ({ id: a.id, name: a.name, icon: a.icon, exp: a.exp }));
@@ -3112,7 +3112,7 @@
       const next = localStorage.getItem('sg3_tts') === '1' ? '0' : '1';
       localStorage.setItem('sg3_tts', next);
       showToast(next === '1' ? '系统语音播报已开启（Web Speech TTS）' : '系统语音播报已关闭');
-      if (next === '1') speakSystem('系统语音播报已就绪。');
+      if (next === '1') window.speakSystem('系统语音播报已就绪。');
     };
 
     // 实时系统脉冲 SSE 订阅（带指数退避自愈重连与切回窗口即时刷新，永不断联）
@@ -3148,7 +3148,7 @@
               } else if (d && d.message) {
                 if (d.meta && (d.meta.fromExt || d.meta.priority === 'high')) {
                   playSystemChime();
-                  speakSystem(d.message);
+                  window.speakSystem(d.message);
                 }
                 showToast(`✦ ${d.message}`);
                 if (document.hidden && d.meta && d.meta.priority === 'high' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -3363,5 +3363,64 @@
       localStorage.setItem('sg3_cam_on', '0');
     })();
 
+    // 严格 CSP（零 unsafe-inline）统一事件委托调度器
+    (function setupActionDelegation() {
+      function parseArgs(el) {
+        const out = [];
+        for (let i = 0; i < 8; i++) {
+          if (el.hasAttribute(`data-self${i}`)) {
+            out.push(el);
+          } else if (el.hasAttribute(`data-n${i}`)) {
+            out.push(Number(el.getAttribute(`data-n${i}`)));
+          } else if (el.hasAttribute(`data-b${i}`)) {
+            out.push(el.getAttribute(`data-b${i}`) === 'true');
+          } else if (el.hasAttribute(`data-a${i}`)) {
+            out.push(el.getAttribute(`data-a${i}`));
+          } else {
+            break;
+          }
+        }
+        return out;
+      }
+
+      const builtins = {
+        __hideSelf: (el) => { el.style.display = 'none'; },
+        __openShop: () => {
+          window.switchView('growth');
+          setTimeout(() => document.getElementById('shopCard')?.scrollIntoView({ behavior: 'smooth' }), 80);
+        },
+        __triggerClick: (_el, _ev, id) => { document.getElementById(id)?.click(); },
+        __keyTriggerClick: (_el, ev, id) => {
+          if (ev && (ev.key === 'Enter' || ev.key === ' ')) {
+            ev.preventDefault();
+            document.getElementById(id)?.click();
+          }
+        },
+        __navigate: (_el, _ev, href) => { location.href = href; },
+        __closeDialog: (_el, _ev, id) => { document.getElementById(id)?.close(); },
+      };
+
+      function dispatch(evType, ev) {
+        const attr = `data-${evType}`;
+        const target = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest(`[${attr}]`) : null;
+        if (!target) return;
+        const action = target.getAttribute(attr);
+        if (!action) return;
+        const args = parseArgs(target);
+        if (builtins[action]) {
+          builtins[action](target, ev, ...args);
+          return;
+        }
+        const fn = window[action];
+        if (typeof fn === 'function') {
+          fn.apply(target, args);
+        }
+      }
+
+      for (const evType of ['click', 'change', 'input', 'keydown']) {
+        document.addEventListener(evType, (ev) => dispatch(evType, ev));
+      }
+    })();
+
     refresh();
-    loadLearningPath();
+    window.loadLearningPath();

@@ -122,6 +122,7 @@ export function createGrowthEngine({
   dataDir,
   nowFn = () => new Date(),
   log = () => {},
+  stateDb = null,
 }) {
   const profilePath = path.join(dataDir, 'profile.json');
   const questsPath = path.join(dataDir, 'quests.json');
@@ -180,6 +181,9 @@ export function createGrowthEngine({
   function saveProfile(p) {
     p.updatedAt = nowFn().toISOString();
     atomicWriteJson(profilePath, p);
+    if (stateDb && typeof stateDb.setJson === 'function') {
+      try { stateDb.setJson('profile', p); } catch (err) { log('STATE-DB-PROFILE', '', err.message || String(err)); }
+    }
     return p;
   }
 
@@ -248,6 +252,23 @@ export function createGrowthEngine({
     q.feed = (q.feed || []).slice(0, 40);
     q.shopLog = (q.shopLog || []).slice(0, 40);
     atomicWriteJson(questsPath, q);
+    if (stateDb && typeof stateDb.setJson === 'function') {
+      try {
+        stateDb.setJson('quests', q);
+        if (typeof stateDb.upsertSearchDoc === 'function') {
+          for (const a of q.artifacts.slice(0, 20)) {
+            if (!a || !a.id || a.status === 'revoked' || a.status === 'dismissed') continue;
+            stateDb.upsertSearchDoc(a.id, {
+              kind: 'artifact',
+              title: a.questTitle || '',
+              body: `${a.note || ''} ${a.resumeTarget || ''}`.trim(),
+            });
+          }
+        }
+      } catch (err) {
+        log('STATE-DB-QUESTS', '', err.message || String(err));
+      }
+    }
     return q;
   }
 
@@ -1492,8 +1513,8 @@ export function createGrowthEngine({
     };
   }
 
-  // 本地零依赖中英双语语义记忆检索（BM25 + 可选本地 Embedding 向量 RRF 混合检索）
-  function retrieveRelatedMemories(query, { limit = 3, queryEmbedding = null } = {}) {
+  // 本地零依赖中英双语语义记忆检索（BM25 + SQLite FTS5 + 可选本地 Embedding 向量 RRF 混合检索）
+  function retrieveRelatedMemories(query, { limit = 3, queryEmbedding = null, model = '' } = {}) {
     const qTokens = tokenizeText(query);
     const hasVec = Array.isArray(queryEmbedding) && queryEmbedding.length > 0;
     if (!qTokens.length && !hasVec) return [];
@@ -1501,6 +1522,11 @@ export function createGrowthEngine({
     const docs = [];
     for (const a of q.artifacts || []) {
       if (!a || a.status === 'revoked' || a.status === 'dismissed') continue;
+      let emb = Array.isArray(a.embedding) ? a.embedding : null;
+      if (!emb && hasVec && stateDb && typeof stateDb.getEmbedding === 'function' && a.id) {
+        const cached = stateDb.getEmbedding(a.id, { model });
+        if (cached && Array.isArray(cached.vector)) emb = cached.vector;
+      }
       docs.push({
         id: a.id,
         kind: 'artifact',
@@ -1510,7 +1536,7 @@ export function createGrowthEngine({
         date: a.ts ? ymd(new Date(a.ts)) : '',
         tsMs: a.ts ? (Date.parse(a.ts) || 0) : 0,
         highCraft: a.trustTier === 'mastery' || a.evidenceType === 'epiphany',
-        embedding: Array.isArray(a.embedding) ? a.embedding : null,
+        embedding: emb,
         tokens: tokenizeText(`${a.questTitle || ''} ${a.note || ''} ${a.resumeTarget || ''}`),
       });
     }

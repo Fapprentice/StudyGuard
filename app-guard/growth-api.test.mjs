@@ -74,7 +74,9 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
 
     const host3Res = await fetch(`${base}/host3`);
     assert.equal(host3Res.status, 200);
-    assert.match(host3Res.headers.get('content-security-policy') || '', /script-src-elem 'self'/);
+    const host3Csp = host3Res.headers.get('content-security-policy') || '';
+    assert.match(host3Csp, /script-src 'self'/);
+    assert.equal(host3Csp.includes("script-src-attr 'unsafe-inline'"), false);
 
     const hudRes = await fetch(`${base}/hud`);
     assert.equal(hudRes.status, 200);

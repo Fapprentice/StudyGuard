@@ -3,7 +3,7 @@ import { buildDiagnosticBundle, exportBackupArchive, restoreBackupArchive } from
 import { SYSTEM_TEMPLATES } from './growth-templates.mjs';
 import { sendJson } from './http-utils.mjs';
 
-export async function handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, spawnProcess, platform = process.platform }) {
+export async function handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, spawnProcess, platform = process.platform }) {
     // 1) 统一链路健康诊断、脱敏诊断包、系统剧本与加密备份/恢复接口
     if (url === '/api/system/templates' && req.method === 'GET') {
       return sendJson(res, 200, {
