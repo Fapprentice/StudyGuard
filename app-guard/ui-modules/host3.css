@@ -613,52 +613,27 @@
     #budgetBox.low::after { background: var(--warn); }
     #budgetBox.empty::after { background: #c53030; width: 100%; }
 
-    /* Jade Seal Convergence & Stamp Ceremony (流光聚玺 → 沉印落章 → 余韵震波，按需创建播完销毁) */
-    .seal-ceremony-stage {
-      position: fixed; left: 50%; top: 44%; width: 220px; height: 220px;
-      transform: translate(-50%, -50%); z-index: 9996; pointer-events: none;
-      display: grid; place-items: center;
+    /* 3D Jade Seal Ceremony Canvas Overlay (播完即销毁，平时 0 DOM / 0 GPU 占用) */
+    .seal-3d-canvas {
+      position: fixed; inset: 0; width: 100vw; height: 100vh;
+      z-index: 9997; pointer-events: none;
     }
-    .seal-ray {
-      position: absolute; left: 50%; top: 50%; width: 42px; height: 2.5px; border-radius: 999px;
-      background: linear-gradient(90deg, transparent, #d9b36c 65%, #fff5d6);
-      transform-origin: left center;
-      box-shadow: 0 0 8px rgba(217, 179, 108, 0.7);
-    }
-    .seal-ceremony-stage.crimson .seal-ray {
-      background: linear-gradient(90deg, transparent, #c84537 60%, #ffd5c2);
-      box-shadow: 0 0 8px rgba(200, 69, 55, 0.65);
-    }
-    .seal-jade-body {
-      position: absolute; width: 92px; height: 92px;
-      filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.35));
-    }
-    .seal-shockwave {
-      position: absolute; width: 92px; height: 92px; border-radius: 14px;
-      border: 2px solid rgba(217, 179, 108, 0.85);
-      opacity: 0;
-    }
-    .seal-ceremony-stage.crimson .seal-shockwave { border-color: rgba(186, 56, 44, 0.82); }
-    .seal-spark {
-      position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; border-radius: 50%;
-      background: #f3d28e; box-shadow: 0 0 6px rgba(217, 179, 108, 0.9);
-      opacity: 0;
-    }
-    .seal-imprint {
-      position: absolute;
+    .seal-3d-imprint {
+      position: fixed; left: 50%; top: 52%; z-index: 9998; pointer-events: none;
       font-family: "Songti SC", "STSong", "SimSun", Georgia, serif;
-      font-size: 28px; font-weight: 700; letter-spacing: 0.16em; line-height: 1;
-      padding: 13px 18px 13px 22px; border-radius: 6px;
-      color: #a63228; border: 2.5px solid rgba(166, 50, 40, 0.9);
-      background: color-mix(in srgb, var(--surface) 90%, transparent);
-      box-shadow: inset 0 0 0 2px rgba(166, 50, 40, 0.24), var(--shadow-md);
-      backdrop-filter: blur(4px);
+      font-size: 34px; font-weight: 700; letter-spacing: 0.22em; line-height: 1;
+      padding: 16px 22px 16px 28px; border-radius: 5px;
+      color: #b83327; border: 3px solid rgba(184, 51, 39, 0.92);
+      background: color-mix(in srgb, var(--surface) 82%, transparent);
+      box-shadow: inset 0 0 0 2px rgba(184, 51, 39, 0.28), 0 18px 48px rgba(0, 0, 0, 0.36);
+      backdrop-filter: blur(6px);
       opacity: 0;
     }
-    body.dark-theme .seal-imprint { color: #e07a68; border-color: rgba(224, 122, 104, 0.9); }
-    .seal-ceremony-stage.gold .seal-imprint {
-      color: var(--gold); border-color: var(--gold);
-      box-shadow: inset 0 0 0 2px var(--gold-soft), 0 0 22px rgba(217, 179, 108, 0.25);
+    body.dark-theme .seal-3d-imprint { color: #e87260; border-color: rgba(232, 114, 96, 0.92); }
+    .seal-3d-imprint.gold {
+      color: #e6c67c; border-color: #d9b36c;
+      background: rgba(16, 15, 13, 0.86);
+      box-shadow: inset 0 0 0 2px rgba(217, 179, 108, 0.35), 0 0 36px rgba(217, 179, 108, 0.35), 0 20px 54px rgba(0, 0, 0, 0.52);
     }
 
     /* Chronicle Vertical Scroll Timeline */

@@ -391,114 +391,287 @@
       }, { passive: true });
     })();
 
-    // On-demand Jade Seal Convergence & Stamp Ceremony (流光聚玺 → 沉印落章 → 余韵震波，播完即销毁零开销)
+    // 电影级 3D「流光聚玺 → 沉印落章 → 俯视震波」实时渲染器（零第三方库，播完自动销毁）
     function showSealStampOverlay(label = '已证', gold = false) {
       if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      document.querySelectorAll('.seal-ceremony-stage').forEach((n) => n.remove());
-      const stage = document.createElement('div');
-      stage.className = `seal-ceremony-stage ${gold ? 'gold' : 'crimson'}`;
-      const accent = gold ? '#d9b36c' : '#c84537';
-      const jadeFill = gold ? 'rgba(34, 30, 22, 0.92)' : 'rgba(26, 22, 22, 0.92)';
+      document.querySelectorAll('.seal-3d-canvas, .seal-3d-imprint').forEach((n) => n.remove());
 
-      // 8 道汇聚流光
-      for (let i = 0; i < 8; i++) {
-        const ray = document.createElement('span');
-        ray.className = 'seal-ray';
-        stage.appendChild(ray);
-        const deg = i * 45;
-        ray.animate([
-          { opacity: 0, transform: `rotate(${deg - 24}deg) translateX(118px) scaleX(1.3)` },
-          { opacity: 0.95, transform: `rotate(${deg - 8}deg) translateX(52px) scaleX(1)`, offset: 0.45 },
-          { opacity: 0, transform: `rotate(${deg + 8}deg) translateX(0px) scaleX(0.15)` },
-        ], { duration: 480, delay: i * 18, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
-      }
+      const canvas = document.createElement('canvas');
+      canvas.className = 'seal-3d-canvas';
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      document.body.appendChild(canvas);
 
-      // 两圈落印冲击波
-      const waves = [0, 1].map(() => {
-        const w = document.createElement('div');
-        w.className = 'seal-shockwave';
-        stage.appendChild(w);
-        return w;
-      });
-
-      // 6 粒星尘火星
-      const sparks = Array.from({ length: 6 }, () => {
-        const sp = document.createElement('span');
-        sp.className = 'seal-spark';
-        stage.appendChild(sp);
-        return sp;
-      });
-
-      // 纸面朱砂/鎏金落款方印
       const imprint = document.createElement('div');
-      imprint.className = 'seal-imprint';
+      imprint.className = `seal-3d-imprint${gold ? ' gold' : ''}`;
       imprint.textContent = label;
-      stage.appendChild(imprint);
+      document.body.appendChild(imprint);
 
-      // 玉玺主体 SVG（覆斗玺台 + 拱形玉钮 + 鎏金雕纹）
-      const jadeWrap = document.createElement('div');
-      jadeWrap.className = 'seal-jade-body';
-      jadeWrap.innerHTML = `
-        <svg viewBox="0 0 100 100" width="92" height="92" aria-hidden="true">
-          <defs>
-            <linearGradient id="sgJadeG" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="${accent}" stop-opacity="0.95"/>
-              <stop offset="50%" stop-color="#f6e3b4" stop-opacity="0.95"/>
-              <stop offset="100%" stop-color="${accent}" stop-opacity="0.85"/>
-            </linearGradient>
-          </defs>
-          <!-- 玉玺拱钮 -->
-          <path d="M36 42 C36 22, 64 22, 64 42" fill="none" stroke="url(#sgJadeG)" stroke-width="5.5" stroke-linecap="round"/>
-          <circle cx="50" cy="24" r="4.5" fill="url(#sgJadeG)"/>
-          <!-- 阶梯覆斗玺身 -->
-          <path d="M24 44 L76 44 L82 56 L18 56 Z" fill="${jadeFill}" stroke="url(#sgJadeG)" stroke-width="2"/>
-          <rect x="16" y="56" width="68" height="26" rx="4" fill="${jadeFill}" stroke="url(#sgJadeG)" stroke-width="2.2"/>
-          <line x1="26" y1="69" x2="74" y2="69" stroke="url(#sgJadeG)" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 4"/>
-        </svg>
-      `;
-      stage.appendChild(jadeWrap);
-      document.body.appendChild(stage);
-
-      if (typeof jadeWrap.animate === 'function') {
-        // 玉玺：流光凝形 → 悬停蓄势 → 沉印盖下 → 轻抬化雾
-        jadeWrap.animate([
-          { opacity: 0, transform: 'translateY(-34px) scale(0.55) rotate(-8deg)' },
-          { opacity: 0.98, transform: 'translateY(-18px) scale(1.08) rotate(0deg)', offset: 0.34 },
-          { opacity: 1, transform: 'translateY(-22px) scale(1.12) rotate(0deg)', offset: 0.44 },
-          { opacity: 1, transform: 'translateY(6px) scale(0.92) rotate(-3deg)', offset: 0.56 },
-          { opacity: 1, transform: 'translateY(2px) scale(0.98) rotate(-3deg)', offset: 0.66 },
-          { opacity: 0, transform: 'translateY(-26px) scale(1.06) rotate(2deg)' },
-        ], { duration: 1280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
-
-        // 冲击波在 680ms 盖印触纸瞬间迸发
-        waves.forEach((w, idx) => {
-          w.animate([
-            { opacity: 0.9, transform: 'scale(0.65) rotate(-5deg)' },
-            { opacity: 0, transform: `scale(${1.9 + idx * 0.45}) rotate(-5deg)` },
-          ], { duration: 540, delay: 670 + idx * 90, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' });
-        });
-
-        // 火星四溅
-        sparks.forEach((sp, idx) => {
-          const ang = (Math.PI * 2 * idx) / sparks.length + 0.3;
-          const dist = 62 + (idx % 2) * 20;
-          sp.animate([
-            { opacity: 1, transform: 'translate(-50%, -50%) scale(1)' },
-            { opacity: 0, transform: `translate(${Math.cos(ang) * dist}px, ${Math.sin(ang) * dist}px) scale(0.2)` },
-          ], { duration: 480, delay: 680, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' });
-        });
-
-        // 纸面落款方印在触纸瞬间显现定格后淡去
-        const impAnim = imprint.animate([
-          { opacity: 0, transform: 'scale(1.15) rotate(-8deg)' },
-          { opacity: 0.98, transform: 'scale(0.98) rotate(-5deg)', offset: 0.14 },
-          { opacity: 0.96, transform: 'scale(1) rotate(-5deg)', offset: 0.72 },
-          { opacity: 0, transform: 'scale(0.97) translateY(-4px) rotate(-4deg)' },
-        ], { duration: 980, delay: 680, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
-        impAnim.onfinish = () => stage.remove();
-      } else {
-        setTimeout(() => stage.remove(), 1200);
+      // 3D 覆斗墨玉玺网格（底座方台 + 梯形覆斗 + 顶部玉钮）
+      function makeFrustum(y0, y1, r0, r1) {
+        const v = [
+          [-r0, y0, -r0], [r0, y0, -r0], [r0, y0, r0], [-r0, y0, r0],
+          [-r1, y1, -r1], [r1, y1, -r1], [r1, y1, r1], [-r1, y1, r1],
+        ];
+        const f = [
+          [0, 1, 2, 3], [4, 7, 6, 5],
+          [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0],
+        ];
+        return { v, f };
       }
+      const parts = [
+        makeFrustum(0, 26, 46, 46),     // 厚重墨玉印台
+        makeFrustum(26, 48, 44, 28),    // 阶梯覆斗斜身
+        makeFrustum(48, 66, 15, 11),    // 顶部玉玺拱钮
+      ];
+
+      const colRGB = gold ? [224, 184, 106] : [214, 82, 68];
+      const hiRGB = gold ? [255, 243, 204] : [255, 214, 194];
+      const streams = Array.from({ length: 56 }, (_, i) => ({
+        ang: (Math.PI * 2 * i) / 56 + Math.random() * 0.4,
+        rad: 220 + Math.random() * 240,
+        yOff: (Math.random() - 0.5) * 260,
+        speed: 0.9 + Math.random() * 0.5,
+        size: 1.4 + Math.random() * 2.2,
+      }));
+      const sparks = Array.from({ length: 34 }, (_, i) => {
+        const a = (Math.PI * 2 * i) / 34 + (Math.random() - 0.5) * 0.2;
+        const sp = 3.2 + Math.random() * 5.2;
+        return { x: 0, y: 0, z: 0, vx: Math.cos(a) * sp, vy: -(2.5 + Math.random() * 4.5), vz: Math.sin(a) * sp, life: 1 };
+      });
+
+      const cx = W * 0.5;
+      const cy = H * 0.52;
+      const fov = 560;
+      const start = performance.now();
+      const TOTAL = 2350;
+      let impacted = false;
+
+      function rot3D(p, rx, ry) {
+        const cy1 = Math.cos(ry), sy1 = Math.sin(ry);
+        const x1 = p[0] * cy1 - p[2] * sy1;
+        const z1 = p[0] * sy1 + p[2] * cy1;
+        const cx1 = Math.cos(rx), sx1 = Math.sin(rx);
+        const y2 = p[1] * cx1 - z1 * sx1;
+        const z2 = p[1] * sx1 + z1 * cx1;
+        return [x1, y2, z2];
+      }
+      function project(p) {
+        const s = fov / (fov + p[2] + 240);
+        return [cx + p[0] * s, cy - p[1] * s, s, p[2]];
+      }
+
+      function render3D(now) {
+        const t = now - start;
+        const u = Math.min(1, t / TOTAL);
+        ctx.clearRect(0, 0, W, H);
+
+        // 1) 电影级暗场聚光 + 天穹体积光柱
+        const bgAlpha = t < 260 ? (t / 260) * 0.48 : (t > 1850 ? Math.max(0, (TOTAL - t) / 500) * 0.48 : 0.48);
+        const vig = ctx.createRadialGradient(cx, cy, 40, cx, cy, Math.max(W, H) * 0.65);
+        vig.addColorStop(0, `rgba(10, 10, 13, ${(bgAlpha * 0.35).toFixed(3)})`);
+        vig.addColorStop(1, `rgba(6, 6, 9, ${bgAlpha.toFixed(3)})`);
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, W, H);
+
+        if (t < 1550) {
+          const beamA = t < 500 ? (t / 500) * 0.22 : Math.max(0, 1 - (t - 500) / 1050) * 0.22;
+          const beam = ctx.createLinearGradient(cx, 0, cx, cy + 90);
+          beam.addColorStop(0, `rgba(${colRGB[0]},${colRGB[1]},${colRGB[2]},0)`);
+          beam.addColorStop(0.65, `rgba(${colRGB[0]},${colRGB[1]},${colRGB[2]},${beamA.toFixed(3)})`);
+          beam.addColorStop(1, `rgba(${hiRGB[0]},${hiRGB[1]},${hiRGB[2]},${(beamA * 1.3).toFixed(3)})`);
+          ctx.fillStyle = beam;
+          ctx.beginPath();
+          ctx.moveTo(cx - 48, 0); ctx.lineTo(cx + 48, 0);
+          ctx.lineTo(cx + 120, cy + 90); ctx.lineTo(cx - 120, cy + 90);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // 2) 第一幕：3D 螺旋流光丝带向中心汇聚 (0 ~ 780ms)
+        if (t < 880) {
+          const p = Math.min(1, t / 760);
+          const ease = 1 - ((1 - p) ** 3);
+          ctx.lineCap = 'round';
+          for (const st of streams) {
+            const r = st.rad * (1 - ease);
+            const a = st.ang + ease * 2.8 * st.speed;
+            const y = 70 + st.yOff * (1 - ease);
+            const head = project([Math.cos(a) * r, y, Math.sin(a) * r]);
+            const tailR = r + 38 * (1 - p * 0.65);
+            const tailA = a - 0.24;
+            const tail = project([Math.cos(tailA) * tailR, y + st.yOff * 0.08, Math.sin(tailA) * tailR]);
+            const alpha = Math.sin(p * Math.PI) * 0.92;
+            const grad = ctx.createLinearGradient(tail[0], tail[1], head[0], head[1]);
+            grad.addColorStop(0, `rgba(${colRGB[0]},${colRGB[1]},${colRGB[2]},0)`);
+            grad.addColorStop(1, `rgba(${hiRGB[0]},${hiRGB[1]},${hiRGB[2]},${alpha.toFixed(3)})`);
+            ctx.strokeStyle = grad;
+            ctx.lineWidth = Math.max(1, st.size * head[2]);
+            ctx.beginPath();
+            ctx.moveTo(tail[0], tail[1]);
+            ctx.lineTo(head[0], head[1]);
+            ctx.stroke();
+          }
+        }
+
+        // 3) 3D 覆斗墨玉玺实时多面体光照渲染 (380ms ~ 1720ms)
+        if (t >= 360 && t <= 1750) {
+          let sealY = 92;
+          let sealScale = 1;
+          let sealAlpha = 1;
+          let rotY = 0.65;
+          let rotX = -0.36;
+
+          if (t < 820) {
+            // 流光凝形 + 悬空自转
+            const k = (t - 360) / 460;
+            const ek = 1 - ((1 - k) ** 3);
+            sealScale = 0.35 + ek * 0.72;
+            sealAlpha = Math.min(1, k * 1.4);
+            sealY = 128 - ek * 30;
+            rotY = -0.9 + ek * 1.55;
+          } else if (t < 1040) {
+            // 悬停蓄势微抬
+            const k = (t - 820) / 220;
+            sealY = 98 + Math.sin(k * Math.PI) * 24;
+            sealScale = 1.07 + Math.sin(k * Math.PI) * 0.06;
+            rotY = 0.65 + k * 0.12;
+          } else if (t < 1180) {
+            // 雷霆沉印垂直砸下
+            const k = (t - 1040) / 140;
+            const ek = k * k * k;
+            sealY = 98 * (1 - ek);
+            sealScale = 1.08 - ek * 0.08;
+            rotY = 0.77 * (1 - ek * 0.25);
+            rotX = -0.36 - ek * 0.08;
+          } else if (t < 1420) {
+            // 稳稳压印定格
+            sealY = 0;
+            sealScale = 1;
+            rotY = 0.58;
+            rotX = -0.44;
+          } else {
+            // 玉玺轻抬化作金雾消散
+            const k = (t - 1420) / 330;
+            sealY = k * 82;
+            sealAlpha = Math.max(0, 1 - k);
+            rotY = 0.58 + k * 0.45;
+          }
+
+          // 地面投影（随玉玺高度动态缩放深浅）
+          const shScale = Math.max(0.45, 1 - sealY / 170);
+          ctx.fillStyle = `rgba(0, 0, 0, ${(0.42 * shScale * sealAlpha).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy + 16, 62 * shScale, 26 * shScale, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 收集所有 3D 面片并按深度画家算法排序 + 真实光照着色
+          const faces = [];
+          const lightDir = [0.38, 0.84, -0.38];
+          for (const part of parts) {
+            const tv = part.v.map((pt) => {
+              const r = rot3D([pt[0] * sealScale, pt[1] * sealScale, pt[2] * sealScale], rotX, rotY);
+              return [r[0], r[1] + sealY, r[2]];
+            });
+            for (const idx of part.f) {
+              const a = tv[idx[0]], b = tv[idx[1]], c = tv[idx[2]], d = tv[idx[3]];
+              const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+              const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+              const nx = uy * vz - uz * vy;
+              const ny = uz * vx - ux * vz;
+              const nz = ux * vy - uy * vx;
+              const len = Math.hypot(nx, ny, nz) || 1;
+              const ndl = Math.max(0.08, (nx * lightDir[0] + ny * lightDir[1] + nz * lightDir[2]) / len);
+              const avgZ = (a[2] + b[2] + c[2] + d[2]) / 4;
+              faces.push({ pts: [a, b, c, d].map(project), z: avgZ, light: ndl });
+            }
+          }
+          faces.sort((m, n) => n.z - m.z);
+
+          for (const fc of faces) {
+            const shade = Math.round(18 + fc.light * 36);
+            const gTint = Math.round(fc.light * 26);
+            ctx.fillStyle = `rgba(${shade + gTint}, ${shade + Math.round(gTint * 0.72)}, ${shade + 4}, ${(0.96 * sealAlpha).toFixed(3)})`;
+            ctx.strokeStyle = `rgba(${colRGB[0]}, ${colRGB[1]}, ${colRGB[2]}, ${((0.35 + fc.light * 0.65) * sealAlpha).toFixed(3)})`;
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.moveTo(fc.pts[0][0], fc.pts[0][1]);
+            for (let i = 1; i < 4; i++) ctx.lineTo(fc.pts[i][0], fc.pts[i][1]);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+
+        // 4) 触纸瞬间触发阻尼微震 + 印记浮现 (t >= 1170ms)
+        if (!impacted && t >= 1170) {
+          impacted = true;
+          const shell = document.querySelector('.shell');
+          if (shell && typeof shell.animate === 'function') {
+            shell.animate([
+              { transform: 'translate3d(0, 0, 0)' },
+              { transform: 'translate3d(0, 3px, 0)' },
+              { transform: 'translate3d(0, -1.5px, 0)' },
+              { transform: 'translate3d(0, 0, 0)' },
+            ], { duration: 180, easing: 'ease-out' });
+          }
+          if (typeof imprint.animate === 'function') {
+            imprint.animate([
+              { opacity: 0, transform: 'translate(-50%, -50%) scale(1.18) rotate(-7deg)' },
+              { opacity: 0.98, transform: 'translate(-50%, -50%) scale(0.98) rotate(-5deg)', offset: 0.16 },
+              { opacity: 0.96, transform: 'translate(-50%, -50%) scale(1) rotate(-5deg)', offset: 0.74 },
+              { opacity: 0, transform: 'translate(-50%, -54%) scale(0.97) rotate(-4deg)' },
+            ], { duration: 1120, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
+          }
+        }
+
+        // 5) 3D 俯视透视地面冲击波 + 重力抛物线火花 (t >= 1170ms)
+        if (t >= 1170) {
+          const dt = t - 1170;
+          for (let wIdx = 0; wIdx < 2; wIdx++) {
+            const wp = Math.max(0, Math.min(1, (dt - wIdx * 110) / 680));
+            if (wp > 0 && wp < 1) {
+              const ew = 1 - ((1 - wp) ** 3);
+              const rx = 56 + ew * (195 + wIdx * 55);
+              const ry = rx * 0.42;
+              ctx.strokeStyle = `rgba(${colRGB[0]}, ${colRGB[1]}, ${colRGB[2]}, ${((1 - wp) * 0.82).toFixed(3)})`;
+              ctx.lineWidth = Math.max(0.8, 3.2 * (1 - wp));
+              ctx.beginPath();
+              ctx.ellipse(cx, cy + 12, rx, ry, 0, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          }
+          if (dt < 760) {
+            for (const sp of sparks) {
+              sp.x += sp.vx;
+              sp.y += sp.vy;
+              sp.z += sp.vz;
+              sp.vy += 0.22;
+              if (sp.y > 14) { sp.y = 14; sp.vy *= -0.35; }
+              const pr = project([sp.x, -sp.y, sp.z]);
+              const sa = Math.max(0, 1 - dt / 760);
+              ctx.fillStyle = `rgba(${hiRGB[0]}, ${hiRGB[1]}, ${hiRGB[2]}, ${sa.toFixed(3)})`;
+              ctx.beginPath();
+              ctx.arc(pr[0], pr[1] + 10, Math.max(1, 2.4 * pr[2] * sa), 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+        }
+
+        if (u < 1) {
+          requestAnimationFrame(render3D);
+        } else {
+          canvas.remove();
+          imprint.remove();
+        }
+      }
+      requestAnimationFrame(render3D);
     }
     window.previewSealStamp = (label = '破壁', gold = true) => showSealStampOverlay(label, gold);
 
