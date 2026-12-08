@@ -42,6 +42,8 @@ app-guard/quota-audit.jsonl
 app-guard/backups/
 app-guard/vault/
 app-guard/state.sqlite*
+app-guard/proactive-state.json
+app-guard/*.lock
 app-guard/*.tmp.*
 
 # Relay runtime DB
