@@ -562,12 +562,16 @@
       }
       const tick = () => {
         const elapsedSec = Math.max(0, (Date.now() - runningSession.startedAt) / 1000);
-        const clock = fmtClock(elapsedSec);
+        const targetSec = Math.max(300, Number(runningSession.targetMin || 25) * 60);
+        const overtime = elapsedSec >= targetSec;
+        const clock = overtime ? `+${fmtClock(elapsedSec - targetSec)}` : fmtClock(elapsedSec);
         document.getElementById('sessTimer').textContent = clock;
+        bar.classList.toggle('overtime', overtime);
+        const stLbl = document.getElementById('sessStateLabel');
+        if (stLbl) stLbl.textContent = overtime ? '已达标 · 破壁冲刺中' : '正在推进主线';
         document.title = `▶ ${clock} · ${sessLabel.slice(0, 18)} — StudyGuard`;
         const progEl = document.getElementById('sessProgressBar');
         if (progEl) {
-          const targetSec = Math.max(300, Number(runningSession.targetMin || 25) * 60);
           const pct = Math.min(100, Math.round((elapsedSec / targetSec) * 100));
           progEl.style.width = `${pct}%`;
         }
@@ -620,12 +624,19 @@
       }
       noiseCtx = null; noiseGain = null; noiseMode = 'off';
     }
-    function toggleFocusNoise(forceOff = false) {
+    function setNoiseBtnUi(label, active) {
+      const txt = document.getElementById('sessNoiseText');
+      const bars = document.getElementById('sessSoundBars');
       const btn = document.getElementById('sessNoiseBtn');
+      if (txt) txt.textContent = label;
+      else if (btn) btn.textContent = label;
+      if (bars) bars.classList.toggle('on', Boolean(active));
+    }
+    function toggleFocusNoise(forceOff = false) {
       const nextMode = forceOff ? 'off' : (noiseMode === 'off' ? 'brown' : (noiseMode === 'brown' ? 'gamma40' : 'off'));
       stopFocusNoise();
       if (nextMode === 'off') {
-        if (btn) btn.textContent = '声场：关';
+        setNoiseBtnUi('声场：关', false);
         return;
       }
       try {
@@ -672,7 +683,7 @@
         }
 
         noiseMode = nextMode;
-        if (btn) btn.textContent = nextMode === 'gamma40' ? '声场：40Hz 伽马' : '声场：棕噪';
+        setNoiseBtnUi(nextMode === 'gamma40' ? '声场：40Hz 伽马' : '声场：棕噪', true);
         showToast(nextMode === 'gamma40' ? '已切换至 40Hz 伽马双耳节拍心流声场（建议佩戴耳机）' : '已开启书房雨声棕噪专注声场');
       } catch { showToast('当前环境不支持 Web Audio'); }
     }
@@ -1291,9 +1302,11 @@
       // 7-day strip + Earned Streak Freeze Shield
       const shieldTxt = ins.freezeShields && ins.freezeShields.available > 0 ? ` · 🛡${ins.freezeShields.available}` : '';
       document.getElementById('streakPill').textContent = `连击 ${ins.streak || 0} 天 · ${ins.activeDays7 || 0}/7${shieldTxt}`;
+      const todayYmd = (STATE.quests && STATE.quests.date) || '';
       document.getElementById('dayStrip').innerHTML = (ins.last7Days || []).map((d) => `
-        <div class="day-cell ${d.met ? 'met' : ''}" title="${esc(d.date)}：${d.count} 条成果">
+        <div class="day-cell ${d.met ? 'met' : ''} ${d.date === todayYmd ? 'today' : ''}" title="${esc(d.date)}：${d.count} 条成果">
           <div>${esc(d.label)}</div>
+          <span class="day-seal-dot" aria-hidden="true"></span>
         </div>
       `).join('');
       document.getElementById('reviewNote').textContent = ins.reviewNote || '';
@@ -3853,6 +3866,7 @@
       try {
         const st = await api('/api/proactive/state');
         if (!st || !st.ok) return;
+        const prevDeferred = PROACTIVE_STATE ? Number(PROACTIVE_STATE.deferredCount || 0) : 0;
         PROACTIVE_STATE = st;
         const pill = document.getElementById('proactivePill');
         const txt = document.getElementById('proactivePillText');
@@ -3865,6 +3879,9 @@
         if (badge) {
           badge.textContent = String(cnt);
           badge.classList.toggle('on', cnt > 0);
+        }
+        if (cnt > prevDeferred && pill) {
+          pulseElement(pill, 'rgba(74, 222, 128, 0.45)');
         }
         const sideCp = document.getElementById('sideCopilot');
         const sbLabel = document.getElementById('sbStatusLabel');

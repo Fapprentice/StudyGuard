@@ -31,17 +31,24 @@
     }
     .hud.shield .hud-dot { background: #4ade80; }
     .metric {
-      min-width: 74px;
-      text-align: center;
-      border-right: 1px solid rgba(246, 245, 240, 0.14);
-      padding-right: 10px;
+      position: relative; width: 52px; height: 52px; flex: 0 0 52px;
+      display: grid; place-items: center;
+      margin-right: 2px;
+    }
+    .hud-ring { transform: rotate(-90deg); }
+    .hud-orbit { transform-origin: 24px 24px; animation: hudSpin 28s linear infinite; }
+    .hud.shield .hud-orbit { animation-duration: 50s; stroke: #4ade80; }
+    @keyframes hudSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .metric-inner {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; line-height: 1;
     }
     .num {
       font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-      font-size: 21px; font-weight: 700; letter-spacing: -0.02em;
+      font-size: 13px; font-weight: 700; letter-spacing: -0.02em;
       color: #d9b36c; font-variant-numeric: tabular-nums;
     }
-    .unit { font-size: 10px; color: #a1a1aa; margin-top: 2px; }
+    .unit { font-size: 8.5px; color: #a1a1aa; margin-top: 2px; }
     .info { flex: 1; min-width: 0; }
     .title {
       font-size: 12.5px; font-weight: 600; color: #f6f5f0;
@@ -68,8 +75,15 @@
 <body>
   <div class="hud">
     <div class="metric">
-      <div class="num" id="hudNum">--</div>
-      <div class="unit" id="hudUnit">可用分钟</div>
+      <svg viewBox="0 0 48 48" width="48" height="48">
+        <circle class="hud-orbit" cx="24" cy="24" r="21" fill="none" stroke="rgba(217,179,108,0.35)" stroke-width="1" stroke-dasharray="2.5 5" />
+        <circle cx="24" cy="24" r="17" fill="none" stroke="rgba(246,245,240,0.12)" stroke-width="2.6" />
+        <circle class="hud-ring" id="hudRingArc" cx="24" cy="24" r="17" fill="none" stroke="#d9b36c" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="106.8" stroke-dashoffset="106.8" />
+      </svg>
+      <div class="metric-inner">
+        <div class="num" id="hudNum">--</div>
+        <div class="unit" id="hudUnit">余量</div>
+      </div>
     </div>
     <div class="info">
       <div class="title"><span class="hud-dot" id="hudDot"></span><span id="hudTitle">StudyGuard 4.0</span></div>

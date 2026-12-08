@@ -20,19 +20,31 @@ function render() {
   const fl = STATE.flowChannel;
   const ch = STATE.chronobiology;
 
+  const arc = document.getElementById('hudRingArc');
   if (sess && sess.endAt) {
     const diff = Math.round((Date.parse(sess.endAt) - Date.now()) / 1000);
     num.textContent = diff >= 0 ? fmtMMSS(diff) : '+' + fmtMMSS(-diff);
-    unit.textContent = diff >= 0 ? '专注倒计时' : '已达标冲刺';
+    unit.textContent = diff >= 0 ? '专注' : '冲刺';
     title.textContent = sess.title || '推进主线中';
     startBtn.style.display = 'none';
+    if (arc && sess.startedAt) {
+      const total = Math.max(60, (Date.parse(sess.endAt) - sess.startedAt) / 1000);
+      const ratio = Math.max(0, Math.min(1, ((Date.now() - sess.startedAt) / 1000) / total));
+      arc.setAttribute('stroke-dashoffset', String((106.8 * (1 - ratio)).toFixed(1)));
+      arc.setAttribute('stroke', diff < 0 ? '#4ade80' : '#d9b36c');
+    }
   } else {
     const rem = STATE.quota && STATE.quota.remainMin != null ? Math.round(STATE.quota.remainMin) : '--';
     num.textContent = String(rem);
-    unit.textContent = '娱乐余量(分)';
+    unit.textContent = '余量';
     const mainTop = STATE.quests && STATE.quests.main && STATE.quests.main[0];
     title.textContent = mainTop ? mainTop.title : `${(STATE.profile && STATE.profile.hostName) || '宿主'} · Lv.${STATE.hostLevel || 1}`;
     startBtn.style.display = mainTop ? 'inline-flex' : 'none';
+    if (arc) {
+      const pct = (STATE.autopilot && STATE.autopilot.enabled) ? Number(STATE.autopilot.progressPct || 0) : 0;
+      arc.setAttribute('stroke-dashoffset', String((106.8 * (1 - pct / 100)).toFixed(1)));
+      arc.setAttribute('stroke', '#d9b36c');
+    }
   }
 
   const parts = [];
