@@ -75,6 +75,38 @@ object RelayClient {
         }
     }
 
+    fun commandStatus(prefs: Prefs, commandId: String): JSONObject {
+        val base = prefs.serverUrl.trim().trimEnd('/')
+        val device = prefs.deviceId.trim()
+        val token = prefs.token.trim()
+        if (base.isEmpty() || device.isEmpty() || token.isEmpty()) throw IllegalStateException("未配置 relay")
+        val body = ByteArray(0)
+        val timestamp = (System.currentTimeMillis() / 1000).toString()
+        val nonce = UUID.randomUUID().toString().replace("-", "")
+        val signature = hmac(token, "$timestamp\n$nonce\n$device\n${sha256(body)}")
+        val encodedId = java.net.URLEncoder.encode(commandId, "UTF-8")
+        val conn = (URL("$base/v1/command/$encodedId/status").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10000
+            readTimeout = 10000
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("X-Device-Id", device)
+            setRequestProperty("X-Timestamp", timestamp)
+            setRequestProperty("X-Nonce", nonce)
+            setRequestProperty("X-Signature", signature)
+            setRequestProperty("Connection", "close")
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw IllegalStateException("relay $code: ${text.take(100)}")
+            return JSONObject(text).getJSONObject("command")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun sendCommand(prefs: Prefs, action: String, payloadObj: JSONObject = JSONObject()): String {
         val base = prefs.serverUrl.trim().trimEnd('/')
         val device = prefs.deviceId.trim()

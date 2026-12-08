@@ -20,6 +20,7 @@ export const ACTION_ARMS = [
 ];
 
 const ARM_MAP = new Map(ACTION_ARMS.map((a) => [a.id, a]));
+const EXPERIENCE_RESPONSES = ['continued_study', 'planned_rest', 'output_only', 'declined_reminder'];
 
 // 标准正态采样（Box-Muller）
 function sampleNormal(rng = Math.random) {
@@ -84,6 +85,8 @@ export function createEvolutionEngine({
       version: 2,
       bandits: {}, // { [contextKey]: { [armId]: { alpha, beta, pulls, rewards } } }
       pendingEpisodes: [], // [{ id, contextKey, armId, startedAtMs, baselineStudySec, evaluateAfterMs }]
+      settledEpisodes: [],
+      experienceFeedback: [],
       lifeContexts: [], // [{ id, label, mode: 'gentle_override'|'sprint'|'note', expiresAtMs, createdAt }]
       skills: [], // Voyager 高胜率个人技能库 [{ id, name, kind, winRatePct, pulls, promotedAt }]
       historyCount: 0,
@@ -283,6 +286,41 @@ export function createEvolutionEngine({
     return { ok: false, error: '缺少有效 episodeId 或 contextKey+armId' };
   }
 
+  function recordExperience({ episodeId = '', response = '' } = {}) {
+    if (typeof episodeId !== 'string' || !episodeId.trim()) throw new TypeError('episodeId is required');
+    if (!EXPERIENCE_RESPONSES.includes(response)) throw new TypeError(`response must be one of ${EXPERIENCE_RESPONSES.join(', ')}`);
+    const ep = state.pendingEpisodes.find((item) => item.id === episodeId)
+      || state.settledEpisodes.find((item) => item.id === episodeId);
+    if (!ep) return { ok: false, error: 'episode not found' };
+    if (ep.experienceResponse) return { ok: true, alreadyRecorded: true, response: ep.experienceResponse };
+    const lateNeutral = ep.settledAt && ['planned_rest', 'output_only', 'declined_reminder'].includes(response);
+    if (lateNeutral) {
+      const arm = ensureContextArms(ep.contextKey)[ep.armId];
+      arm.pulls = Math.max(0, arm.pulls - 1);
+      state.historyCount = Math.max(0, state.historyCount - 1);
+      if (ep.reward) {
+        arm.alpha = Math.max(1.5, arm.alpha - 1);
+        arm.rewards = Math.max(0, arm.rewards - 1);
+      } else {
+        arm.beta = Math.max(1.5, arm.beta - 1);
+      }
+    }
+    ep.experienceResponse = response;
+    ep.experienceRecordedAt = new Date().toISOString();
+    const feedback = { episodeId, contextKey: ep.contextKey, armId: ep.armId, response, recordedAt: ep.experienceRecordedAt };
+    state.experienceFeedback.unshift(feedback);
+    state.experienceFeedback = state.experienceFeedback.slice(0, 120);
+    saveState();
+    appendLog({
+      kind: lateNeutral ? 'experience_feedback_reconciled' : 'experience_feedback',
+      summary: lateNeutral
+        ? `补记「${response}」并撤销该 episode 的客观胜负样本`
+        : `记录干预反馈「${response}」；该选择不直接计为有效或无效`,
+      after: feedback,
+    });
+    return { ok: true, feedback, reconciled: Boolean(lateNeutral) };
+  }
+
   // 定时客观结算：检查满 10 分钟的 pendingEpisodes，读取真实 OS 有效学习秒数增量打分
   function settlePendingEpisodes(nowMs = Date.now()) {
     const due = [];
@@ -296,18 +334,32 @@ export function createEvolutionEngine({
     state.pendingEpisodes = remain;
     const curStudySec = Number(getStudySecToday() || 0);
     let settled = 0;
+    let neutral = 0;
     for (const ep of due) {
+      if (['planned_rest', 'output_only', 'declined_reminder'].includes(ep.experienceResponse)) {
+        appendLog({
+          kind: 'episode_neutral',
+          summary: `干预结果标记为「${ep.experienceResponse}」，不更新策略胜负统计`,
+          after: { episodeId: ep.id, contextKey: ep.contextKey, armId: ep.armId, response: ep.experienceResponse },
+        });
+        neutral++;
+        settled++;
+        continue;
+      }
       const gainedSec = Math.max(0, curStudySec - Number(ep.baselineStudySec || 0));
       const reward = gainedSec >= 180 ? 1 : 0; // 10 分钟内产生 >= 3 分钟有效学习判定为有效回流
+      state.settledEpisodes.unshift({ ...ep, reward, settledAt: new Date(nowMs).toISOString() });
+      state.settledEpisodes = state.settledEpisodes.slice(0, 120);
       applyReward({
         contextKey: ep.contextKey,
         armId: ep.armId,
         reward,
         reason: `10分钟内实测有效学习 +${Math.round(gainedSec / 60)} 分钟`,
       });
-      settled += 1;
+      settled++;
     }
-    return { ok: true, settled };
+    saveState();
+    return { ok: true, settled, neutral };
   }
 
   // L4 分级低风险自动演化：仅允许 ±5 分钟心流微调并保留完整 before 快照供一键回滚
@@ -490,12 +542,27 @@ export function createEvolutionEngine({
       };
     }).sort((x, y) => y.winRatePct - x.winRatePct);
 
+    const feedbackPendingEpisodes = [
+      ...(state.pendingEpisodes || []).map((episode) => ({ ...episode, settlement: 'pending' })),
+      ...(state.settledEpisodes || []).filter((episode) => !episode.experienceResponse)
+        .map((episode) => ({ ...episode, settlement: 'objective_settled' })),
+    ].filter((episode) => !episode.experienceResponse).map((episode) => ({
+      id: episode.id,
+      contextKey: episode.contextKey,
+      armId: episode.armId,
+      actionName: ARM_MAP.get(episode.armId).name,
+      settlement: episode.settlement,
+      evaluateAfterMs: episode.evaluateAfterMs,
+      settledAt: episode.settledAt || '',
+    }));
     return {
       ok: true,
       historyCount: state.historyCount,
       pendingCount: (state.pendingEpisodes || []).length,
+      feedbackPendingEpisodes,
       lifeContexts: activeLC,
       skills: state.skills || [],
+      experienceFeedback: state.experienceFeedback.slice(0, 20),
       globalArms,
       byContext: ranking,
       logs: readLogs(20),
@@ -508,6 +575,7 @@ export function createEvolutionEngine({
     detectLifeContextFromText,
     selectAction,
     recordFeedback,
+    recordExperience,
     settlePendingEpisodes,
     autoEvolveFlow,
     evolveSkillsAndContracts,

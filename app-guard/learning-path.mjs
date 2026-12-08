@@ -1,12 +1,30 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { validateSignalSource } from './signal-fetcher.mjs';
 
 const FILE = 'learning-path.json';
 const ASSIST_MODES = ['independent', 'reference', 'ai_assisted', 'unobserved'];
 const MASTERY_STATES = ['pending', 'guided', 'independent_pass', 'transfer_pass'];
 const PROMPT_LEVELS = ['example', 'guided', 'independent', 'transfer', 'delayed_check'];
-const EMPTY = { profile: {}, stage: 'profile', candidates: [], direction: null, previousDirection: null, previousTasks: [], tasks: [], outcomes: [], signals: [], updatedAt: null };
+const EVIDENCE_SOURCE_KEYS = ['obsidian', 'artifacts', 'git'];
+const DEFAULT_EVIDENCE_SOURCES = { obsidian: true, artifacts: true, git: true };
+const EMPTY = {
+  profile: {},
+  stage: 'profile',
+  candidates: [],
+  direction: null,
+  previousDirection: null,
+  previousTasks: [],
+  tasks: [],
+  outcomes: [],
+  signals: [],
+  signalSources: [],
+  evidenceSources: { ...DEFAULT_EVIDENCE_SOURCES },
+  evidenceItems: [],
+  comparisons: [],
+  updatedAt: null,
+};
 
 export function redactSensitiveText(value) {
   if (typeof value !== 'string') throw new TypeError('value must be text');
@@ -213,10 +231,124 @@ export function summarizeSignals(signals) {
   return groups;
 }
 
+function normalizeEvidenceTitleKey(title) {
+  return String(title || '')
+    .replace(/^(无感推进：|试炼推进：|工程提交：)+/, '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+export function aggregateLocalEvidence({
+  artifacts = [],
+  obsidianNotes = [],
+  gitCommits = [],
+  allowedSources = DEFAULT_EVIDENCE_SOURCES,
+} = {}) {
+  if (!Array.isArray(artifacts) || !Array.isArray(obsidianNotes) || !Array.isArray(gitCommits)) {
+    throw new TypeError('artifacts, obsidianNotes, and gitCommits must be arrays');
+  }
+  if (!allowedSources || typeof allowedSources !== 'object' || Array.isArray(allowedSources)) {
+    throw new TypeError('allowedSources must be an object');
+  }
+  for (const key of EVIDENCE_SOURCE_KEYS) {
+    if (typeof allowedSources[key] !== 'boolean') {
+      throw new TypeError(`allowedSources.${key} must be a boolean`);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const seenKeys = new Set();
+  const items = [];
+  const pushUnique = (entry) => {
+    const title = String(entry.title || '').trim().slice(0, 140);
+    if (!title) return;
+    const dedupeKey = normalizeEvidenceTitleKey(title);
+    if (!dedupeKey || seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    items.push({
+      id: entry.id || randomUUID(),
+      source: entry.source,
+      refId: String(entry.refId || '').slice(0, 160),
+      title,
+      topic: String(entry.topic || '').trim().slice(0, 80),
+      observation: String(entry.observation || '').trim().slice(0, 320),
+      occurredAt: entry.occurredAt || nowIso,
+      recordedAt: nowIso,
+    });
+  };
+
+  if (allowedSources.artifacts) {
+    for (const art of artifacts) {
+      if (!art || typeof art !== 'object') continue;
+      if (art.status === 'revoked') continue;
+      const isGitAuto = String(art.title || '').startsWith('工程提交：') || art.source === 'git_commit';
+      if (isGitAuto && !allowedSources.git) continue;
+      pushUnique({
+        source: isGitAuto ? 'git' : 'artifact',
+        refId: art.id || art.questId || '',
+        title: art.title || art.summary || '',
+        topic: art.attrName || art.attrId || '',
+        observation: `${art.status === 'verified' ? '已验证作品' : '待复核作品'}${art.summary ? `：${art.summary}` : ''}`,
+        occurredAt: art.createdAt || art.at || nowIso,
+      });
+    }
+  }
+
+  if (allowedSources.git) {
+    for (const commit of gitCommits) {
+      if (!commit || typeof commit !== 'object') continue;
+      pushUnique({
+        source: 'git',
+        refId: commit.hash || commit.id || '',
+        title: commit.message || commit.title || '',
+        topic: commit.repo || '工程提交',
+        observation: commit.summary || `Git 提交留痕${commit.hash ? ` (${String(commit.hash).slice(0, 7)})` : ''}`,
+        occurredAt: commit.date || commit.at || nowIso,
+      });
+    }
+  }
+
+  if (allowedSources.obsidian) {
+    for (const note of obsidianNotes) {
+      if (!note || typeof note !== 'object') continue;
+      const tags = Array.isArray(note.tags) ? note.tags.slice(0, 4).join('、') : '';
+      pushUnique({
+        source: 'obsidian',
+        refId: note.relPath || note.path || note.id || '',
+        title: note.title || note.name || '',
+        topic: tags || '知识库笔记',
+        observation: note.excerpt || note.summary || `本地笔记${note.relPath ? `（${note.relPath}）` : ''}`,
+        occurredAt: note.mtime || note.updatedAt || nowIso,
+      });
+    }
+  }
+
+  items.sort((a, b) => String(b.occurredAt).localeCompare(String(a.occurredAt)));
+  return items.slice(0, 40);
+}
+
+function scoreComparisonSlot(slotResult) {
+  let score = 0;
+  if (slotResult.completed) score += 2;
+  if (slotResult.canExplain) score += 2;
+  if (slotResult.wantContinue) score += 2;
+  if (slotResult.assistMode === 'independent') score += 1;
+  return score;
+}
+
 export function createLearningPath(dataDir) {
   if (typeof dataDir !== 'string' || !dataDir.trim()) throw new TypeError('dataDir is required');
   const file = path.join(dataDir, FILE);
-  const read = () => existsSync(file) ? { ...EMPTY, ...JSON.parse(readFileSync(file, 'utf8')) } : structuredClone(EMPTY);
+  const read = () => {
+    if (!existsSync(file)) return structuredClone(EMPTY);
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    return {
+      ...structuredClone(EMPTY),
+      ...raw,
+      evidenceSources: { ...DEFAULT_EVIDENCE_SOURCES, ...(raw.evidenceSources || {}) },
+    };
+  };
   const write = (state) => {
     mkdirSync(dataDir, { recursive: true });
     state.updatedAt = new Date().toISOString();
@@ -456,6 +588,225 @@ export function createLearningPath(dataDir) {
       }
       state.signals = state.signals.slice(-100);
       delete state.review;
+      return write(state);
+    },
+    setEvidenceSources(sources) {
+      if (!sources || typeof sources !== 'object' || Array.isArray(sources)) {
+        throw new TypeError('evidence sources must be an object');
+      }
+      const state = read();
+      const nextSources = { ...state.evidenceSources };
+      let revokedAny = false;
+      for (const [key, val] of Object.entries(sources)) {
+        if (!EVIDENCE_SOURCE_KEYS.includes(key)) throw new TypeError(`unknown evidence source: ${key}`);
+        if (typeof val !== 'boolean') throw new TypeError(`evidenceSources.${key} must be a boolean`);
+        if (nextSources[key] === true && val === false) revokedAny = true;
+        nextSources[key] = val;
+      }
+      state.evidenceSources = nextSources;
+      const sourceEnabled = {
+        obsidian: nextSources.obsidian,
+        artifact: nextSources.artifacts,
+        git: nextSources.git,
+      };
+      state.evidenceItems = (state.evidenceItems || []).filter((item) => item && sourceEnabled[item.source]);
+      if (revokedAny && (state.candidates.length > 0 || state.review)) {
+        state.candidates = [];
+        delete state.review;
+        if (state.stage !== 'active') {
+          state.stage = profileReadiness(state.profile).ready ? 'analysis' : 'profile';
+        }
+      }
+      return write(state);
+    },
+    syncLocalEvidence(items) {
+      if (!Array.isArray(items)) throw new TypeError('evidence items must be an array');
+      const state = read();
+      const sourceEnabled = {
+        obsidian: Boolean(state.evidenceSources?.obsidian),
+        artifact: Boolean(state.evidenceSources?.artifacts),
+        git: Boolean(state.evidenceSources?.git),
+      };
+      const seen = new Set();
+      const cleaned = [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new TypeError('each evidence item must be an object');
+        if (!Object.hasOwn(sourceEnabled, item.source)) throw new TypeError(`invalid evidence source: ${item.source}`);
+        if (typeof item.title !== 'string' || !item.title.trim()) throw new TypeError('evidence item requires title');
+        if (!sourceEnabled[item.source]) continue;
+        const key = normalizeEvidenceTitleKey(item.title);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        cleaned.push({
+          id: typeof item.id === 'string' && item.id ? item.id : randomUUID(),
+          source: item.source,
+          refId: String(item.refId || '').slice(0, 160),
+          title: item.title.trim().slice(0, 140),
+          topic: String(item.topic || '').trim().slice(0, 80),
+          observation: String(item.observation || '').trim().slice(0, 320),
+          occurredAt: String(item.occurredAt || new Date().toISOString()),
+          recordedAt: new Date().toISOString(),
+        });
+      }
+      state.evidenceItems = cleaned.slice(0, 40);
+      return write(state);
+    },
+    startComparison({ candidateAId, candidateBId, taskA, taskB, minutes = 20 } = {}) {
+      if (typeof candidateAId !== 'string' || !candidateAId || typeof candidateBId !== 'string' || !candidateBId) {
+        throw new TypeError('candidateAId and candidateBId are required');
+      }
+      if (candidateAId === candidateBId) {
+        throw new RangeError('candidateAId and candidateBId must be distinct');
+      }
+      if (typeof taskA !== 'string' || !taskA.trim() || typeof taskB !== 'string' || !taskB.trim()) {
+        throw new TypeError('taskA and taskB descriptions are required');
+      }
+      const parsedMin = Number(minutes);
+      if (!Number.isInteger(parsedMin) || parsedMin < 15 || parsedMin > 25) {
+        throw new RangeError('comparison sample minutes must be an integer from 15 to 25');
+      }
+      const state = read();
+      const candA = state.candidates.find((item) => item.id === candidateAId);
+      const candB = state.candidates.find((item) => item.id === candidateBId);
+      if (!candA || !candB) throw new Error('both candidates must exist in current candidates');
+      const comparison = {
+        id: randomUUID(),
+        candidateA: { id: candA.id, title: candA.title, task: taskA.trim().slice(0, 300), minutes: parsedMin },
+        candidateB: { id: candB.id, title: candB.title, task: taskB.trim().slice(0, 300), minutes: parsedMin },
+        status: 'active',
+        results: { A: null, B: null },
+        winnerCandidateId: null,
+        summary: '',
+        createdAt: new Date().toISOString(),
+        completedAt: null,
+      };
+      state.comparisons = [comparison, ...(state.comparisons || [])].slice(0, 20);
+      return write(state);
+    },
+    recordComparisonResult(comparisonId, { slot, completed, actualMinutes, assistMode = 'independent', wantContinue, canExplain, notes = '' } = {}) {
+      if (typeof comparisonId !== 'string' || !comparisonId.trim()) throw new TypeError('comparisonId is required');
+      if (slot !== 'A' && slot !== 'B') throw new TypeError('slot must be A or B');
+      if (typeof completed !== 'boolean' || typeof wantContinue !== 'boolean' || typeof canExplain !== 'boolean') {
+        throw new TypeError('completed, wantContinue, and canExplain must be booleans');
+      }
+      const parsedMin = Number(actualMinutes);
+      if (!Number.isInteger(parsedMin) || parsedMin < 1 || parsedMin > 120) {
+        throw new RangeError('actualMinutes must be an integer from 1 to 120');
+      }
+      if (!ASSIST_MODES.includes(assistMode)) {
+        throw new TypeError(`assistMode must be one of ${ASSIST_MODES.join(', ')}`);
+      }
+      const state = read();
+      const comp = (state.comparisons || []).find((item) => item.id === comparisonId);
+      if (!comp) throw new Error('comparison not found');
+      comp.results[slot] = {
+        completed,
+        actualMinutes: parsedMin,
+        assistMode,
+        wantContinue,
+        canExplain,
+        notes: String(notes || '').trim().slice(0, 400),
+        recordedAt: new Date().toISOString(),
+      };
+      if (comp.results.A && comp.results.B) {
+        const scoreA = scoreComparisonSlot(comp.results.A);
+        const scoreB = scoreComparisonSlot(comp.results.B);
+        comp.status = 'completed';
+        comp.completedAt = new Date().toISOString();
+        if (scoreA > scoreB) {
+          comp.winnerCandidateId = comp.candidateA.id;
+          comp.summary = `小样对比偏向「${comp.candidateA.title}」（得分 ${scoreA} vs ${scoreB}，结合完成度、独立解释与继续意愿）。`;
+        } else if (scoreB > scoreA) {
+          comp.winnerCandidateId = comp.candidateB.id;
+          comp.summary = `小样对比偏向「${comp.candidateB.title}」（得分 ${scoreB} vs ${scoreA}，结合完成度、独立解释与继续意愿）。`;
+        } else {
+          comp.winnerCandidateId = null;
+          comp.summary = `两个方向小样得分接近（均为 ${scoreA}），建议结合现实约束或补充一轮任务再决定。`;
+        }
+      }
+      return write(state);
+    },
+    addSignalSource(source) {
+      const validated = validateSignalSource(source);
+      const state = read();
+      const list = state.signalSources || [];
+      const existing = list.find((item) => item.url === validated.url);
+      if (existing) {
+        existing.label = validated.label;
+        existing.jurisdiction = validated.jurisdiction;
+        existing.cadenceDays = validated.cadenceDays;
+        existing.kind = validated.kind;
+      } else {
+        list.push({
+          id: randomUUID(),
+          ...validated,
+          enabled: true,
+          lastCheckedAt: null,
+          lastStatus: 'never',
+          lastError: '',
+          createdAt: new Date().toISOString(),
+        });
+      }
+      state.signalSources = list.slice(-30);
+      return write(state);
+    },
+    removeSignalSource(id) {
+      if (typeof id !== 'string' || !id.trim()) throw new TypeError('signal source id is required');
+      const state = read();
+      const list = state.signalSources || [];
+      const idx = list.findIndex((item) => item.id === id);
+      if (idx === -1) throw new Error('signal source not found');
+      list.splice(idx, 1);
+      state.signalSources = list;
+      return write(state);
+    },
+    recordSignalSourceCheck(id, { ok, error = '', checkedAt = new Date().toISOString(), signals = [] } = {}) {
+      if (typeof id !== 'string' || !id.trim()) throw new TypeError('signal source id is required');
+      if (typeof ok !== 'boolean') throw new TypeError('ok must be a boolean');
+      if (!Array.isArray(signals)) throw new TypeError('signals must be an array');
+      const state = read();
+      const src = (state.signalSources || []).find((item) => item.id === id);
+      if (!src) throw new Error('signal source not found');
+      src.lastCheckedAt = String(checkedAt || new Date().toISOString());
+      src.lastStatus = ok ? 'ok' : 'error';
+      src.lastError = ok ? '' : String(error || 'fetch failed').slice(0, 300);
+      if (ok && signals.length > 0) {
+        const nowIso = src.lastCheckedAt;
+        for (const sig of signals) {
+          if (!sig || typeof sig.title !== 'string' || !sig.title.trim() || typeof sig.url !== 'string') continue;
+          const parsed = new URL(sig.url);
+          if (parsed.protocol !== 'https:' || parsed.username || parsed.password) continue;
+          const normalizedUrl = parsed.toString();
+          const existing = state.signals.find((item) => item.url === normalizedUrl);
+          if (existing) {
+            existing.title = sig.title.trim().slice(0, 180);
+            existing.source = String(sig.source || src.label).slice(0, 100);
+            existing.jurisdiction = String(sig.jurisdiction || src.jurisdiction).slice(0, 80);
+            existing.status = ['proposed', 'published', 'effective', 'superseded'].includes(sig.status) ? sig.status : 'published';
+            existing.publishedAt = String(sig.publishedAt || '').slice(0, 40);
+            existing.effectiveAt = String(sig.effectiveAt || '').slice(0, 40);
+            existing.summary = String(sig.summary || '').slice(0, 1200);
+            existing.verifiedAt = nowIso;
+          } else {
+            state.signals.push({
+              id: randomUUID(),
+              title: sig.title.trim().slice(0, 180),
+              url: normalizedUrl,
+              source: String(sig.source || src.label).slice(0, 100),
+              jurisdiction: String(sig.jurisdiction || src.jurisdiction).slice(0, 80),
+              status: ['proposed', 'published', 'effective', 'superseded'].includes(sig.status) ? sig.status : 'published',
+              publishedAt: String(sig.publishedAt || '').slice(0, 40),
+              effectiveAt: String(sig.effectiveAt || '').slice(0, 40),
+              summary: String(sig.summary || '').slice(0, 1200),
+              supersedesSignalId: '',
+              verifiedAt: nowIso,
+              recordedAt: nowIso,
+            });
+          }
+        }
+        state.signals = state.signals.slice(-100);
+        delete state.review;
+      }
       return write(state);
     },
     reset() {

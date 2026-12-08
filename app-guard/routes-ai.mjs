@@ -586,7 +586,20 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
     if (url === '/api/evolution/feedback' && req.method === 'POST') {
       return sendJson(res, 410, { ok: false, error: '反馈只能由系统验证的客观事件结算' }, cors);
     }
-  
+
+    if (url === '/api/evolution/experience' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!EVOLUTION) return sendJson(res, 503, { ok: false, error: '进化引擎未初始化' }, cors);
+      const body = await readBody(req);
+      try {
+        const result = EVOLUTION.recordExperience({ episodeId: body.episodeId, response: body.response });
+        return sendJson(res, result.ok ? 200 : 409, result, cors);
+      } catch (error) {
+        if (error instanceof TypeError) return sendJson(res, 400, { ok: false, error: error.message }, cors);
+        throw error;
+      }
+    }
+
     if (url === '/api/evolution/life-context' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       if (!EVOLUTION) return sendJson(res, 503, { ok: false, error: '进化引擎未初始化' }, cors);

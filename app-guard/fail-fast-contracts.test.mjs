@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureToken } from './agent.mjs';
-import { computeAdaptiveAdjustment, createLearningPath, learningTaskSnapshot, summarizeSignals } from './learning-path.mjs';
+import { createGrowthEngine } from './growth.mjs';
+import { computeAdaptiveAdjustment, createLearningPath, learningTaskSnapshot, summarizeSignals, aggregateLocalEvidence } from './learning-path.mjs';
+import { computePilotReport } from './pilot-metrics.mjs';
+import { fetchSignalSource, parseFeedXml, parseGitHubReleasePayload, validateSignalSource } from './signal-fetcher.mjs';
 import { createSecretStore } from './secret-store.mjs';
 import { expectedSignature, verifySignedRequest } from '../relay/src/auth.mjs';
 import { validateDateRange, validateHealth, validateHealthRange, validateIngest } from '../relay/src/validate.mjs';
@@ -186,6 +189,18 @@ test('fail-fast contract: verifySignedRequest rejects missing token or headers w
   assert.equal(missingHeaders.code, 'bad_request');
 });
 
+test('fail-fast contract: growth rejects invalid persisted trial-match state', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-growth-trial-match-failfast-'));
+  try {
+    const growth = createGrowthEngine({ dataDir: dir });
+    growth.loadQuests();
+    writeFileSync(path.join(dir, 'quests.json'), JSON.stringify({ version: 1, trialMatches: { id: 'not-an-array' } }));
+    assert.throws(() => growth.loadQuests(), { code: 'INVALID_TRIAL_MATCHES' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('fail-fast contract: learning-path adaptive helpers, outcome contracts, and rollback reject invalid inputs', () => {
   assert.throws(() => computeAdaptiveAdjustment(null), { name: 'TypeError' });
   assert.throws(() => computeAdaptiveAdjustment({}), { name: 'TypeError' });
@@ -217,6 +232,44 @@ test('fail-fast contract: learning-path adaptive helpers, outcome contracts, and
       () => store.addSignal({ title: '无效替代', url: 'https://example.com/s', status: 'effective', supersedesSignalId: 'missing-id' }),
       /superseded signal not found/,
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fail-fast contract: pilot-metrics, local evidence, comparisons, and signal-fetcher reject invalid inputs', async () => {
+  assert.throws(() => computePilotReport({ growthDashboard: null, learningState: {} }), { name: 'TypeError' });
+  assert.throws(() => computePilotReport({ growthDashboard: {}, learningState: [] }), { name: 'TypeError' });
+  assert.throws(() => computePilotReport({ growthDashboard: {}, learningState: {}, evolutionStatus: 'bad' }), { name: 'TypeError' });
+  assert.throws(() => computePilotReport({ growthDashboard: {}, learningState: {}, now: 'not-a-date' }), { name: 'TypeError' });
+
+  assert.throws(() => aggregateLocalEvidence({ artifacts: 'bad' }), { name: 'TypeError' });
+  assert.throws(() => aggregateLocalEvidence({ allowedSources: { obsidian: 'yes', artifacts: true, git: true } }), { name: 'TypeError' });
+
+  assert.throws(() => validateSignalSource({ kind: 'ftp', label: 'bad', url: 'https://example.com/feed.xml' }), { name: 'TypeError' });
+  assert.throws(() => validateSignalSource({ kind: 'https_feed', label: 'local', url: 'https://127.0.0.1/feed.xml' }), { name: 'TypeError' });
+  assert.throws(() => validateSignalSource({ kind: 'https_feed', label: 'private', url: 'https://192.168.1.1/feed.xml' }), { name: 'TypeError' });
+  assert.throws(() => validateSignalSource({ kind: 'https_feed', label: 'http', url: 'http://example.com/feed.xml' }), { name: 'TypeError' });
+  assert.throws(() => validateSignalSource({ kind: 'github_release', label: 'bad-host', url: 'https://example.com/owner/repo' }), { name: 'TypeError' });
+  assert.throws(() => validateSignalSource({ kind: 'https_feed', label: 'bad-cadence', url: 'https://example.com/feed.xml', cadenceDays: 0 }), { name: 'RangeError' });
+  assert.throws(() => parseGitHubReleasePayload('bad', { label: 'x' }), { name: 'TypeError' });
+  assert.throws(() => parseFeedXml('<rss></rss>', { label: 'x' }), { name: 'SyntaxError' });
+  await assert.rejects(
+    () => fetchSignalSource({ kind: 'https_feed', label: 'x', url: 'https://example.com/feed.xml' }, { fetchImpl: 'not-fn' }),
+    { name: 'TypeError' },
+  );
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-lp-v4-failfast-'));
+  try {
+    const store = createLearningPath(dir);
+    assert.throws(() => store.setEvidenceSources({ unknownSource: true }), { name: 'TypeError' });
+    assert.throws(() => store.setEvidenceSources({ obsidian: 'true' }), { name: 'TypeError' });
+    assert.throws(() => store.syncLocalEvidence('not-array'), { name: 'TypeError' });
+    assert.throws(() => store.startComparison({ candidateAId: 'a', candidateBId: 'a', taskA: 't1', taskB: 't2', minutes: 20 }), { name: 'RangeError' });
+    assert.throws(() => store.startComparison({ candidateAId: 'a', candidateBId: 'b', taskA: 't1', taskB: 't2', minutes: 10 }), { name: 'RangeError' });
+    assert.throws(() => store.recordComparisonResult('missing', { slot: 'C', completed: true, actualMinutes: 20, wantContinue: true, canExplain: true }), { name: 'TypeError' });
+    assert.throws(() => store.removeSignalSource('missing-id'), /signal source not found/);
+    assert.throws(() => store.recordSignalSourceCheck('missing-id', { ok: true }), /signal source not found/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

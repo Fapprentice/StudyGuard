@@ -1,7 +1,7 @@
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb, upsertUsage, recordBatch, pullUsage, rememberNonce, prune, upsertQuota, getQuota, recordHealth, pullHealth, enqueueCommand, pullCommands } from './db.mjs';
+import { openDb, upsertUsage, recordBatch, pullUsage, rememberNonce, prune, upsertQuota, getQuota, recordHealth, pullHealth, enqueueCommand, pullCommands, getCommandStatus, recordCommandReceipt } from './db.mjs';
 import { parseDeviceTokens, verifySignedRequest } from './auth.mjs';
 import { validateIngest, validateDateRange, validateHealth, validateHealthRange } from './validate.mjs';
 
@@ -355,6 +355,62 @@ export function createRelay({
         }
       }
 
+      const commandStatusMatch = url.pathname.match(/^\/v1\/command\/([a-zA-Z0-9_-]+)\/status$/);
+      if (req.method === 'GET' && commandStatusMatch) {
+        const device = String(req.headers['x-device-id'] || '').trim();
+        const auth = verifySignedRequest({ req, body: Buffer.alloc(0), token: deviceTokens.get(device), deviceId: device, clockSkewSec });
+        if (!auth.ok) return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!rememberNonce(db, device, auth.nonce, auth.timestamp)) {
+            db.exec('ROLLBACK');
+            return json(res, 401, { ok: false, error: 'nonce_reused' });
+          }
+          db.exec('COMMIT');
+        } catch (error) {
+          db.exec('ROLLBACK');
+          throw error;
+        }
+        const command = getCommandStatus(db, commandStatusMatch[1]);
+        if (!command || command.device !== device) return json(res, 404, { ok: false, error: 'not_found' });
+        return json(res, 200, { ok: true, command });
+      }
+
+      const commandReceiptMatch = url.pathname.match(/^\/v1\/command\/([a-zA-Z0-9_-]+)\/receipt$/);
+      if (req.method === 'POST' && commandReceiptMatch) {
+        let rawBody;
+        try {
+          rawBody = await readBody(req, maxBody);
+        } catch (error) {
+          return json(res, 413, { ok: false, error: error.code || 'read_failed' });
+        }
+        const auth = verifySignedRequest({ req, body: rawBody, token: pcToken, deviceId: 'pc', clockSkewSec });
+        if (!auth.ok) return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
+        let body;
+        try { body = JSON.parse(rawBody.toString('utf8')); } catch { return json(res, 400, { ok: false, error: 'bad_json' }); }
+        if (!['completed', 'failed'].includes(body.status) || !body.result || typeof body.result !== 'object' || Array.isArray(body.result)) {
+          return json(res, 400, { ok: false, error: 'invalid_receipt' });
+        }
+        if (JSON.stringify(body.result).length > 4096) return json(res, 400, { ok: false, error: 'receipt_too_large' });
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!rememberNonce(db, 'pc', auth.nonce, auth.timestamp)) {
+            db.exec('ROLLBACK');
+            return json(res, 401, { ok: false, error: 'nonce_reused' });
+          }
+          const command = recordCommandReceipt(db, { id: commandReceiptMatch[1], status: body.status, result: body.result });
+          if (!command) {
+            db.exec('ROLLBACK');
+            return json(res, 404, { ok: false, error: 'not_found' });
+          }
+          db.exec('COMMIT');
+          return json(res, 200, { ok: true, command });
+        } catch (error) {
+          db.exec('ROLLBACK');
+          throw error;
+        }
+      }
+
       if (req.method === 'POST' && url.pathname === '/v1/command') {
         let rawBody;
         try {
@@ -384,20 +440,20 @@ export function createRelay({
         if (JSON.stringify(payloadObj).length > 8192) {
           return json(res, 400, { ok: false, error: 'payload_too_large' });
         }
+        const tsMs = Date.now();
+        const id = `cmd_${tsMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
         db.exec('BEGIN IMMEDIATE');
         try {
           if (!rememberNonce(db, device, auth.nonce, auth.timestamp)) {
             db.exec('ROLLBACK');
             return json(res, 401, { ok: false, error: 'nonce_reused' });
           }
+          enqueueCommand(db, { id, cmd: action, payload: payloadObj, deviceId: device, tsMs });
           db.exec('COMMIT');
-        } catch (e) {
+        } catch (error) {
           db.exec('ROLLBACK');
-          throw e;
+          throw error;
         }
-        const tsMs = Date.now();
-        const id = `cmd_${tsMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-        enqueueCommand(db, { id, cmd: action, payload: payloadObj, deviceId: device, tsMs });
         return json(res, 200, { ok: true, id, action });
       }
 

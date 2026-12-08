@@ -368,13 +368,29 @@ class MainActivity : Activity() {
                 Toast.makeText(this@MainActivity, "正在发送指令：$label…", Toast.LENGTH_SHORT).show()
                 Thread {
                     try {
-                        RelayClient.sendCommand(prefs, action)
+                        val queued = JSONObject(RelayClient.sendCommand(prefs, action))
+                        val commandId = queued.getString("id")
+                        var status = "queued"
+                        var result = JSONObject()
+                        for (attempt in 0 until 15) {
+                            Thread.sleep(1000)
+                            val command = RelayClient.commandStatus(prefs, commandId)
+                            status = command.optString("status", "queued")
+                            result = command.optJSONObject("result") ?: JSONObject()
+                            if (status == "completed" || status == "failed") break
+                        }
                         runOnUiThread {
-                            Toast.makeText(this@MainActivity, "✓ 指令已送达电脑端：$label", Toast.LENGTH_SHORT).show()
+                            val message = when (status) {
+                                "completed" -> "电脑已执行：$label"
+                                "failed" -> "电脑执行失败：${result.optString("error", "请检查电脑状态")}"
+                                "delivered" -> "电脑已接收，执行回执待返回：$label"
+                                else -> "已排队，等待电脑接收与执行回执：$label"
+                            }
+                            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
                         }
                     } catch (e: Exception) {
                         runOnUiThread {
-                            Toast.makeText(this@MainActivity, "发送失败：${e.message ?: "请检查网络"}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@MainActivity, "远控状态待确认：${e.message ?: "请检查网络"}", Toast.LENGTH_LONG).show()
                         }
                     }
                 }.start()

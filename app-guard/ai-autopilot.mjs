@@ -47,8 +47,17 @@ export function createAiAutopilot({
   log = () => {},
 } = {}) {
   const cacheFile = path.join(dataDir, 'ai-autopilot.json');
+  const FAIL_COOLDOWN_MS = 15 * 60 * 1000;
+  const failedUntil = new Map();
   let state = loadState();
   let running = false;
+
+  function canTry(key, nowMs) {
+    return (failedUntil.get(key) || 0) <= nowMs;
+  }
+  function markFailed(key, nowMs) {
+    failedUntil.set(key, nowMs + FAIL_COOLDOWN_MS);
+  }
 
   function loadState() {
     if (existsSync(cacheFile)) {
@@ -102,6 +111,8 @@ export function createAiAutopilot({
 
     running = true;
     const executed = [];
+    const nowMs = now.getTime();
+    let attempted = 0;
     try {
       const today = todayKey(now);
       const stage = stageOfHour(now.getHours());
@@ -128,7 +139,8 @@ export function createAiAutopilot({
       const pool = (q.artifacts || []).filter((a) => a && a.status !== 'revoked' && String(a.note || '').trim().length >= 12);
 
       // 1) 自动活的系统人格播报（按时段 morning/progress/evening 切换）
-      if (executed.length < maxTasksPerTick && (!state.briefing || state.briefing.stage !== stage)) {
+      if (attempted < maxTasksPerTick && canTry('briefing', nowMs) && (!state.briefing || state.briefing.stage !== stage)) {
+        attempted += 1;
         try {
           const r = await generatePersonaBriefing(mcfg, {
             persona: profile.persona || {},
@@ -147,12 +159,14 @@ export function createAiAutopilot({
             executed.push('briefing');
           }
         } catch (e) {
+          markFailed('briefing', nowMs);
           log(`briefing failed: ${e.message || e}`);
         }
       }
 
       // 2) 自动高质量 AI 跨界顿悟（每日 1 条，替换机械拼词）
-      if (executed.length < maxTasksPerTick && !state.epiphany && pool.length >= 2) {
+      if (attempted < maxTasksPerTick && canTry('epiphany', nowMs) && !state.epiphany && pool.length >= 2) {
+        attempted += 1;
         try {
           const a = pool[0];
           const b = pool.find((x) => x.id !== a.id && x.attrId !== a.attrId) || pool[1];
@@ -167,12 +181,14 @@ export function createAiAutopilot({
             executed.push('epiphany');
           }
         } catch (e) {
+          markFailed('epiphany', nowMs);
           log(`epiphany failed: ${e.message || e}`);
         }
       }
 
       // 3) 自动预热 2 分钟分心破冰微步（主线变化时自动更新）
-      if (executed.length < maxTasksPerTick && (!state.icebreaker || state.icebreaker.mainTitle !== mainTitle || state.icebreaker.contextual !== true)) {
+      if (attempted < maxTasksPerTick && canTry('icebreaker', nowMs) && (!state.icebreaker || state.icebreaker.mainTitle !== mainTitle || state.icebreaker.contextual !== true)) {
+        attempted += 1;
         try {
           const r = await generateRelapseIcebreaker(mcfg, {
             mainTitle,
@@ -190,6 +206,7 @@ export function createAiAutopilot({
             executed.push('icebreaker');
           }
         } catch (e) {
+          markFailed('icebreaker', nowMs);
           log(`icebreaker failed: ${e.message || e}`);
         }
       }
@@ -202,7 +219,8 @@ export function createAiAutopilot({
         }
       }
       const blindSig = `${pool.length}:${missed.length}:${mainTitle}`;
-      if (executed.length < maxTasksPerTick && pool.length >= 1 && (!state.blindspots || state.blindspots.sig !== blindSig)) {
+      if (attempted < maxTasksPerTick && canTry('blindspots', nowMs) && pool.length >= 1 && (!state.blindspots || state.blindspots.sig !== blindSig)) {
+        attempted += 1;
         try {
           const r = await diagnoseKnowledgeBlindspots(mcfg, {
             artifacts: pool,
@@ -219,12 +237,14 @@ export function createAiAutopilot({
             executed.push('blindspots');
           }
         } catch (e) {
+          markFailed('blindspots', nowMs);
           log(`blindspots failed: ${e.message || e}`);
         }
       }
 
       // 5) 自动草拟 Obsidian 知识卡（今日有主线且专注达 20+ 分钟，或尚无今日草稿）
-      if (executed.length < maxTasksPerTick && mainTitle && (!state.autoDraft || (studyMinToday - (state.lastDraftStudyMin || 0)) >= 25)) {
+      if (attempted < maxTasksPerTick && canTry('autoDraft', nowMs) && mainTitle && (!state.autoDraft || (studyMinToday - (state.lastDraftStudyMin || 0)) >= 25)) {
+        attempted += 1;
         try {
           const r = await draftStudyNoteFromContext(mcfg, {
             mainTitle,
@@ -243,12 +263,14 @@ export function createAiAutopilot({
             emitSystemPulse('ai_autodraft', `📝 本地 AI 已为你自动草拟 Obsidian 知识卡《${r.title}》，打开 3.1 工具箱可一键入库`, { priority: 'low' });
           }
         } catch (e) {
+          markFailed('autoDraft', nowMs);
           log(`autoDraft failed: ${e.message || e}`);
         }
       }
 
       // 6) 自动 AI 动态编剧每日奇遇（每日 1 条不重样奇遇）
-      if (executed.length < maxTasksPerTick && !state.adventure) {
+      if (attempted < maxTasksPerTick && canTry('adventure', nowMs) && !state.adventure) {
+        attempted += 1;
         try {
           const attrs = Array.isArray(profile.attributes) ? [...profile.attributes] : [];
           attrs.sort((x, y) => (Number(x.exp) || 0) - (Number(y.exp) || 0));
@@ -266,13 +288,15 @@ export function createAiAutopilot({
             executed.push('adventure');
           }
         } catch (e) {
+          markFailed('adventure', nowMs);
           log(`adventure failed: ${e.message || e}`);
         }
       }
 
       // 7) 自动 Obsidian 语义双链扫描（笔记数变化时更新）
       const linkSig = `${pool.length}`;
-      if (executed.length < maxTasksPerTick && pool.length >= 2 && (!state.semanticLinks || state.semanticLinks.sig !== linkSig)) {
+      if (attempted < maxTasksPerTick && canTry('semanticLinks', nowMs) && pool.length >= 2 && (!state.semanticLinks || state.semanticLinks.sig !== linkSig)) {
+        attempted += 1;
         try {
           const r = await suggestSemanticLinks(mcfg, { artifacts: pool });
           if (r && r.ok) {
@@ -281,13 +305,15 @@ export function createAiAutopilot({
             executed.push('semanticLinks');
           }
         } catch (e) {
+          markFailed('semanticLinks', nowMs);
           log(`semanticLinks failed: ${e.message || e}`);
         }
       }
 
       // 8) 自动周度 AI 自主调参提案（每 3 天或首次自动评估一次）
       const tuningStale = !state.tuning || (Date.now() - Date.parse(state.tuning.generatedAt || 0) > 3 * 86400000);
-      if (executed.length < maxTasksPerTick && tuningStale) {
+      if (attempted < maxTasksPerTick && canTry('tuning', nowMs) && tuningStale) {
+        attempted += 1;
         try {
           const ledgerEvents = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(400) : [];
           const causal = computeCausalInsights({ artifacts: pool, ledgerEvents });
@@ -309,6 +335,7 @@ export function createAiAutopilot({
             executed.push('tuning');
           }
         } catch (e) {
+          markFailed('tuning', nowMs);
           log(`tuning failed: ${e.message || e}`);
         }
       }

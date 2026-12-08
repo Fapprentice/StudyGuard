@@ -11,7 +11,7 @@ function ymd(d = new Date()) {
     String(d.getDate()).padStart(2, '0');
 }
 
-function setup() {
+function setup({ onRemoteCommand = null, commands = [], receiptFailures = 0, malformedReceipts = 0 } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'studyguard-mobile-'));
   process.env.STUDYGUARD_MOBILE_PC_TOKEN = 'pc-token';
   const config = {
@@ -43,9 +43,33 @@ function setup() {
     flush() {},
   };
   const audits = [];
+  const requests = [];
   const audit = (kind, minutes, note, meta) => audits.push({ kind, minutes, note, meta });
   let rows = [];
-  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, rows }) });
+  let pendingCommands = [...commands];
+  let commandPulls = 0;
+  const fetchImpl = async (input, options = {}) => {
+    const url = new URL(input);
+    if (url.pathname === '/v1/commands') {
+      commandPulls++;
+      const pulledCommands = pendingCommands;
+      pendingCommands = [];
+      return { ok: true, status: 200, json: async () => ({ ok: true, commands: pulledCommands }) };
+    }
+    if (/\/v1\/command\/[^/]+\/receipt$/.test(url.pathname)) {
+      requests.push({ url: url.toString(), options });
+      if (receiptFailures > 0) {
+        receiptFailures--;
+        return { ok: false, status: 503, json: async () => ({ ok: false, error: 'temporary_failure' }) };
+      }
+      if (malformedReceipts > 0) {
+        malformedReceipts--;
+        return { ok: true, status: 200, json: async () => { throw new SyntaxError('invalid JSON'); } };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, command: { status: 'completed' } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, rows }) };
+  };
   const mobile = createMobileSync({
     dataDir: dir,
     getConfig: () => config,
@@ -53,12 +77,14 @@ function setup() {
     audit,
     log: () => {},
     fetchImpl,
+    onRemoteCommand,
   });
   return {
-    dir, config, quotaState, audits, mobile,
+    dir, config, quotaState, audits, requests, mobile,
+    get commandPulls() { return commandPulls; },
     setRows(next) { rows = next; },
     reopen() {
-      return createMobileSync({ dataDir: dir, getConfig: () => config, quota, audit, log: () => {}, fetchImpl });
+      return createMobileSync({ dataDir: dir, getConfig: () => config, quota, audit, log: () => {}, fetchImpl, onRemoteCommand });
     },
     close() { rmSync(dir, { recursive: true, force: true }); delete process.env.STUDYGUARD_MOBILE_PC_TOKEN; },
   };
@@ -187,5 +213,127 @@ test('mobile sync + quota2 v3: resetPool epoch bump blocks old mobile backfill a
     assert.equal(quota.summary().usedMobileSec, 60);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mobile sync records explicit completed and failed receipts for consumed remote commands', async () => {
+  const commands = [
+    { id: 'cmd_success', action: 'pause_30', payload: {} },
+    { id: 'cmd_failure', action: 'unknown_action', payload: {} },
+  ];
+  const t = setup({
+    commands,
+    onRemoteCommand: async (command) => command.action === 'pause_30'
+      ? { ok: true, message: '已暂停' }
+      : { ok: false, error: 'unsupported_command' },
+  });
+  try {
+    const result = await t.mobile.sync();
+    assert.equal(result.ok, true);
+    assert.equal(t.requests.length, 2);
+    const receipts = t.requests.map((request) => JSON.parse(Buffer.from(request.options.body).toString('utf8')));
+    assert.deepEqual(receipts, [
+      { status: 'completed', result: { message: '已暂停' } },
+      { status: 'failed', result: { error: 'unsupported_command' } },
+    ]);
+    assert.match(t.requests[0].url, /cmd_success\/receipt$/);
+    assert.match(t.requests[1].url, /cmd_failure\/receipt$/);
+    assert.equal(t.requests[0].options.headers['X-Device-Id'], 'pc');
+  } finally {
+    t.close();
+  }
+});
+
+test('mobile sync retries persisted remote command receipts without re-executing the command', async () => {
+  let executions = 0;
+  const t = setup({
+    commands: [{ id: 'cmd_retry', action: 'pause_30', payload: {} }],
+    receiptFailures: 1,
+    onRemoteCommand: async () => {
+      executions++;
+      return { ok: true, message: '已暂停' };
+    },
+  });
+  try {
+    await t.mobile.sync();
+    assert.equal(executions, 1);
+    assert.equal(t.requests.length, 1);
+    await t.mobile.sync();
+    assert.equal(executions, 1);
+    assert.equal(t.requests.length, 2);
+    assert.equal(t.requests[0].url, t.requests[1].url);
+    assert.equal(JSON.stringify(t.requests[0].options.body), JSON.stringify(t.requests[1].options.body));
+  } finally {
+    t.close();
+  }
+});
+
+test('mobile sync does not consume new commands while old receipts remain unacknowledged', async () => {
+  let executions = 0;
+  const t = setup({
+    commands: [
+      { id: 'cmd_first', action: 'pause_30', payload: {} },
+      { id: 'cmd_second', action: 'roll_encounter', payload: {} },
+    ],
+    receiptFailures: 4,
+    onRemoteCommand: async () => {
+      executions++;
+      return { ok: true, message: 'done' };
+    },
+  });
+  try {
+    await t.mobile.sync();
+    assert.equal(executions, 2);
+    assert.equal(t.commandPulls, 1);
+    await t.mobile.sync();
+    assert.equal(t.commandPulls, 1);
+    await t.mobile.sync();
+    assert.equal(executions, 2);
+    assert.equal(t.commandPulls, 2);
+  } finally {
+    t.close();
+  }
+});
+
+test('mobile sync reports an interrupted in-flight command instead of replaying its side effect', async () => {
+  let executions = 0;
+  const t = setup({
+    onRemoteCommand: async () => {
+      executions++;
+      return { ok: true, message: 'must not replay' };
+    },
+  });
+  try {
+    writeFileSync(path.join(t.dir, 'mobile-state.json'), JSON.stringify({
+      version: 1,
+      ledgerEpoch: 0,
+      rows: {},
+      pausedByMonth: {},
+      pendingCommandReceipts: [{ id: 'cmd_interrupted', status: 'processing', result: {} }],
+    }));
+    await t.mobile.sync();
+    assert.equal(executions, 0);
+    assert.equal(t.requests.length, 1);
+    const receipt = JSON.parse(Buffer.from(t.requests[0].options.body).toString('utf8'));
+    assert.deepEqual(receipt, { status: 'failed', result: { error: 'command_execution_interrupted' } });
+  } finally {
+    t.close();
+  }
+});
+
+test('mobile sync keeps receipts pending when relay returns malformed success JSON', async () => {
+  const t = setup({
+    commands: [{ id: 'cmd_bad_receipt', action: 'pause_30', payload: {} }],
+    malformedReceipts: 1,
+    onRemoteCommand: async () => ({ ok: true, message: 'done' }),
+  });
+  try {
+    await t.mobile.sync();
+    assert.equal(t.requests.length, 1);
+    await t.mobile.sync();
+    assert.equal(t.requests.length, 2);
+    assert.equal(t.requests[0].url, t.requests[1].url);
+  } finally {
+    t.close();
   }
 });

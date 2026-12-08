@@ -474,7 +474,12 @@ test('growth v3: chronobiology golden window, ultradian alert, BM25 RAG memory a
       evidenceType: 'artifact',
       note: '完成阶段试炼第一个节点的前期准备与核心拆解工作',
     });
-    assert.ok(doneTrialQuest.trialAdvance && doneTrialQuest.trialAdvance.ok === true);
+    assert.ok(doneTrialQuest.trialMatch && doneTrialQuest.trialMatch.candidate);
+    assert.equal(doneTrialQuest.trialMatch.candidate.status, 'pending');
+    assert.equal(g.getDashboard().trials[0].steps[0].done, false);
+    const confirmed = g.resolveTrialMatch(doneTrialQuest.trialMatch.candidate.id, { action: 'confirm' });
+    assert.equal(confirmed.ok, true);
+    assert.equal(confirmed.advance.ok, true);
     assert.equal(g.getDashboard().trials[0].steps[0].done, true);
     const dashFinal = g.getDashboard();
     assert.ok(dashFinal.todayAutoStats && dashFinal.todayAutoStats.ambientBlocks >= 1);
@@ -955,6 +960,130 @@ test('main quest nextStep persists independently from ambient/git auto notes and
     assert.equal(done.receipt.output.confirmed, true);
     assert.equal(done.receipt.mastery.status, 'unverified');
     assert.match(done.receipt.mastery.summary, /待验证/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('trial title matches remain candidates until confirmed and can be corrected or rejected', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-growth-trial-match-'));
+  try {
+    const g = createGrowthEngine({ dataDir: dir, nowFn: () => new Date('2026-12-06T20:10:00+08:00') });
+    const firstTrial = g.createTrial({ title: '报告项目', steps: ['校验日期清洗边界', '输出汇总报告'] }).trial;
+    const secondTrial = g.createTrial({ title: '测试项目', steps: ['建立回归测试'] }).trial;
+    const quest = g.createQuest({ kind: 'main', title: '校验日期清洗边界', attrId: 'craft' });
+    const result = g.completeQuest(quest.id, {
+      evidenceType: 'artifact',
+      note: '完成日期清洗并记录边界结果，供后续验证使用',
+      sessionValidSec: 1200,
+      forceCrit: false,
+    });
+    const candidate = result.trialMatch.candidate;
+    assert.equal(candidate.status, 'pending');
+    assert.equal(g.getDashboard().trials.find((trial) => trial.id === firstTrial.id).steps[0].done, false);
+    assert.equal(result.receipt.mastery.status, 'candidate_trial_match');
+    assert.match(result.receipt.mastery.summary, /不代表技能掌握/);
+
+    const corrected = g.resolveTrialMatch(candidate.id, {
+      action: 'correct',
+      trialId: secondTrial.id,
+      stepId: secondTrial.steps[0].id,
+    });
+    assert.equal(corrected.candidate.status, 'corrected');
+    assert.equal(g.getDashboard().trials.find((trial) => trial.id === firstTrial.id).steps[0].done, false);
+    assert.equal(g.getDashboard().trials.find((trial) => trial.id === secondTrial.id).steps[0].done, true);
+    const stored = g.loadQuests().artifacts.find((artifact) => artifact.id === result.artifact.id);
+    assert.equal(stored.receipt.mastery.status, 'trial_association_confirmed');
+    assert.match(stored.receipt.mastery.summary, /不等同于技能掌握/);
+
+    const rejectedQuest = g.createQuest({ kind: 'main', title: '输出汇总报告', attrId: 'craft' });
+    const rejectedResult = g.completeQuest(rejectedQuest.id, {
+      evidenceType: 'artifact',
+      note: '整理报告相关内容，添加说明和可复核的输出记录',
+      sessionValidSec: 1200,
+      forceCrit: false,
+    });
+    const rejected = g.resolveTrialMatch(rejectedResult.trialMatch.candidate.id, { action: 'reject' });
+    assert.equal(rejected.candidate.status, 'rejected');
+    assert.equal(g.getDashboard().trials.find((trial) => trial.id === firstTrial.id).steps[1].done, false);
+    assert.throws(() => g.resolveTrialMatch(rejectedResult.trialMatch.candidate.id, { action: 'guess' }), { name: 'TypeError' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dormancy offers one non-punitive 10-minute re-entry task and exposes current reward rules', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-growth-reentry-'));
+  let now = new Date('2026-12-01T10:00:00Z');
+  try {
+    const g = createGrowthEngine({ dataDir: dir, nowFn: () => new Date(now) });
+    const quest = g.createQuest({ kind: 'main', title: '整理项目说明', attrId: 'craft' });
+    g.completeQuest(quest.id, {
+      evidenceType: 'artifact',
+      note: '完成项目说明并保存清晰可复核的交付记录',
+      sessionValidSec: 1200,
+      forceCrit: false,
+    });
+    now = new Date('2026-12-06T10:00:00Z');
+    const dashboard = g.getDashboard();
+    assert.equal(dashboard.dormancy.dormant, true);
+    assert.deepEqual(dashboard.reentry, { available: true, taskMinutes: 10, reason: dashboard.dormancy.message });
+    assert.equal(dashboard.readiness.computedAt, now.toISOString());
+    assert.equal(dashboard.rewardRules.verifiedBudgetMultiplier, 1);
+    assert.equal(dashboard.rewardRules.masteryBudgetMultiplier, 1.2);
+    assert.equal(dashboard.rewardRules.overflowCoinsPerMinute, 2);
+    g.updateProfile({ rules: { budgetSoftCapMin: 20 } });
+    assert.equal(g.getDashboard().rewardRules.budgetSoftCapMin, 30);
+
+    const first = g.createReentryQuest();
+    const second = g.createReentryQuest();
+    assert.equal(first.ok, true);
+    assert.equal(first.item.estMin, 10);
+    assert.equal(first.item.rewardMin, 0);
+    assert.match(first.item.lastNote, /不用补赶过去的天数/);
+    assert.equal(second.alreadyExists, true);
+    assert.equal(second.item.id, first.item.id);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pending trial matches survive the resolved-history cap and stale-step confirmation can finish idempotently', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-growth-trial-retention-'));
+  try {
+    const g = createGrowthEngine({ dataDir: dir, nowFn: () => new Date('2026-12-06T20:10:00Z') });
+    const trial = g.createTrial({ title: '候选保留测试', steps: ['核对持久化关联', '检查最终结果'] }).trial;
+    const quests = g.loadQuests();
+    quests.trialMatches = Array.from({ length: 200 }, (_, index) => ({
+      id: `pending_${index}`,
+      status: 'pending',
+      artifactId: '',
+      sourceTitle: `旧候选 ${index}`,
+      selectedTrialId: trial.id,
+      selectedStepId: trial.steps[0].id,
+      choices: [],
+    }));
+    writeFileSync(path.join(dir, 'quests.json'), JSON.stringify(quests));
+
+    const quest = g.createQuest({ kind: 'main', title: '核对持久化关联', attrId: 'craft' });
+    const result = g.completeQuest(quest.id, {
+      evidenceType: 'artifact',
+      note: '检查关联持久化并记录一条可独立复核的工作成果',
+      sessionValidSec: 1200,
+      forceCrit: false,
+    });
+    assert.equal(g.loadQuests().trialMatches.length, 201);
+    assert.equal(g.resolveTrialMatch('pending_0', { action: 'reject' }).ok, true);
+
+    const matchId = result.trialMatch.candidate.id;
+    const afterLegacyCrash = g.loadQuests();
+    afterLegacyCrash.trials.find((item) => item.id === trial.id).steps[0].done = true;
+    writeFileSync(path.join(dir, 'quests.json'), JSON.stringify(afterLegacyCrash));
+    const retried = g.resolveTrialMatch(matchId, { action: 'confirm' });
+    assert.equal(retried.ok, true);
+    assert.equal(retried.candidate.status, 'confirmed');
+    assert.equal(retried.advance.alreadyDone, true);
+    assert.equal(retried.advance.rewardExp, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

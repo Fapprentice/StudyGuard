@@ -6,9 +6,18 @@
 //   3. 证据分三档：process（过程记录）/ artifact（成果留档）/ check（知识抽查），支持 pending_review 纠错。
 //   4. 全部持久化使用原子写入（tmp + rename），不强依赖外部 AI。
 
-import { readFileSync, writeFileSync, renameSync, mkdirSync, statSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import {
+  latestMtimeOfTarget,
+  isSubstantiveNote,
+  masteryMultiplier,
+  effectiveBudgetSoftCap,
+  evaluateEvidence,
+  defaultQuests,
+} from './growth-evidence.mjs';
+export { latestMtimeOfTarget, isSubstantiveNote, evaluateEvidence };
 import {
   HOST_TITLES,
   MILESTONES,
@@ -92,95 +101,6 @@ export const DEFAULT_PROFILE = {
   },
 };
 
-// 检测本地文件或目录（最多扫 1 层）的最新修改时间戳，用于无感产物铁证
-export function latestMtimeOfTarget(target) {
-  const t = String(target || '').trim();
-  if (!t || /^https?:\/\//i.test(t)) return 0;
-  try {
-    const st = statSync(t);
-    if (st.isFile()) return Math.round(st.mtimeMs || 0);
-    if (st.isDirectory()) {
-      let maxMs = Math.round(st.mtimeMs || 0);
-      const entries = readdirSync(t, { withFileTypes: true }).slice(0, 120);
-      for (const e of entries) {
-        if (e.name.startsWith('.') || e.name === 'node_modules') continue;
-        try {
-          const est = statSync(path.join(t, e.name));
-          if (est.mtimeMs > maxMs) maxMs = Math.round(est.mtimeMs);
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
-        }
-      }
-      return maxMs;
-    }
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-  return 0;
-}
-
-// 反敷衍实质内容检测：拦截空串、纯数字/符号、重复字符（如 "111111111111111" / "哈哈哈哈哈哈哈"）
-export function isSubstantiveNote(note, minChars = 15) {
-  const clean = String(note || '').replace(/[\s\p{P}\p{S}]+/gu, '');
-  if (clean.length < minChars) return false;
-  if (/^\d+$/.test(clean)) return false;
-  const uniqueChars = new Set([...clean]).size;
-  return uniqueChars >= Math.min(6, Math.ceil(minChars / 2));
-}
-
-// 四级证据成色评定（A 方案分级发奖核心）
-export function evaluateEvidence(item, opts = {}) {
-  const estMin = Math.max(5, Number(item && item.estMin) || 25);
-  const isDaily = item && item.kind === 'daily';
-  const sessionValidSec = Math.max(0, Number(opts.sessionValidSec) || 0);
-  const fileChanged = !!opts.fileChanged;
-  const feynmanPassed = !!opts.feynmanPassed;
-  const watchSleepHours = Number(opts.watchSleepHours);
-  const isSleepTask = /睡眠|早睡|休整/.test(String((item && item.title) || '')) || (item && item.attrId === 'vitality');
-  const sleepProof = isSleepTask && Number.isFinite(watchSleepHours) && watchSleepHours >= 6.5;
-
-  const validBaseSec = isDaily ? 180 : Math.min(300, Math.round(estMin * 60 * 0.4));
-  const validTargetSec = opts.vitalShieldActive ? Math.round(validBaseSec * 0.75) : validBaseSec;
-  const validProof = sessionValidSec >= validTargetSec;
-  const noteSubstantive = isSubstantiveNote(opts.note, isDaily ? 8 : 15);
-  const noteDeep = isSubstantiveNote(opts.note, 22);
-
-  const proofs = [];
-  if (feynmanPassed) proofs.push('通过系统费曼追问');
-  if (validProof) proofs.push(`实测有效活动 ${Math.round(sessionValidSec / 60)} 分钟`);
-  if (fileChanged) proofs.push('绑定文件/目录有真实改动');
-  if (sleepProof) proofs.push(`手表睡眠 ${watchSleepHours.toFixed(1)} 小时`);
-  if (noteSubstantive) proofs.push('提交了实质成果留痕');
-
-  const masteryMult = opts.feynmanEyeActive ? 1.3 : 1.2;
-  if (feynmanPassed || ((validProof || fileChanged) && noteDeep)) {
-    return {
-      trustTier: 'mastery',
-      label: `高成色成果（${Math.round(masteryMult * 100)}%）`,
-      budgetMult: masteryMult,
-      expMult: masteryMult,
-      proofs,
-    };
-  }
-  if (validProof || fileChanged || sleepProof || noteSubstantive) {
-    return {
-      trustTier: 'verified',
-      label: '实测/成果已验证（100%）',
-      budgetMult: 1,
-      expMult: 1,
-      proofs,
-    };
-  }
-  // 既无实测证据、又无实质留痕：口头勾选仅作记录，娱乐预算给 0 分钟，杜绝白嫖
-  return {
-    trustTier: 'self_report',
-    label: '口头勾选（0 预算）',
-    budgetMult: 0,
-    expMult: 0.2,
-    proofs: ['仅口头勾选（无实测时长或实质留痕）'],
-  };
-}
-
 function ymd(d = new Date()) {
   const dt = d instanceof Date ? d : new Date(d);
   return dt.getFullYear() + '-' +
@@ -193,84 +113,6 @@ function atomicWriteJson(file, data) {
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
   renameSync(tmp, file);
-}
-
-function defaultQuests(today) {
-  return {
-    version: 1,
-    date: today,
-    main: [
-      {
-        id: 'main_default_1',
-        kind: 'main',
-        title: '推进今天最重要的一件核心事项',
-        template: 'concept', // concept | review | project
-        attrId: 'craft',
-        estMin: 25,
-        rewardMin: 20,
-        rewardExp: 40,
-        resumeTarget: '',
-        lastNote: '点击「开始推进」，结束后留一句进展或下次接续点',
-        status: 'active', // active | pending_review | done
-        progressCount: 0,
-        updatedAt: new Date().toISOString(),
-      },
-    ],
-    daily: [
-      {
-        id: 'daily_sleep',
-        kind: 'daily',
-        title: '按约定时间休整 / 保证睡眠',
-        attrId: 'vitality',
-        estMin: 10,
-        rewardMin: 10,
-        rewardExp: 25,
-        doneDate: '',
-        status: 'active',
-      },
-      {
-        id: 'daily_review',
-        kind: 'daily',
-        title: '整理 1–2 条错题或关键概念复盘',
-        attrId: 'output',
-        estMin: 15,
-        rewardMin: 15,
-        rewardExp: 30,
-        doneDate: '',
-        status: 'active',
-      },
-    ],
-    events: [],
-    trials: [],    // 阶段试炼（多节点 Boss 战役）
-    chronicle: [], // 宿主成长编年史（永久铭刻重要节点）
-    protocols: [   // 执行意图契约（Gollwitzer If-Then 行为协议）
-      {
-        id: 'proto_default_1',
-        ifTrigger: '学累了忍不住想拿起手机刷视频',
-        thenAction: '先深呼吸 3 次，看一眼当前主线进度再决定',
-        attrId: 'focus',
-        hits: 0,
-        lastHitDate: '',
-      },
-      {
-        id: 'proto_default_2',
-        ifTrigger: '晚上坐到电脑前准备开始',
-        thenAction: '不先开娱乐站，直接点「开始推进」投入 15 分钟',
-        attrId: 'focus',
-        hits: 0,
-        lastHitDate: '',
-      },
-    ],
-    activeSession: null,
-    artifacts: [], // 近期可回看的学习/成长成果留档
-    feed: [],      // 系统播报流
-    shop: [        // 自定义现实奖励商店（用系统成长币兑换）
-      { id: 'shop_coffee', title: '一杯精品手冲 / 奶茶', costCoins: 60, note: '无罪恶感犒劳自己' },
-      { id: 'shop_book', title: '买一本心仪的书或课程', costCoins: 150, note: '把成长币转成长期复利' },
-      { id: 'shop_halfday', title: '周末半天彻底放空', costCoins: 240, note: '关掉提醒，安心充一次大电' },
-    ],
-    shopLog: [],   // 现实奖励兑换记录
-  };
 }
 
 export function createGrowthEngine({
@@ -342,6 +184,15 @@ export function createGrowthEngine({
     const today = ymd(nowFn());
     try {
       const raw = JSON.parse(readFileSync(questsPath, 'utf8'));
+      const trialMatches = raw.trialMatches === undefined ? [] : raw.trialMatches;
+      if (!Array.isArray(trialMatches)) {
+        const error = new TypeError('quests.trialMatches must be an array');
+        error.code = 'INVALID_TRIAL_MATCHES';
+        throw error;
+      }
+      const pendingMatches = trialMatches.filter((match) => match && match.status === 'pending');
+      const resolvedMatches = trialMatches.filter((match) => !match || match.status !== 'pending')
+        .slice(0, Math.max(0, 200 - pendingMatches.length));
       const q = {
         version: 1,
         date: String(raw.date || today),
@@ -349,6 +200,7 @@ export function createGrowthEngine({
         daily: Array.isArray(raw.daily) ? raw.daily : [],
         events: Array.isArray(raw.events) ? raw.events : [],
         trials: Array.isArray(raw.trials) ? raw.trials : [],
+        trialMatches: [...pendingMatches, ...resolvedMatches],
         chronicle: Array.isArray(raw.chronicle) ? raw.chronicle.slice(0, 100) : [],
         evolutions: Array.isArray(raw.evolutions) ? raw.evolutions.slice(0, 40) : [],
         protocols: Array.isArray(raw.protocols) ? raw.protocols : defaultQuests(today).protocols,
@@ -375,7 +227,8 @@ export function createGrowthEngine({
         atomicWriteJson(questsPath, q);
       }
       return q;
-    } catch {
+    } catch (error) {
+      if (error.code === 'INVALID_TRIAL_MATCHES') throw error;
       const q = defaultQuests(today);
       try { atomicWriteJson(questsPath, q); } catch (e) { log('QUESTS-INIT', '', e.message); }
       return q;
@@ -384,6 +237,11 @@ export function createGrowthEngine({
 
   function saveQuests(q) {
     q.artifacts = (q.artifacts || []).slice(0, 500);
+    if (!Array.isArray(q.trialMatches)) throw new TypeError('quests.trialMatches must be an array');
+    const pendingMatches = q.trialMatches.filter((match) => match && match.status === 'pending');
+    const resolvedMatches = q.trialMatches.filter((match) => !match || match.status !== 'pending')
+      .slice(0, Math.max(0, 200 - pendingMatches.length));
+    q.trialMatches = [...pendingMatches, ...resolvedMatches];
     q.feed = (q.feed || []).slice(0, 40);
     q.shopLog = (q.shopLog || []).slice(0, 40);
     atomicWriteJson(questsPath, q);
@@ -405,7 +263,7 @@ export function createGrowthEngine({
     if (remainMin == null || !Number.isFinite(Number(remainMin)) || rawMin <= 0) {
       return { grantedMin: rawMin, overflowMin: 0, overflowCoins: 0 };
     }
-    const cap = Math.max(30, Math.round(Number(softCapMin) || 180));
+    const cap = effectiveBudgetSoftCap(softCapMin);
     const cur = Math.max(0, Math.round(Number(remainMin)));
     const room = Math.max(0, cap - cur);
     const grantedMin = Math.min(rawMin, room);
@@ -742,20 +600,19 @@ export function createGrowthEngine({
     return attrs[0].id;
   }
 
-  function createQuest(input = {}) {
-    const q = loadQuests();
+  function buildQuestItem(input = {}) {
     const kind = ['main', 'daily', 'event'].includes(input.kind) ? input.kind : 'main';
     const title = String(input.title || '').trim() || '未命名任务';
     const rawAttr = String(input.attrId || '').trim();
     const attrId = (!rawAttr || rawAttr === 'auto') ? inferBestAttribute(title) : rawAttr;
-    const item = {
+    return {
       id: `${kind}_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
       kind,
       title,
       template: String(input.template || 'concept'),
       attrId,
       estMin: Math.max(5, Math.min(180, Math.round(Number(input.estMin) || 20))),
-      rewardMin: Math.max(0, Math.min(120, Math.round(Number(input.rewardMin) || 15))),
+      rewardMin: Math.max(0, Math.min(120, Math.round(input.rewardMin === 0 ? 0 : (Number(input.rewardMin) || 15)))),
       rewardExp: Math.max(5, Math.min(200, Math.round(Number(input.rewardExp) || 30))),
       resumeTarget: String(input.resumeTarget || ''),
       lastNote: String(input.lastNote || ''),
@@ -768,11 +625,38 @@ export function createGrowthEngine({
       createdAt: nowFn().toISOString(),
       updatedAt: nowFn().toISOString(),
     };
-    if (kind === 'main') q.main.unshift(item);
-    else if (kind === 'daily') q.daily.push(item);
+  }
+
+  function createQuest(input = {}) {
+    const q = loadQuests();
+    const item = buildQuestItem(input);
+    if (item.kind === 'main') q.main.unshift(item);
+    else if (item.kind === 'daily') q.daily.push(item);
     else q.events.unshift(item);
     saveQuests(q);
     return item;
+  }
+
+  function createReentryQuest() {
+    const quests = loadQuests();
+    const dormancy = computeDormancy(quests);
+    if (!dormancy.dormant) return { ok: false, error: 'reentry_not_needed' };
+    const today = ymd(nowFn());
+    const existing = quests.main.find((item) => item.reentryDate === today && item.status !== 'archived');
+    if (existing) return { ok: true, item: existing, alreadyExists: true };
+    const item = buildQuestItem({
+      kind: 'main',
+      title: '断档复归：10 分钟最小推进',
+      attrId: 'auto',
+      estMin: 10,
+      rewardMin: 0,
+      rewardExp: 10,
+      lastNote: '不用补赶过去的天数；从现在的一小步重新开始。',
+    });
+    item.reentryDate = today;
+    quests.main.unshift(item);
+    saveQuests(quests);
+    return { ok: true, item };
   }
 
   function updateQuest(id, patch = {}) {
@@ -1018,33 +902,19 @@ export function createGrowthEngine({
       q.activeSession = null;
     }
     saveQuests(q);
-    let trialAdvance = null;
+    let trialMatch = null;
     if (!pendingReview && artifact.trustTier !== 'self_report') {
-      trialAdvance = autoAdvanceMatchingTrialStep(item.title);
-      if (trialAdvance && trialAdvance.ok) {
-        receipt.mastery.trialMatch = {
-          trialId: trialAdvance.trial?.id || '',
-          trialTitle: trialAdvance.trial?.title || '',
-          stepTitle: trialAdvance.step?.title || '',
-          matchKind: 'candidate_title_match',
-        };
-        if (!opts.feynmanPassed) {
-          receipt.mastery.status = 'candidate_trial_match';
-          receipt.mastery.summary = `命中试炼候选节点「${trialAdvance.step?.title || ''}」（标题候选关联，建议以独立作品或抽查复核）`;
-        }
-        const latestQ = loadQuests();
-        const latestArt = latestQ.artifacts.find((a) => a.id === artifact.id);
-        if (latestArt) latestArt.receipt = receipt;
-        const latestHit = findQuest(latestQ, item.id);
-        if (latestHit && latestHit.bucket === 'main') latestHit.item.lastReceipt = receipt;
-        saveQuests(latestQ);
-      }
+      const proposal = proposeTrialMatch(item.title, artifact.id, 'quest');
+      trialMatch = proposal;
     }
+    const latestArtifact = trialMatch?.candidate
+      ? loadQuests().artifacts.find((entry) => entry.id === artifact.id) || artifact
+      : artifact;
     return {
       ok: true,
       item,
-      artifact,
-      receipt,
+      artifact: latestArtifact,
+      receipt: latestArtifact.receipt || receipt,
       trustTier: artifact.trustTier,
       trustLabel: artifact.trustLabel,
       proofs: ev.proofs,
@@ -1056,7 +926,7 @@ export function createGrowthEngine({
       crit,
       coins: totalCoins,
       attrResult,
-      trialAdvance,
+      trialMatch,
       pendingReview,
     };
   }
@@ -1947,7 +1817,7 @@ export function createGrowthEngine({
     const score = Math.max(15, Math.min(100, Math.round(base)));
     const tier = score >= 80 ? 'peak' : (score >= 55 ? 'steady' : 'conserve');
     const label = tier === 'peak' ? '估算偏高' : (tier === 'steady' ? '估算中等' : '估算偏低');
-    return { score, tier, label, acwr, factors: factors.slice(0, 3) };
+    return { score, tier, label, acwr, factors: factors.slice(0, 3), computedAt: now.toISOString() };
   }
 
   // 全自动无感托管引擎（Ambient Intelligence）：监测 OS 实测有效学习秒数，每满一轮自动结算 EXP 与娱乐预算，零手动点击
@@ -2047,7 +1917,7 @@ export function createGrowthEngine({
       'reward'
     );
     saveQuests(q);
-    const trialAdvance = autoAdvanceMatchingTrialStep(questTitle);
+    const trialMatch = proposeTrialMatch(questTitle, artifact.id, 'ambient');
     return {
       ok: true,
       settled: true,
@@ -2062,7 +1932,7 @@ export function createGrowthEngine({
       coins: totalCoins,
       artifact,
       attrResult,
-      trialAdvance,
+      trialMatch,
     };
   }
 
@@ -2125,34 +1995,133 @@ export function createGrowthEngine({
     }
     pushFeed(q, p, `检测到真实 Git 提交「${cleanMsg}」｜+${rewardExp} ${targetAttr.name} EXP · +${rewardMin} 分预算 · +${rewardCoins} 成长币`, 'reward');
     saveQuests(q);
-    const trialAdvance = autoAdvanceMatchingTrialStep(cleanMsg);
-    return { ok: true, settled: true, eventId, rewardExp, rewardMin, rewardCoins, coins: totalCoins, artifact, attrResult, trialAdvance };
+    const trialMatch = proposeTrialMatch(cleanMsg, artifact.id, 'git_commit');
+    return { ok: true, settled: true, eventId, rewardExp, rewardMin, rewardCoins, coins: totalCoins, artifact, attrResult, trialMatch };
   }
 
-  // 当主线、无感结算或 Git 提交在字面或双语语义上命中某个阶段试炼节点时，自动推进该试炼节点（零额外点击）
-  function autoAdvanceMatchingTrialStep(questTitle = '') {
-    const clean = String(questTitle || '').replace(/^(无感推进：|试炼推进：|工程提交：)+/, '').trim();
+  function proposeTrialMatch(title = '', artifactId = '', source = '') {
+    const sourceTitle = String(title || '').trim();
+    const clean = sourceTitle.replace(/^(无感推进：|试炼推进：|工程提交：)+/, '').trim();
     if (!clean) return null;
     const cleanTokens = new Set(tokenizeText(clean));
     const q = loadQuests();
-    for (const tr of q.trials || []) {
-      if (!tr || tr.status === 'cleared') continue;
-      const step = (tr.steps || []).find((s) => {
-        if (!s || s.done || !s.title) return false;
-        if (clean === s.title || clean.includes(s.title) || s.title.includes(clean)) return true;
-        if (cleanTokens.size < 2) return false;
-        const stepTokens = new Set(tokenizeText(s.title));
-        if (stepTokens.size < 2) return false;
-        let shared = 0;
-        for (const t of stepTokens) if (cleanTokens.has(t)) shared++;
-        const dice = (2 * shared) / (cleanTokens.size + stepTokens.size);
-        return shared >= 2 && dice >= 0.45;
-      });
-      if (step) {
-        return advanceTrialStep(tr.id, step.id, { note: `语义联动自动点亮（来源：${clean.slice(0, 28)}）` });
+    const existing = artifactId && q.trialMatches.find((item) => item.artifactId === artifactId);
+    if (existing) return { ok: true, candidate: existing, duplicate: true };
+    const choices = [];
+    for (const trial of q.trials || []) {
+      if (!trial || trial.status === 'cleared') continue;
+      for (const step of trial.steps || []) {
+        if (!step || step.done || step.failed || !step.title) continue;
+        const stepTokens = new Set(tokenizeText(step.title));
+        let score = 0;
+        if (clean === step.title) score = 1;
+        else if (clean.includes(step.title) || step.title.includes(clean)) score = 0.8;
+        else if (cleanTokens.size >= 2 && stepTokens.size >= 2) {
+          let shared = 0;
+          for (const token of stepTokens) if (cleanTokens.has(token)) shared++;
+          const dice = (2 * shared) / (cleanTokens.size + stepTokens.size);
+          if (shared >= 2 && dice >= 0.45) score = dice;
+        }
+        if (score) choices.push({ trialId: trial.id, trialTitle: trial.title, stepId: step.id, stepTitle: step.title, score });
       }
     }
-    return null;
+    choices.sort((a, b) => b.score - a.score);
+    if (!choices.length) return null;
+    const candidate = {
+      id: 'match_' + randomUUID().replace(/-/g, '').slice(0, 10),
+      artifactId,
+      source,
+      sourceTitle,
+      status: 'pending',
+      choices: choices.slice(0, 8),
+      selectedTrialId: choices[0].trialId,
+      selectedStepId: choices[0].stepId,
+      createdAt: nowFn().toISOString(),
+      resolvedAt: '',
+    };
+    q.trialMatches.unshift(candidate);
+    const artifact = q.artifacts.find((item) => item.id === artifactId);
+    if (artifact) {
+      artifact.trialMatch = { id: candidate.id, status: 'pending', trialId: choices[0].trialId, stepId: choices[0].stepId };
+      if (artifact.receipt) {
+        artifact.receipt.mastery.trialMatch = { candidateId: candidate.id, status: 'pending', trialTitle: choices[0].trialTitle, stepTitle: choices[0].stepTitle };
+        if (artifact.receipt.mastery.status !== 'verified_check') {
+          artifact.receipt.mastery.status = 'candidate_trial_match';
+          artifact.receipt.mastery.summary = `标题可能关联试炼节点「${choices[0].stepTitle}」，等待确认；候选关联不代表技能掌握`;
+        }
+        const hit = findQuest(q, artifact.questId);
+        if (hit && hit.bucket === 'main') hit.item.lastReceipt = artifact.receipt;
+      }
+    }
+    saveQuests(q);
+    return { ok: true, candidate };
+  }
+
+  function resolveTrialMatch(matchId, { action = 'confirm', trialId = '', stepId = '', remainMin = null } = {}) {
+    if (!['confirm', 'correct', 'reject'].includes(action)) throw new TypeError('action must be confirm, correct, or reject');
+    const q = loadQuests();
+    const candidate = q.trialMatches.find((item) => item.id === matchId);
+    if (!candidate) return { ok: false, error: 'trial match not found' };
+    if (candidate.status !== 'pending') return { ok: true, alreadyResolved: true, candidate };
+    if (action === 'reject') {
+      candidate.status = 'rejected';
+      candidate.resolvedAt = nowFn().toISOString();
+      updateTrialMatchArtifact(q, candidate, 'rejected');
+      saveQuests(q);
+      return { ok: true, candidate };
+    }
+    const targetTrialId = action === 'correct' ? String(trialId) : candidate.selectedTrialId;
+    const targetStepId = action === 'correct' ? String(stepId) : candidate.selectedStepId;
+    const targetTrial = (q.trials || []).find((item) => item.id === targetTrialId);
+    const targetStep = targetTrial && (targetTrial.steps || []).find((item) => item.id === targetStepId && !item.failed);
+    if (!targetStep) return { ok: false, error: 'active trial step not found' };
+    const resolutionStatus = action === 'correct' ? 'corrected' : 'confirmed';
+    if (targetStep.done) {
+      candidate.status = resolutionStatus;
+      candidate.selectedTrialId = targetTrialId;
+      candidate.selectedStepId = targetStepId;
+      candidate.resolvedAt = nowFn().toISOString();
+      updateTrialMatchArtifact(q, candidate, resolutionStatus);
+      saveQuests(q);
+      return {
+        ok: true,
+        candidate,
+        advance: { ok: true, alreadyDone: true, trial: targetTrial, step: targetStep, cleared: targetTrial.status === 'cleared', rewardExp: 0, rewardMin: 0 },
+      };
+    }
+    const advance = advanceTrialStep(targetTrialId, targetStepId, {
+      note: `用户${action === 'correct' ? '纠正' : '确认'}关联：${candidate.sourceTitle.slice(0, 48)}`,
+      remainMin,
+      trialMatchId: matchId,
+      trialMatchStatus: resolutionStatus,
+    });
+    if (!advance.ok) return advance;
+    return { ok: true, candidate: advance.trialMatch, advance };
+  }
+
+  function updateTrialMatchArtifact(quests, candidate, status) {
+    const artifact = quests.artifacts.find((item) => item.id === candidate.artifactId);
+    if (!artifact) return;
+    artifact.trialMatch = { id: candidate.id, status, trialId: candidate.selectedTrialId, stepId: candidate.selectedStepId };
+    if (artifact.receipt && artifact.receipt.mastery.trialMatch) {
+      artifact.receipt.mastery.trialMatch = {
+        ...artifact.receipt.mastery.trialMatch,
+        status,
+        trialTitle: (quests.trials.find((trial) => trial.id === candidate.selectedTrialId) || {}).title || '',
+        stepTitle: ((quests.trials.find((trial) => trial.id === candidate.selectedTrialId) || {}).steps || []).find((step) => step.id === candidate.selectedStepId)?.title || '',
+      };
+      if (status === 'rejected' && artifact.receipt.mastery.status === 'candidate_trial_match') {
+        artifact.receipt.mastery.status = 'unverified';
+        artifact.receipt.mastery.summary = '试炼标题候选已否决；掌握度待独立抽查或新题复测';
+      } else if (status === 'confirmed' || status === 'corrected') {
+        artifact.receipt.mastery.status = artifact.receipt.mastery.feynmanPassed ? 'verified_check' : 'trial_association_confirmed';
+        artifact.receipt.mastery.summary = artifact.receipt.mastery.feynmanPassed
+          ? '已通过费曼抽查；试炼节点关联已由用户确认'
+          : '试炼节点关联已由用户确认，但不等同于技能掌握';
+      }
+      const hit = findQuest(quests, artifact.questId);
+      if (hit && hit.bucket === 'main') hit.item.lastReceipt = artifact.receipt;
+    }
   }
 
   // 日常支线零点击自动打卡：依据真实 OS 有效学习时长与手表体征自动点亮匹配的日常支线
@@ -2660,14 +2629,28 @@ export function createGrowthEngine({
     return { ok: true, trial };
   }
 
-  function advanceTrialStep(trialId, stepId, { note = '', remainMin = null } = {}) {
+  function advanceTrialStep(trialId, stepId, { note = '', remainMin = null, trialMatchId = '', trialMatchStatus = '' } = {}) {
     const q = loadQuests();
     const p = loadProfile();
     const trial = (q.trials || []).find((t) => t.id === trialId);
     if (!trial) return { ok: false, error: 'trial not found' };
     const step = (trial.steps || []).find((s) => s.id === stepId);
     if (!step) return { ok: false, error: 'step not found' };
-    if (step.done) return { ok: true, alreadyDone: true, trial, cleared: trial.status === 'cleared', rewardExp: 0, rewardMin: 0 };
+    let trialMatch = null;
+    if (trialMatchId) {
+      if (!['confirmed', 'corrected'].includes(trialMatchStatus)) throw new TypeError('trialMatchStatus must be confirmed or corrected');
+      trialMatch = q.trialMatches.find((item) => item.id === trialMatchId && item.status === 'pending');
+      if (!trialMatch) return { ok: false, error: 'pending trial match not found' };
+      trialMatch.status = trialMatchStatus;
+      trialMatch.selectedTrialId = trialId;
+      trialMatch.selectedStepId = stepId;
+      trialMatch.resolvedAt = nowFn().toISOString();
+      updateTrialMatchArtifact(q, trialMatch, trialMatchStatus);
+    }
+    if (step.done) {
+      if (trialMatch) saveQuests(q);
+      return { ok: true, alreadyDone: true, trial, step, cleared: trial.status === 'cleared', rewardExp: 0, rewardMin: 0, trialMatch };
+    }
 
     step.done = true;
     step.doneAt = nowFn().toISOString();
@@ -2698,7 +2681,7 @@ export function createGrowthEngine({
       pushFeed(q, p, `推进试炼「${trial.title}」节点：${step.title}（+${rewardExp} EXP · +8 成长币）`, 'reward');
     }
     saveQuests(q);
-    return { ok: true, trial, step, cleared, rewardExp, rewardMin, attrResult };
+    return { ok: true, trial, step, cleared, rewardExp, rewardMin, attrResult, trialMatch };
   }
 
   function deleteTrial(trialId) {
@@ -3312,6 +3295,18 @@ export function createGrowthEngine({
     const unlockedSet = new Set(Array.isArray(profile.unlockedMilestones) ? profile.unlockedMilestones : []);
     const ctx = { profile, quests, artifacts: quests.artifacts || [], insights };
     const perks = evaluatePerks(ctx);
+    const masteryMult = masteryMultiplier(perks.some((perk) => perk.id === 'feynman-eye' && perk.active));
+    const rewardRules = {
+      budgetSoftCapMin: effectiveBudgetSoftCap(profile.rules?.budgetSoftCapMin),
+      masteryBudgetMultiplier: masteryMult,
+      masteryExpMultiplier: masteryMult,
+      flowExpMultiplier: perks.some((perk) => perk.id === 'flow-resonance' && perk.active) ? 1.1 : 1,
+      optimalWindowExpMultiplier: 1.25,
+      verifiedBudgetMultiplier: 1,
+      selfReport: { budgetMultiplier: 0, expMultiplier: 0.2 },
+      critical: { chance: 0.22, expMultiplier: 1.5, bonusCoins: 15 },
+      overflowCoinsPerMinute: 2,
+    };
     let newlyUnlocked = false;
     const milestones = MILESTONES.map((m) => {
       const done = unlockedSet.has(m.id) || !!m.check(ctx);
@@ -3360,6 +3355,8 @@ export function createGrowthEngine({
       calibration,
       activeBuffs,
       dormancy,
+      reentry: { available: dormancy.dormant, taskMinutes: 10, reason: dormancy.message },
+      rewardRules,
       trajectorySandbox,
       epiphanyBridges,
       relapseRadar,
@@ -3388,11 +3385,14 @@ export function createGrowthEngine({
         events: quests.events,
       },
       trials: quests.trials || [],
+      trialMatches: (quests.trialMatches || []).filter((match) => match.status === 'pending'),
+      trialMatchesHistory: quests.trialMatches || [],
       chronicle: (quests.chronicle || []).slice(0, 30),
       genome: profile.genome || DEFAULT_PROFILE.genome,
       evolutions: (quests.evolutions || []).slice(0, 15),
       activeSession: quests.activeSession || null,
       recallCard,
+      artifacts: quests.artifacts || [],
       recentArtifacts: quests.artifacts.slice(0, 8),
       feed: quests.feed.slice(0, 12),
       personaPresets: Object.values(PERSONA_PRESETS),
@@ -3413,6 +3413,7 @@ export function createGrowthEngine({
     rollEncounter,
     createTrial,
     advanceTrialStep,
+    resolveTrialMatch,
     resetTrialStep,
     deleteTrial,
     adjudicateTimedGoals,
@@ -3432,6 +3433,7 @@ export function createGrowthEngine({
     retrieveRelatedMemories,
     inferBestAttribute,
     createQuest,
+    createReentryQuest,
     updateQuest,
     deleteQuest,
     startSession,

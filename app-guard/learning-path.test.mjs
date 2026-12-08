@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { computeAdaptiveAdjustment, createLearningPath, learningTaskSnapshot, parseLearningJson, profileReadiness, redactCloudReviewData, redactSensitiveText, summarizeSignals, validateGeneratedLearningTasks } from './learning-path.mjs';
+import { aggregateLocalEvidence, computeAdaptiveAdjustment, createLearningPath, learningTaskSnapshot, parseLearningJson, profileReadiness, redactCloudReviewData, redactSensitiveText, summarizeSignals, validateGeneratedLearningTasks } from './learning-path.mjs';
+import { computePilotReport } from './pilot-metrics.mjs';
+import { fetchSignalSource, validateSignalSource } from './signal-fetcher.mjs';
+import { handleLearningRoutes } from './routes-learning.mjs';
 
 function analysisSnapshot(pathStore) {
   const state = pathStore.get();
@@ -289,6 +292,210 @@ test('adaptive learning path locks settled tasks, computes 3-sample time calibra
     assert.equal(summary.superseded.length, 1);
     assert.equal(summary.effective.length, 1);
     assert.equal(summary.effective[0].title, '新版规范');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pilot-metrics computes transparent rates with explicit denominators and null when empty', () => {
+  const emptyReport = computePilotReport({
+    growthDashboard: { quests: { main: [] }, artifacts: [], trialMatchesHistory: [] },
+    learningState: { outcomes: [], comparisons: [], evidenceItems: [] },
+    evolutionStatus: { experienceFeedback: [] },
+  });
+  assert.equal(emptyReport.hasEnoughSamples, false);
+  assert.equal(emptyReport.breakpoints.resumeRate, null);
+  assert.equal(emptyReport.trialMatches.correctionRate, null);
+  assert.equal(emptyReport.learning.independentMasteryRate, null);
+  assert.equal(emptyReport.evolutionFeedback.neutralRate, null);
+
+  const report = computePilotReport({
+    growthDashboard: {
+      quests: {
+        main: [
+          { id: 'q1', nextStep: '核对第二条证据', actualMin: 25, status: 'done' },
+          { id: 'q2', resumeTarget: 'https://example.com/ch2', actualMin: 0, status: 'todo' },
+          { id: 'q3', reentryDate: '2026-12-07', actualMin: 10, status: 'done' },
+        ],
+      },
+      artifacts: [
+        { id: 'a1', status: 'verified' },
+        { id: 'a2', status: 'verified' },
+        { id: 'a3', status: 'pending_review' },
+      ],
+      trialMatchesHistory: [
+        { id: 'm1', status: 'confirmed' },
+        { id: 'm2', status: 'corrected' },
+        { id: 'm3', status: 'rejected' },
+        { id: 'm4', status: 'pending' },
+      ],
+    },
+    learningState: {
+      direction: { id: 'd1', revision: 2 },
+      previousDirection: { id: 'd0', revision: 1 },
+      evidenceItems: [{ id: 'e1' }, { id: 'e2' }],
+      comparisons: [{ id: 'c1', status: 'completed' }],
+      outcomes: [
+        { result: 'completed', assistMode: 'independent', masteryState: 'independent_pass' },
+        { result: 'completed', assistMode: 'independent', masteryState: 'transfer_pass' },
+        { result: 'partial', assistMode: 'ai_assisted', masteryState: 'guided' },
+        { result: 'skipped', assistMode: 'unobserved', masteryState: 'pending' },
+      ],
+    },
+    evolutionStatus: {
+      experienceFeedback: [
+        { response: 'continued_study' },
+        { response: 'planned_rest' },
+        { response: 'declined_reminder' },
+        { response: 'output_only' },
+      ],
+    },
+  });
+  assert.equal(report.hasEnoughSamples, true);
+  assert.equal(report.breakpoints.savedCount, 2);
+  assert.equal(report.breakpoints.resumedCount, 1);
+  assert.equal(report.breakpoints.resumeRate, 0.5);
+  assert.equal(report.breakpoints.reentryCount, 1);
+  assert.equal(report.trialMatches.resolvedCount, 3);
+  assert.equal(report.trialMatches.correctionRate, 0.6667);
+  assert.equal(report.learning.nonSkippedOutcomes, 3);
+  assert.equal(report.learning.independentMasteryRate, 0.6667);
+  assert.equal(report.evolutionFeedback.neutralRate, 0.75);
+  assert.equal(report.evolutionFeedback.declinedRate, 0.25);
+});
+
+test('local evidence deduplicates overlapping sources, revokes consent cleanly, and compares two candidate samples', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-lp-evidence-comp-'));
+  try {
+    const store = createLearningPath(dir);
+    store.saveProfile({ interests: ['自动化', '数据分析'], experience: 'Python', goal: '独立交付工具', weeklyHours: '8', constraints: '晚间', region: '中国' });
+    const analyzed = store.saveCandidates([
+      { title: '数据清洗自动化', summary: 's1', rationale: ['有脚本经验'], risks: [], firstProjects: ['清洗脚本'], demandSignals: [], confidence: 'medium' },
+      { title: '交互式仪表盘', summary: 's2', rationale: ['有前端兴趣'], risks: [], firstProjects: ['看板'], demandSignals: [], confidence: 'medium' },
+    ], {}, { profile: store.get().profile, signalIds: [] });
+
+    const aggregated = aggregateLocalEvidence({
+      artifacts: [
+        { id: 'art-1', title: '工程提交：实现清洗脚本', status: 'verified', createdAt: '2026-12-06T10:00:00Z' },
+        { id: 'art-2', title: '表格报告草稿', status: 'verified', createdAt: '2026-12-06T11:00:00Z' },
+      ],
+      gitCommits: [
+        { hash: 'abc1234', message: '实现清洗脚本', date: '2026-12-06T10:00:00Z' },
+      ],
+      obsidianNotes: [
+        { title: 'Pandas 日期规范笔记', relPath: 'notes/pandas.md', excerpt: '处理多格式日期', mtime: '2026-12-06T12:00:00Z' },
+      ],
+      allowedSources: { obsidian: true, artifacts: true, git: true },
+    });
+    // Git 提交与「工程提交：实现清洗脚本」去重后应只计 1 次
+    assert.equal(aggregated.length, 3);
+    store.syncLocalEvidence(aggregated);
+    assert.equal(store.get().evidenceItems.length, 3);
+
+    // 发起双方向 20 分钟短实践小样对比
+    const started = store.startComparison({
+      candidateAId: analyzed.candidates[0].id,
+      candidateBId: analyzed.candidates[1].id,
+      taskA: '清洗含两种日期格式的 CSV 并输出汇总',
+      taskB: '基于同一份 CSV 做出可筛选图表',
+      minutes: 20,
+    });
+    const compId = started.comparisons[0].id;
+    store.recordComparisonResult(compId, { slot: 'A', completed: true, actualMinutes: 19, assistMode: 'independent', wantContinue: true, canExplain: true });
+    const finished = store.recordComparisonResult(compId, { slot: 'B', completed: true, actualMinutes: 25, assistMode: 'ai_assisted', wantContinue: false, canExplain: false });
+    assert.equal(finished.comparisons[0].status, 'completed');
+    assert.equal(finished.comparisons[0].winnerCandidateId, analyzed.candidates[0].id);
+
+    // 取消 Obsidian 授权后立即撤回对应证据并清空依赖旧证据的候选
+    const revoked = store.setEvidenceSources({ obsidian: false });
+    assert.equal(revoked.evidenceItems.some((item) => item.source === 'obsidian'), false);
+    assert.equal(revoked.candidates.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('external signal fetcher parses GitHub Releases & Atom feeds and records source errors cleanly via route', async () => {
+  const normalizedGh = validateSignalSource({
+    kind: 'github_release',
+    label: 'Node.js',
+    url: 'https://github.com/nodejs/node',
+    jurisdiction: '全球',
+    cadenceDays: 7,
+  });
+  assert.equal(normalizedGh.url, 'https://api.github.com/repos/nodejs/node/releases?per_page=3');
+
+  const mockFetch = async (url) => {
+    if (url.includes('api.github.com/repos/nodejs/node/releases')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return [
+            { tag_name: 'v24.0.0-rc.1', name: 'Node 24 RC', prerelease: true, draft: false, html_url: 'https://github.com/nodejs/node/releases/tag/v24.0.0-rc.1', published_at: '2026-12-06T00:00:00Z', body: 'Preview release' },
+            { tag_name: 'v22.12.0', name: 'Node 22 LTS', prerelease: false, draft: false, html_url: 'https://github.com/nodejs/node/releases/tag/v22.12.0', published_at: '2026-12-01T00:00:00Z', body: 'Stable LTS update' },
+          ];
+        },
+      };
+    }
+    if (url.includes('feed.example.org/atom.xml')) {
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return '<feed><entry><title>2027 技能目录更新</title><link href="https://feed.example.org/2027-skills"/><updated>2026-12-05T08:00:00Z</updated><summary>新增自动化工程方向说明</summary></entry></feed>';
+        },
+      };
+    }
+    return { ok: false, status: 503 };
+  };
+
+  const ghResult = await fetchSignalSource(normalizedGh, { fetchImpl: mockFetch });
+  assert.equal(ghResult.signals.length, 2);
+  assert.equal(ghResult.signals[0].status, 'proposed');
+  assert.equal(ghResult.signals[1].status, 'effective');
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-lp-signal-sync-'));
+  try {
+    const store = createLearningPath(dir);
+    store.addSignalSource({ kind: 'github_release', label: 'Node.js', url: 'https://github.com/nodejs/node' });
+    store.addSignalSource({ kind: 'https_feed', label: '技能公告', url: 'https://feed.example.org/atom.xml', jurisdiction: '中国' });
+    store.addSignalSource({ kind: 'https_feed', label: '失联源', url: 'https://down.example.org/rss.xml', jurisdiction: '中国' });
+
+    const callRoute = async (method, url, body = {}) => {
+      let statusCode = 0;
+      let raw = '';
+      const res = {
+        writeHead(code) { statusCode = code; },
+        end(chunk) { raw = chunk; },
+      };
+      await handleLearningRoutes({ method, headers: {} }, res, {
+        url,
+        port: 39100,
+        cors: {},
+        originOk: () => true,
+        readBody: async () => body,
+        LEARNING_PATH: store,
+        getLearningModels: () => ({}),
+        GROWTH: { getDashboard: () => ({ quests: { main: [] }, artifacts: [], trialMatchesHistory: [] }) },
+        fetchSignalImpl: mockFetch,
+      });
+      return { statusCode, data: JSON.parse(raw) };
+    };
+
+    const synced = await callRoute('POST', '/api/learning-path/signal-sources/sync', {});
+    assert.equal(synced.statusCode, 200);
+    assert.equal(synced.data.results.filter((x) => x.ok).length, 2);
+    assert.equal(synced.data.results.filter((x) => !x.ok).length, 1);
+    assert.equal(synced.data.state.signals.length, 3);
+    const failedSource = synced.data.state.signalSources.find((x) => x.label === '失联源');
+    assert.equal(failedSource.lastStatus, 'error');
+    assert.match(failedSource.lastError, /503/);
+
+    const pilotRes = await callRoute('GET', '/api/learning-path/pilot-report');
+    assert.equal(pilotRes.statusCode, 200);
+    assert.equal(pilotRes.data.ok, true);
+    assert.equal(pilotRes.data.report.breakpoints.resumeRate, null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -17,7 +17,7 @@ function extractJsonBlock(text = '') {
   return null;
 }
 
-async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0.2, timeoutMs = 45000 } = {}) {
+async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0.2, timeoutMs = 120000 } = {}) {
   const baseUrl = String((mcfg && mcfg.baseUrl) || '').replace(/\/+$/, '');
   const model = String((mcfg && mcfg.model) || '').trim();
   if (!baseUrl || !model) throw new Error('本地模型未配置 baseUrl 或 model');
@@ -26,7 +26,9 @@ async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0
   if (mcfg && mcfg.apiKey) headers.Authorization = `Bearer ${mcfg.apiKey}`;
 
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), Math.max(5000, Number(timeoutMs) || 45000));
+  const baseTimeout = Math.max(5000, Number(timeoutMs) || 120000);
+  const effectiveTimeout = (mcfg && mcfg.local) ? Math.max(120000, baseTimeout) : baseTimeout;
+  const timer = setTimeout(() => ac.abort(), effectiveTimeout);
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',

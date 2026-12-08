@@ -6,6 +6,88 @@ import path from 'node:path';
 import { createEvolutionEngine, deriveContextKey, sampleBeta } from './evolution-engine.mjs';
 import { createGrowthEngine } from './growth.mjs';
 
+test('evolution feedback distinguishes rest, output-only, and declined reminders without training the bandit', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-evo-feedback-'));
+  try {
+    const evo = createEvolutionEngine({ dataDir: dir, getStudySecToday: () => 0, rng: () => 0.5 });
+    const neutralResponses = ['planned_rest', 'output_only', 'declined_reminder'];
+    for (const [index, response] of neutralResponses.entries()) {
+      const nowMs = 1000 + index * 20 * 60_000;
+      const pick = evo.selectAction({ vitalState: 'steady', hour: 15, nowMs, recordEpisode: true });
+      assert.equal(evo.recordExperience({ episodeId: pick.episodeId, response }).ok, true);
+      const settled = evo.settlePendingEpisodes(nowMs + 11 * 60_000);
+      assert.equal(settled.neutral, 1);
+    }
+    const neutralSnapshot = evo.getSnapshot(10_000_000);
+    assert.equal(neutralSnapshot.historyCount, 0);
+    assert.equal(neutralSnapshot.globalArms.reduce((sum, arm) => sum + arm.pulls, 0), 0);
+    assert.deepEqual(neutralSnapshot.experienceFeedback.map((item) => item.response), [...neutralResponses].reverse());
+
+    const active = evo.selectAction({ vitalState: 'steady', hour: 15, nowMs: 10_000_000, recordEpisode: true });
+    evo.recordExperience({ episodeId: active.episodeId, response: 'continued_study' });
+    evo.settlePendingEpisodes(10_000_000 + 11 * 60_000);
+    const afterStudy = evo.getSnapshot(10_000_000 + 12 * 60_000);
+    assert.equal(afterStudy.historyCount, 1);
+    assert.throws(() => evo.recordExperience({ episodeId: active.episodeId, response: 'guess' }), { name: 'TypeError' });
+    assert.throws(() => evo.recordExperience({ response: 'planned_rest' }), { name: 'TypeError' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('evolution feedback distinguishes rest, output-only, and declined reminders without training the bandit', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-evo-feedback-'));
+  try {
+    const evo = createEvolutionEngine({ dataDir: dir, getStudySecToday: () => 0, rng: () => 0.5 });
+    const neutralResponses = ['planned_rest', 'output_only', 'declined_reminder'];
+    for (const [index, response] of neutralResponses.entries()) {
+      const nowMs = 1000 + index * 20 * 60_000;
+      const pick = evo.selectAction({ vitalState: 'steady', hour: 15, nowMs, recordEpisode: true });
+      assert.equal(evo.recordExperience({ episodeId: pick.episodeId, response }).ok, true);
+      const settled = evo.settlePendingEpisodes(nowMs + 11 * 60_000);
+      assert.equal(settled.neutral, 1);
+    }
+    const neutralSnapshot = evo.getSnapshot(10_000_000);
+    assert.equal(neutralSnapshot.historyCount, 0);
+    assert.equal(neutralSnapshot.globalArms.reduce((sum, arm) => sum + arm.pulls, 0), 0);
+    assert.deepEqual(neutralSnapshot.experienceFeedback.map((item) => item.response), [...neutralResponses].reverse());
+
+    const active = evo.selectAction({ vitalState: 'steady', hour: 15, nowMs: 10_000_000, recordEpisode: true });
+    evo.recordExperience({ episodeId: active.episodeId, response: 'continued_study' });
+    evo.settlePendingEpisodes(10_000_000 + 11 * 60_000);
+    const afterStudy = evo.getSnapshot(10_000_000 + 12 * 60_000);
+    assert.equal(afterStudy.historyCount, 1);
+    assert.throws(() => evo.recordExperience({ episodeId: active.episodeId, response: 'guess' }), { name: 'TypeError' });
+    assert.throws(() => evo.recordExperience({ response: 'planned_rest' }), { name: 'TypeError' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('late neutral experience feedback reconciles an objective bandit result', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-evo-late-feedback-'));
+  try {
+    const evo = createEvolutionEngine({ dataDir: dir, getStudySecToday: () => 0, rng: () => 0.5 });
+    const pick = evo.selectAction({ vitalState: 'steady', hour: 15, nowMs: 1000, recordEpisode: true });
+    const before = evo.getSnapshot(1000).globalArms.find((arm) => arm.id === pick.selected.id);
+    evo.settlePendingEpisodes(1000 + 11 * 60_000);
+    const afterObjective = evo.getSnapshot(1000 + 12 * 60_000);
+    assert.equal(afterObjective.historyCount, 1);
+    assert.equal(afterObjective.feedbackPendingEpisodes[0].settlement, 'objective_settled');
+
+    const feedback = evo.recordExperience({ episodeId: pick.episodeId, response: 'planned_rest' });
+    assert.equal(feedback.ok, true);
+    assert.equal(feedback.reconciled, true);
+    const afterFeedback = evo.getSnapshot(1000 + 13 * 60_000);
+    const armAfterFeedback = afterFeedback.globalArms.find((arm) => arm.id === pick.selected.id);
+    assert.equal(afterFeedback.historyCount, 0);
+    assert.equal(armAfterFeedback.pulls, before.pulls);
+    assert.equal(afterFeedback.feedbackPendingEpisodes.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('evolution-engine: Beta sampling bounds and context key derivation', () => {
   for (let i = 0; i < 20; i++) {
     const v = sampleBeta(2, 5);

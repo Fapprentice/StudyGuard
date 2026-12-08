@@ -151,11 +151,12 @@ export function createMobileSync({
         ledgerEpoch: Number(s && s.ledgerEpoch) || 0,
         rows: s && typeof s.rows === 'object' && s.rows ? s.rows : {},
         pausedByMonth: s && typeof s.pausedByMonth === 'object' && s.pausedByMonth ? s.pausedByMonth : {},
+        pendingCommandReceipts: Array.isArray(s && s.pendingCommandReceipts) ? s.pendingCommandReceipts : [],
         lastSyncAt: s && s.lastSyncAt || '',
         lastError: s && s.lastError || '',
       };
     } catch (error) {
-      if (error.code === 'ENOENT') return { version: 1, ledgerEpoch: 0, rows: {}, pausedByMonth: {}, lastSyncAt: '', lastError: '' };
+      if (error.code === 'ENOENT') return { version: 1, ledgerEpoch: 0, rows: {}, pausedByMonth: {}, pendingCommandReceipts: [], lastSyncAt: '', lastError: '' };
       throw error;
     }
   }
@@ -199,6 +200,52 @@ export function createMobileSync({
       throw new Error(`relay ${res.status}: ${data.error || data.msg || '请求失败'}`);
     }
     return { rows: Array.isArray(data.rows) ? data.rows : [], since, until };
+  }
+
+  async function reportRemoteCommand(base, token, commandId, status, result) {
+    const body = Buffer.from(JSON.stringify({ status, result }));
+    const headers = signatureHeaders({ token, device: 'pc', body });
+    const res = await fetchImpl(`${base}/v1/command/${encodeURIComponent(commandId)}/receipt`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body,
+      signal: AbortSignal.timeout(Math.max(1000, Number(mobileCfg().timeoutMs) || 10000)),
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok !== true || !data.command) {
+      throw new Error(`relay command receipt ${res.status}: ${data.error || 'invalid_receipt_response'}`);
+    }
+    return data.command;
+  }
+
+  function recoverInterruptedCommandReceipts(state) {
+    let changed = false;
+    for (const receipt of state.pendingCommandReceipts) {
+      if (receipt.status === 'processing') {
+        receipt.status = 'failed';
+        receipt.result = { error: 'command_execution_interrupted' };
+        changed = true;
+      }
+    }
+    if (changed) saveState(state);
+  }
+
+  async function deliverPendingCommandReceipts(state, base, token) {
+    for (const receipt of [...state.pendingCommandReceipts]) {
+      try {
+        await reportRemoteCommand(base, token, receipt.id, receipt.status, receipt.result);
+        state.pendingCommandReceipts = state.pendingCommandReceipts.filter((item) => item.id !== receipt.id);
+        saveState(state);
+      } catch (error) {
+        log('MOBILE-CMD-RECEIPT', receipt.id, error.message || String(error));
+      }
+    }
+  }
+
+  function queueCommandReceipt(state, receipt) {
+    state.pendingCommandReceipts = state.pendingCommandReceipts.filter((item) => item.id !== receipt.id);
+    state.pendingCommandReceipts.push(receipt);
+    saveState(state);
   }
 
   async function publishQuota() {
@@ -466,12 +513,31 @@ export function createMobileSync({
             const token = loadToken();
             const base = String(cfg.relayBaseUrl || '').replace(/\/+$/, '');
             if (base && token) {
-              const cmdHeaders = signatureHeaders({ token, device: 'pc', body: Buffer.alloc(0) });
-              const cmdRes = await fetchImpl(`${base}/v1/commands`, { method: 'GET', headers: cmdHeaders });
-              if (cmdRes && cmdRes.ok) {
-                const cmdJson = await cmdRes.json();
-                for (const cmd of (cmdJson && Array.isArray(cmdJson.commands) ? cmdJson.commands : [])) {
-                  try { await onRemoteCommand(cmd); } catch (ce) { log('MOBILE-CMD', '', ce.message || String(ce)); }
+              recoverInterruptedCommandReceipts(state);
+              await deliverPendingCommandReceipts(state, base, token);
+              if (!state.pendingCommandReceipts.length) {
+                const cmdHeaders = signatureHeaders({ token, device: 'pc', body: Buffer.alloc(0) });
+                const cmdRes = await fetchImpl(`${base}/v1/commands`, { method: 'GET', headers: cmdHeaders });
+                if (cmdRes && cmdRes.ok) {
+                  const cmdJson = await cmdRes.json();
+                  for (const cmd of (cmdJson && Array.isArray(cmdJson.commands) ? cmdJson.commands : [])) {
+                    queueCommandReceipt(state, { id: cmd.id, status: 'processing', result: {} });
+                    let receiptStatus = 'failed';
+                    let receiptResult;
+                    try {
+                      const outcome = await onRemoteCommand(cmd);
+                      if (outcome && typeof outcome === 'object' && outcome.ok === true) {
+                        receiptStatus = 'completed';
+                        receiptResult = { message: String(outcome.message || '命令已执行').slice(0, 1000) };
+                      } else {
+                        receiptResult = { error: String((outcome && outcome.error) || 'command_handler_rejected').slice(0, 1000) };
+                      }
+                    } catch (error) {
+                      receiptResult = { error: String(error.message || error).slice(0, 1000) };
+                    }
+                    queueCommandReceipt(state, { id: cmd.id, status: receiptStatus, result: receiptResult });
+                  }
+                  await deliverPendingCommandReceipts(state, base, token);
                 }
               }
             }

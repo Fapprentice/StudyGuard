@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
+const COMMAND_LEASE_MS = 60_000;
+
 export function openDb(file) {
   mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
@@ -51,11 +53,26 @@ export function openDb(file) {
       device_id TEXT NOT NULL,
       ts_ms INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS command_status (
+      id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      delivered_at TEXT NOT NULL DEFAULT '',
+      completed_at TEXT NOT NULL DEFAULT '',
+      result TEXT NOT NULL DEFAULT '{}'
+    );
     CREATE INDEX IF NOT EXISTS usage_by_date ON usage(date);
     CREATE INDEX IF NOT EXISTS batches_by_time ON batches(received_at);
     CREATE INDEX IF NOT EXISTS health_by_device_time ON health(device_id, captured_at);
     CREATE INDEX IF NOT EXISTS commands_by_time ON pending_commands(ts_ms);
   `);
+  db.prepare(`
+    INSERT OR IGNORE INTO command_status (id, device_id, action, status, created_at)
+    SELECT id, device_id, cmd, 'queued', strftime('%Y-%m-%dT%H:%M:%fZ', ts_ms / 1000.0, 'unixepoch')
+    FROM pending_commands
+  `).run();
   return db;
 }
 
@@ -161,17 +178,38 @@ export function pullHealth(db, { since, until, device, limit = 200 }) {
 }
 
 export function enqueueCommand(db, { id, cmd, payload, deviceId, tsMs }) {
+  const createdAt = new Date(tsMs).toISOString();
   db.prepare('INSERT INTO pending_commands (id, cmd, payload, device_id, ts_ms) VALUES (?, ?, ?, ?, ?)')
     .run(id, cmd, JSON.stringify(payload), deviceId, tsMs);
-  db.prepare('DELETE FROM pending_commands WHERE id IN (SELECT id FROM pending_commands ORDER BY ts_ms DESC, rowid DESC LIMIT -1 OFFSET 50)').run();
+  db.prepare('INSERT INTO command_status (id, device_id, action, status, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(id, deviceId, cmd, 'queued', createdAt);
+  const overflow = db.prepare('SELECT id FROM pending_commands ORDER BY ts_ms DESC, rowid DESC LIMIT -1 OFFSET 50').all();
+  const failOverflow = db.prepare("UPDATE command_status SET status = 'failed', completed_at = ?, result = ? WHERE id = ? AND status = 'queued'");
+  const dropCommand = db.prepare('DELETE FROM pending_commands WHERE id = ?');
+  const failedAt = new Date().toISOString();
+  for (const row of overflow) {
+    failOverflow.run(failedAt, JSON.stringify({ error: 'command_queue_full' }), row.id);
+    dropCommand.run(row.id);
+  }
+  db.prepare("DELETE FROM command_status WHERE created_at < ? AND status IN ('completed', 'failed')")
+    .run(new Date(Date.now() - 7 * 86400_000).toISOString());
 }
 
 export function pullCommands(db, { sinceMs, cutoffMs }) {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const rows = db.prepare('SELECT id, cmd, payload, device_id, ts_ms FROM pending_commands WHERE ts_ms >= ? AND ts_ms <= ? ORDER BY ts_ms, rowid').all(sinceMs, cutoffMs);
-    const remove = db.prepare('DELETE FROM pending_commands WHERE id = ?');
-    for (const row of rows) remove.run(row.id);
+    const leaseCutoff = new Date(Date.now() - COMMAND_LEASE_MS).toISOString();
+    const rows = db.prepare(`
+      SELECT pending.id, pending.cmd, pending.payload, pending.device_id, pending.ts_ms
+      FROM pending_commands AS pending
+      INNER JOIN command_status AS status ON status.id = pending.id
+      WHERE pending.ts_ms >= ? AND pending.ts_ms <= ?
+        AND (status.status = 'queued' OR (status.status = 'delivered' AND status.delivered_at <= ?))
+      ORDER BY pending.ts_ms, pending.rowid
+    `).all(sinceMs, cutoffMs, leaseCutoff);
+    const markDelivered = db.prepare("UPDATE command_status SET status = 'delivered', delivered_at = ? WHERE id = ?");
+    const deliveredAt = new Date().toISOString();
+    for (const row of rows) markDelivered.run(deliveredAt, row.id);
     db.exec('COMMIT');
     return rows.map((row) => ({
       id: row.id,
@@ -186,6 +224,36 @@ export function pullCommands(db, { sinceMs, cutoffMs }) {
   }
 }
 
+export function getCommandStatus(db, id) {
+  const row = db.prepare('SELECT id, device_id, action, status, created_at, delivered_at, completed_at, result FROM command_status WHERE id = ?').get(id);
+  if (!row) return null;
+  return {
+    id: row.id,
+    device: row.device_id,
+    action: row.action,
+    status: row.status,
+    createdAt: row.created_at,
+    deliveredAt: row.delivered_at,
+    completedAt: row.completed_at,
+    result: JSON.parse(row.result),
+  };
+}
+
+export function recordCommandReceipt(db, { id, status, result }) {
+  if (!['completed', 'failed'].includes(status)) throw new TypeError('command receipt status must be completed or failed');
+  const existing = getCommandStatus(db, id);
+  if (!existing) return null;
+  if (existing.status === 'completed' || existing.status === 'failed') {
+    db.prepare('DELETE FROM pending_commands WHERE id = ?').run(id);
+    return existing;
+  }
+  const completedAt = new Date().toISOString();
+  db.prepare('UPDATE command_status SET status = ?, completed_at = ?, result = ? WHERE id = ?')
+    .run(status, completedAt, JSON.stringify(result), id);
+  db.prepare('DELETE FROM pending_commands WHERE id = ?').run(id);
+  return getCommandStatus(db, id);
+}
+
 export function prune(db, retentionDays = 45, clockSkewSec = 300) {
   const cutoffDate = new Date(Date.now() - retentionDays * 86400000).toISOString().slice(0, 10);
   const cutoffTime = new Date(Date.now() - retentionDays * 86400000).toISOString();
@@ -195,5 +263,10 @@ export function prune(db, retentionDays = 45, clockSkewSec = 300) {
   db.prepare('DELETE FROM batches WHERE received_at < ?').run(cutoffTime);
   db.prepare('DELETE FROM health WHERE captured_at < ?').run(cutoffTime);
   db.prepare('DELETE FROM nonces WHERE seen_at < ?').run(nonceCutoff);
+  db.prepare("UPDATE command_status SET status = 'failed', completed_at = ?, result = ? WHERE status IN ('queued', 'delivered') AND id IN (SELECT id FROM pending_commands WHERE ts_ms < ?)")
+    .run(new Date().toISOString(), JSON.stringify({ error: 'command_expired' }), Date.now() - 24 * 3600_000);
   db.prepare('DELETE FROM pending_commands WHERE ts_ms < ?').run(Date.now() - 24 * 3600_000);
+  db.prepare("UPDATE command_status SET status = 'failed', completed_at = ?, result = ? WHERE status IN ('queued', 'delivered') AND created_at < ?")
+    .run(new Date().toISOString(), JSON.stringify({ error: 'command_receipt_timeout' }), new Date(Date.now() - 7 * 86400_000).toISOString());
+  db.prepare('DELETE FROM command_status WHERE created_at < ?').run(new Date(Date.now() - 30 * 86400_000).toISOString());
 }

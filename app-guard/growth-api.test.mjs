@@ -126,6 +126,14 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     });
     assert.equal(invalidSessionResponse.status, 400);
 
+    const localSessionChat = await (await fetch(`${base}/api/growth/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ message: '开始推进主线' }),
+    })).json();
+    assert.equal(localSessionChat.actionTaken.delivery.local, 'confirmed');
+    assert.equal(localSessionChat.actionTaken.delivery.remote, 'not_dispatched');
+
     // 3. Agentic Copilot executes natural-language create_quest with semantic routing
     const chat = await (await fetch(`${base}/api/growth/chat`, {
       method: 'POST',
@@ -171,6 +179,52 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     assert.ok(dash2.cognitiveFingerprint && dash2.cognitiveFingerprint.laws.length === 3);
     assert.ok(dash2.dopamineBaseline && typeof dash2.dopamineBaseline.score === 'number');
     assert.ok(dash2.dormancy && typeof dash2.dormancy.dormant === 'boolean');
+
+    const trial = await (await fetch(`${base}/api/growth/trials`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ title: 'API 试炼', steps: ['核对接口候选关联'] }),
+    })).json();
+    const quest = await (await fetch(`${base}/api/growth/quests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ kind: 'main', title: '核对接口候选关联', attrId: 'craft' }),
+    })).json();
+    const completion = await (await fetch(`${base}/api/growth/quests/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ id: quest.item.id, evidenceType: 'artifact', note: '完成接口候选关联的验证并留存完整可核对的结果', sessionValidSec: 1200, forceCrit: false }),
+    })).json();
+    assert.equal(trial.ok, true);
+    assert.equal(completion.trialMatch.candidate.status, 'pending');
+    const pendingDashboard = await (await fetch(`${base}/api/growth/dashboard`)).json();
+    assert.equal(pendingDashboard.trials.find((item) => item.id === trial.trial.id).steps[0].done, false);
+    const confirmation = await (await fetch(`${base}/api/growth/trials/match`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ matchId: completion.trialMatch.candidate.id, action: 'confirm' }),
+    })).json();
+    assert.equal(confirmation.ok, true);
+    const confirmedDashboard = await (await fetch(`${base}/api/growth/dashboard`)).json();
+    assert.equal(confirmedDashboard.trials.find((item) => item.id === trial.trial.id).steps[0].done, true);
+
+    const evolutionPick = await (await fetch(`${base}/api/evolution/select-action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ vitalState: 'steady', recordEpisode: true }),
+    })).json();
+    const experience = await fetch(`${base}/api/evolution/experience`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ episodeId: evolutionPick.episodeId, response: 'planned_rest' }),
+    });
+    assert.equal(experience.status, 200);
+    const invalidExperience = await fetch(`${base}/api/evolution/experience`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ episodeId: evolutionPick.episodeId, response: 'guess' }),
+    });
+    assert.equal(invalidExperience.status, 400);
 
     // Cross-origin CSRF must be rejected with 403
     const evilShop = await fetch(`${base}/api/growth/shop/add`, {

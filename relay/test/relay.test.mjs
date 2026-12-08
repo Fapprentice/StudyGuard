@@ -211,7 +211,7 @@ test('relay: rejects clock skew and replayed nonce', async () => {
   }
 });
 
-test('relay: bidirectional /v1/command enqueue and single-consume /v1/commands pull', async () => {
+test('relay: command pull is leased until an execution receipt is recorded', async () => {
   const app = await boot();
   try {
     const body = Buffer.from(JSON.stringify({ action: 'hit_protocol', payload: { source: 'phone' } }));
@@ -233,19 +233,30 @@ test('relay: bidirectional /v1/command enqueue and single-consume /v1/commands p
     assert.equal(d1.commands.length, 1);
     assert.equal(d1.commands[0].action, 'hit_protocol');
 
-    // 第二次拉取应为空（单次消费，防止重复执行）
+    // A leased command is not redelivered immediately.
     const pull2 = await fetch(`${app.base}/v1/commands`, {
       headers: sign({ token: PC_TOKEN, device: 'pc' }),
     });
     assert.equal(pull2.status, 200);
-    const d2 = await pull2.json();
-    assert.equal(d2.commands.length, 0);
+    assert.equal((await pull2.json()).commands.length, 0);
+
+    const receiptBody = Buffer.from(JSON.stringify({ status: 'completed', result: { message: 'executed' } }));
+    const receipt = await fetch(`${app.base}/v1/command/${d1.commands[0].id}/receipt`, {
+      method: 'POST',
+      headers: { ...sign({ token: PC_TOKEN, device: 'pc', body: receiptBody }), 'Content-Type': 'application/json' },
+      body: receiptBody,
+    });
+    assert.equal(receipt.status, 200);
+    const pull3 = await fetch(`${app.base}/v1/commands`, {
+      headers: sign({ token: PC_TOKEN, device: 'pc' }),
+    });
+    assert.equal((await pull3.json()).commands.length, 0);
   } finally {
     await app.close();
   }
 });
 
-test('relay: queued remote command survives relay restart and is consumed once', async () => {
+test('relay: queued remote command survives restart and is re-delivered until acknowledged', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'studyguard-relay-restart-'));
   const dbFile = path.join(dir, 'relay.sqlite');
   const start = async () => {
@@ -254,6 +265,7 @@ test('relay: queued remote command survives relay restart and is consumed once',
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     return {
       base: `http://127.0.0.1:${server.address().port}`,
+      db,
       async close() {
         await new Promise((resolve) => server.close(resolve));
         db.close();
@@ -267,6 +279,12 @@ test('relay: queued remote command survives relay restart and is consumed once',
       method: 'POST', headers: { ...sign({ token: DEVICE_TOKEN, device: DEVICE, body }), 'Content-Type': 'application/json' }, body,
     });
     assert.equal(queued.status, 200);
+    const queuedData = await queued.json();
+    const commandId = queuedData.id;
+    const initialStatus = await fetch(`${app.base}/v1/command/${commandId}/status`, {
+      headers: sign({ token: DEVICE_TOKEN, device: DEVICE, body: Buffer.alloc(0) }),
+    });
+    assert.equal((await initialStatus.json()).command.status, 'queued');
     await app.close();
 
     app = await start();
@@ -277,6 +295,49 @@ test('relay: queued remote command survives relay restart and is consumed once',
     assert.equal(firstData.commands.length, 1);
     assert.equal(firstData.commands[0].action, 'restart_test');
     assert.deepEqual(firstData.commands[0].payload, { value: 7 });
+    const immediateRetry = await pull();
+    assert.deepEqual((await immediateRetry.json()).commands, []);
+    app.db.prepare('UPDATE command_status SET delivered_at = ? WHERE id = ?')
+      .run(new Date(Date.now() - 120_000).toISOString(), commandId);
+    const leasedRetry = await pull();
+    assert.equal((await leasedRetry.json()).commands[0].id, commandId);
+    const deliveredStatus = await fetch(`${app.base}/v1/command/${commandId}/status`, {
+      headers: sign({ token: DEVICE_TOKEN, device: DEVICE, body: Buffer.alloc(0) }),
+    });
+    assert.equal((await deliveredStatus.json()).command.status, 'delivered');
+    const receiptBody = Buffer.from(JSON.stringify({ status: 'completed', result: { message: '已执行' } }));
+    const receipt = await fetch(`${app.base}/v1/command/${commandId}/receipt`, {
+      method: 'POST',
+      headers: { ...sign({ token: PC_TOKEN, device: 'pc', body: receiptBody }), 'Content-Type': 'application/json' },
+      body: receiptBody,
+    });
+    assert.equal(receipt.status, 200);
+    const completedStatus = await fetch(`${app.base}/v1/command/${commandId}/status`, {
+      headers: sign({ token: DEVICE_TOKEN, device: DEVICE, body: Buffer.alloc(0) }),
+    });
+    const completedData = await completedStatus.json();
+    assert.equal(completedData.command.status, 'completed');
+    assert.deepEqual(completedData.command.result, { message: '已执行' });
+
+    const failedBody = Buffer.from(JSON.stringify({ action: 'will_fail', payload: {} }));
+    const failedQueued = await fetch(`${app.base}/v1/command`, {
+      method: 'POST',
+      headers: { ...sign({ token: DEVICE_TOKEN, device: DEVICE, body: failedBody }), 'Content-Type': 'application/json' },
+      body: failedBody,
+    });
+    const failedCommandId = (await failedQueued.json()).id;
+    assert.equal((await pull()).status, 200);
+    const failedReceiptBody = Buffer.from(JSON.stringify({ status: 'failed', result: { error: 'unsupported_command' } }));
+    const failedReceipt = await fetch(`${app.base}/v1/command/${failedCommandId}/receipt`, {
+      method: 'POST',
+      headers: { ...sign({ token: PC_TOKEN, device: 'pc', body: failedReceiptBody }), 'Content-Type': 'application/json' },
+      body: failedReceiptBody,
+    });
+    assert.equal(failedReceipt.status, 200);
+    const failedStatus = await fetch(`${app.base}/v1/command/${failedCommandId}/status`, {
+      headers: sign({ token: DEVICE_TOKEN, device: DEVICE, body: Buffer.alloc(0) }),
+    });
+    assert.equal((await failedStatus.json()).command.status, 'failed');
     const second = await pull();
     assert.deepEqual((await second.json()).commands, []);
   } finally {
