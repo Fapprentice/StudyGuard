@@ -5233,9 +5233,14 @@ function startUi(port) {
     return h;
   }
 
+  const HTML_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
+
   const server = http.createServer(async (req, res) => {
     const url = req.url.split('?')[0];
     const cors = corsFor(req, url);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'no-referrer');
 
     try {
     if (req.method === 'OPTIONS') {
@@ -5448,7 +5453,7 @@ function startUi(port) {
     // ---------- StudyGuard 3.0 个人成长系统面板与 API ----------
     if ((url === '/host3' || url === '/host3/') && req.method === 'GET') {
       if (existsSync(HOST3_HTML)) {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': HTML_CSP });
         return res.end(readFileSync(HOST3_HTML, 'utf8'));
       }
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -5458,7 +5463,7 @@ function startUi(port) {
     if ((url === '/hud' || url === '/hud/') && req.method === 'GET') {
       const hudFile = path.join(DIR, 'hud.html');
       if (existsSync(hudFile)) {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': HTML_CSP });
         return res.end(readFileSync(hudFile, 'utf8'));
       }
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });

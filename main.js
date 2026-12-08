@@ -65,9 +65,9 @@ function startupPreflight() {
   try {
     const saved = JSON.parse(fs.readFileSync(marker, 'utf8'));
     if (saved.version === 1 && saved.accepted === true) return true;
-  } catch {}
-
-  const quotaMode = cfg.mode !== 'lock';
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') console.warn('[preflight] read marker failed:', err.message);
+  }
   const monthlyMinutes = Number(cfg.quota2 && cfg.quota2.monthlyMinutes);
   const quotaText = Number.isFinite(monthlyMinutes) ? monthlyMinutes + ' 分钟' : '未配置';
   const passwordSet = !!cfg.passwordHash;
@@ -154,10 +154,14 @@ function portOwner() {
           encoding: 'utf8', windowsHide: true, timeout: 1500,
         });
         name = (task.match(/^"([^"]+)","\d+"/m) || [])[1] || '';
-      } catch {}
+      } catch (err) {
+        console.warn('[port] tasklist lookup failed:', err.message);
+      }
       return { pid, name };
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[port] netstat lookup failed:', err.message);
+  }
   return null;
 }
 function portBusy() {
@@ -285,7 +289,9 @@ function createWindow() {
             '(function(){var p=document.querySelector(".pane.on");if(p)p.scrollTop=' + sc + ';window.scrollTo(0,' + sc + ');})()'
           );
           await sleep(600);
-        } catch {}
+        } catch (err) {
+          console.warn('[shot] scroll failed:', err.message);
+        }
       }
       try {
         const img = await win.webContents.capturePage();
@@ -329,7 +335,9 @@ function createWindow() {
       if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'obsidian:') {
         shell.openExternal(u.toString());
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[nav] openExternal ignored:', err.message);
+    }
   }
 
   // 页面里的外链交给系统浏览器，阻止窗口导航到非本机地址
@@ -399,9 +407,13 @@ async function createTray(stopGuardOnExit) {
   let img = null;
   try {
     if (fs.existsSync(p.icon)) img = nativeImage.createFromPath(p.icon);
-  } catch {}
+  } catch (err) {
+    console.warn('[tray] load icon failed:', err.message);
+  }
   if (!img || img.isEmpty()) {
-    try { img = await app.getFileIcon(process.execPath, { size: 'small' }); } catch {}
+    try { img = await app.getFileIcon(process.execPath, { size: 'small' }); } catch (err) {
+      console.warn('[tray] fallback file icon failed:', err.message);
+    }
   }
   if (img && !img.isEmpty()) img = img.resize({ width: 20, height: 20 });
   if (!img || img.isEmpty()) return;
@@ -432,7 +444,9 @@ function stopGuard() {
   try {
     // Windows 上要连子进程一起收掉
     spawn('taskkill', ['/PID', String(guardProc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-  } catch {}
+  } catch (err) {
+    console.warn('[guard] stop taskkill failed:', err.message);
+  }
   guardProc = null;
 }
 
@@ -476,11 +490,15 @@ if (!gotLock) {
       globalShortcut.register('Alt+Shift+H', () => {
         toggleHudWindow();
       });
-    } catch {}
+    } catch (err) {
+      console.warn('[shortcut] register failed:', err.message);
+    }
   });
 
   app.on('will-quit', () => {
-    try { globalShortcut.unregisterAll(); } catch {}
+    try { globalShortcut.unregisterAll(); } catch (err) {
+      console.warn('[shortcut] unregisterAll failed:', err.message);
+    }
   });
 
   app.on('before-quit', () => {

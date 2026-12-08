@@ -62,11 +62,19 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     }
     assert.equal(ready, true, 'guard.mjs HTTP server did not start in time');
 
-    // 1. Selfcheck + Backup
-    const sc = await (await fetch(`${base}/api/growth/selfcheck`)).json();
+    // 1. Selfcheck + Backup + Security headers
+    const scRes = await fetch(`${base}/api/growth/selfcheck`);
+    assert.equal(scRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(scRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(scRes.headers.get('referrer-policy'), 'no-referrer');
+    const sc = await scRes.json();
     assert.equal(sc.ok, true);
     assert.equal(sc.checks.ledger.ok, true);
     assert.equal(sc.checks.backup.ok, true);
+
+    const host3Res = await fetch(`${base}/host3`);
+    assert.equal(host3Res.status, 200);
+    assert.match(host3Res.headers.get('content-security-policy') || '', /default-src 'self'/);
 
     // 2. Dashboard returns full scientific & autopilot payload
     const dash = await (await fetch(`${base}/api/growth/dashboard`)).json();

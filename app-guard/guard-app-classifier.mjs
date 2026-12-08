@@ -28,8 +28,8 @@ function uwpPackage(p) {
   const rest = p.slice(i + '\\windowsapps\\'.length);
   const first = rest.split('\\')[0] || '';
   return first
+    .replace(/_+[a-z0-9]{13}$/i, '')
     .replace(/_\d+(\.\d+)*_[a-z0-9]+$/i, '')
-    .replace(/_[a-z0-9]{13}$/i, '')
     .replace(/_\d+(\.\d+)*$/, '');
 }
 
