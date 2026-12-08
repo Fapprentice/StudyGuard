@@ -325,6 +325,39 @@
     window.recordEvolutionExperienceUi = async (episodeId, response) => {
       if (await sendEvolutionExperience(episodeId, response)) showToast('反馈已记录，不直接替代客观学习时长证据');
     };
+    // Smooth numeric counter interpolation (respects prefers-reduced-motion)
+    function tweenNumberText(el, targetNum, fmt) {
+      if (!el) return;
+      if (!Number.isFinite(targetNum)) { el.textContent = fmt('--'); return; }
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const prev = Number(el.dataset.numVal);
+      el.dataset.numVal = String(targetNum);
+      if (reduced || !Number.isFinite(prev) || prev === targetNum) {
+        el.textContent = fmt(targetNum);
+        return;
+      }
+      const start = performance.now();
+      const dur = 320;
+      const step = (now) => {
+        const p = Math.min(1, (now - start) / dur);
+        const eased = 1 - ((1 - p) ** 3);
+        el.textContent = fmt(Math.round(prev + (targetNum - prev) * eased));
+        if (p < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }
+
+    // Pointer-aware subtle sheen on hero briefing & resume cards
+    for (const id of ['briefingBanner', 'resumeCardBanner']) {
+      const card = document.getElementById(id);
+      if (!card) continue;
+      card.addEventListener('pointermove', (ev) => {
+        const rect = card.getBoundingClientRect();
+        card.style.setProperty('--mx', `${Math.round(ev.clientX - rect.left)}px`);
+        card.style.setProperty('--my', `${Math.round(ev.clientY - rect.top)}px`);
+      });
+    }
+
     // Web Animations API (WAAPI) micro-celebration spring pulse (respects prefers-reduced-motion)
     function pulseElement(el, accent = 'rgba(217, 179, 108, 0.55)') {
       if (!el || typeof el.animate !== 'function') return;
@@ -559,13 +592,13 @@
         return pt(i, Math.max(0.2, Math.min(1, score)));
       });
       const poly = dataPts.map((p) => p.map((v) => v.toFixed(1)).join(',')).join(' ');
-      const dots = dataPts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="#b88a3e" stroke="#18181b" stroke-width="1.2"/>`).join('');
+      const dots = dataPts.map(([x, y]) => `<circle class="sg-radar-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="var(--gold)" stroke="var(--surface)" stroke-width="1.4"/>`).join('');
       const labels = attrs.map((a, i) => {
         const [x, y] = pt(i, 1.24);
-        return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="500" fill="#4a4a52">${esc(a.name)}</text>`;
+        return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="500" fill="var(--ink-2)">${esc(a.name)}</text>`;
       }).join('');
       const chartLabel = `属性星图：${attrs.map((a) => `${a.name} Lv.${a.level || 1}，本级进度 ${a.pct || 0}%`).join('；')}`;
-      wrap.innerHTML = `<svg role="img" aria-label="${esc(chartLabel)}" focusable="false" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${rings}${axes}<polygon points="${poly}" fill="rgba(184,138,62,0.14)" stroke="#18181b" stroke-width="1.6"/>${dots}${labels}</svg>`;
+      wrap.innerHTML = `<svg role="img" aria-label="${esc(chartLabel)}" focusable="false" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${rings}${axes}<polygon class="sg-radar-poly" points="${poly}" fill="var(--gold-soft)" stroke="var(--gold)" stroke-width="1.7"/>${dots}${labels}</svg>`;
     }
 
     // Web Audio 专注声场引擎：关 -> 棕噪专注（书房雨声） -> 40Hz 伽马双耳节拍（Gamma Acoustic Entrainment）
@@ -713,7 +746,11 @@
       document.getElementById('vitalPillText').textContent = `${v.label || '未接入体征'}${v.reason ? ' · ' + v.reason : ''}`;
       vitalEl.className = 'pill ' + (v.code === 'optimal' ? 'ok' : (v.code === 'low-energy' || v.code === 'high-stress' ? 'warn' : ''));
 
-      document.getElementById('budgetBox').textContent = `余量 ${q.remainMin ?? '--'} 分${q.paused ? '（暂停）' : ''}`;
+      tweenNumberText(
+        document.getElementById('budgetBox'),
+        q.remainMin != null ? Number(q.remainMin) : NaN,
+        (v) => `余量 ${v} 分${q.paused ? '（暂停）' : ''}`
+      );
       const coinsVal = Number(STATE.coins) || 0;
       const coinsEl = document.getElementById('coinsBox');
       if (coinsEl) coinsEl.textContent = `◈ ${coinsVal} 币`;

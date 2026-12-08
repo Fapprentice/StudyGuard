@@ -195,7 +195,11 @@
     }
     .sidebar-navigation { display: flex; flex-direction: column; gap: 4px; }
     .nav-btn:hover { background: rgba(24, 24, 27, 0.05); color: var(--ink); }
-    .nav-btn.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(24,24,27,0.06); }
+    .nav-btn.active {
+      background: var(--surface); color: var(--ink);
+      box-shadow: 0 1px 2px rgba(24,24,27,0.06);
+      view-transition-name: sg-nav-active;
+    }
     .nav-left { display: flex; align-items: center; gap: 9px; }
     .nav-icon { width: 16px; height: 16px; color: var(--muted); flex: 0 0 auto; }
     .nav-btn.active .nav-icon { color: var(--ink); }
@@ -492,6 +496,7 @@
 
     /* Briefing & Active Session */
     .briefing {
+      position: relative; overflow: hidden;
       display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
       padding: 15px 18px; border-radius: var(--radius);
       background: var(--surface); border: 1px solid var(--hairline);
@@ -500,6 +505,13 @@
       margin-bottom: 18px;
       transition: border-color .2s ease, box-shadow .2s ease;
     }
+    .briefing::before, .resume-card::before {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: radial-gradient(280px circle at var(--mx, 50%) var(--my, 50%), rgba(217, 179, 108, 0.1), transparent 72%);
+      opacity: 0; transition: opacity .28s ease;
+    }
+    .briefing:hover::before, .resume-card:hover::before { opacity: 1; }
+    .briefing > *, .resume-card > * { position: relative; z-index: 1; }
     .briefing:hover { box-shadow: var(--shadow-md); }
     .briefing-tag {
       font-size: 11px; font-weight: 600; color: var(--gold); letter-spacing: 0.02em;
@@ -694,6 +706,7 @@
     .proactive-badge.on { display: inline-flex; }
 
     .resume-card {
+      position: relative; overflow: hidden;
       display: none; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
       padding: 14px 18px; border-radius: var(--radius); margin-bottom: 16px;
       background: linear-gradient(135deg, var(--surface) 0%, var(--surface-subtle) 100%);
@@ -812,6 +825,19 @@
       padding: 8px 11px; border-radius: 9px; background: var(--surface-subtle);
       border: 1px solid var(--hairline); font-size: 12.5px;
     }
+
+    /* SVG Radar Chart spring entrance & dark-theme native tokens */
+    .sg-radar-poly {
+      transform-box: fill-box; transform-origin: center;
+      animation: sgRadarGrow .55s var(--spring-gentle) both;
+    }
+    @keyframes sgRadarGrow { from { opacity: 0; transform: scale(0.35); } to { opacity: 1; transform: scale(1); } }
+    .sg-radar-dot {
+      transform-box: fill-box; transform-origin: center;
+      transition: transform .28s var(--spring-snappy);
+      cursor: pointer;
+    }
+    .sg-radar-dot:hover { transform: scale(1.65); }
 
     /* Named View Transitions: sidebar & topbar stay anchored, only active view cross-fades */
     .view.active { view-transition-name: sg-view; }
