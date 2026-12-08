@@ -1,0 +1,501 @@
+// StudyGuard 4.0 · 主动智能决策引擎（Proactive Intelligence Engine）
+// 整合 5 项前沿主动智能能力：
+//   1. 可打断性门控（Interruptibility Gate）+ 60 分钟注意力预算 + 延迟收件箱（Deferred Inbox）
+//   2. 微行为隐式反馈闭环（Implicit-Feedback Contextual Bandit：engaged / dismissed / ignored / snoozed）
+//   3. Sleep-Time Compute 空闲期记忆整合（Episodic → Semantic Core Memory）
+//   4. 零摩擦回座接续卡（Return-to-Desk Resume Card）
+//   5. 跨端联合状态迁移推理（离桌刷手机陷阱 / 认知过载降阻 / 回座自然边界）
+
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const VALID_FEEDBACK_ACTIONS = new Set(['engaged', 'accepted', 'dismissed', 'ignored', 'snoozed']);
+const DEFAULT_HOURLY_BUDGET = 4;
+const MAX_DEFERRED = 20;
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function defaultState() {
+  return {
+    version: 1,
+    // Beta 后验参数（按 kind 或 contextKey 追踪打断接受率）
+    kindArms: {},
+    contextArms: {},
+    deferredInbox: [],
+    recentPulseTimes: [],
+    semanticMemory: null,
+    lastResumeCard: null,
+    lastCompositeEvents: {},
+    lastPresence: null,
+    lastConsolidationAt: '',
+    updatedAt: '',
+  };
+}
+
+export function isSleepWindow({ idleSec = 0, hour = 12, activeSession = null } = {}) {
+  if (activeSession) return false;
+  const idle = Math.max(0, Number(idleSec) || 0);
+  const h = Number(hour);
+  if (idle >= 600) return true;
+  if (Number.isFinite(h) && (h >= 22 || h < 6) && idle >= 120) return true;
+  return false;
+}
+
+export function createProactiveEngine({
+  dataDir,
+  stateDb = null,
+  nowFn = () => new Date(),
+  log = () => {},
+} = {}) {
+  if (typeof dataDir !== 'string' || !dataDir.trim()) {
+    throw new TypeError('createProactiveEngine requires a non-empty dataDir');
+  }
+
+  const stateFile = path.join(dataDir, 'proactive-state.json');
+  let state = loadState();
+
+  function loadState() {
+    if (stateDb && typeof stateDb.getJson === 'function') {
+      const fromDb = stateDb.getJson('proactive_state', null);
+      if (fromDb && typeof fromDb === 'object') return { ...defaultState(), ...fromDb };
+    }
+    if (existsSync(stateFile)) {
+      const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
+      if (parsed && typeof parsed === 'object') return { ...defaultState(), ...parsed };
+    }
+    return defaultState();
+  }
+
+  function saveState() {
+    state.updatedAt = nowFn().toISOString();
+    state.deferredInbox = (state.deferredInbox || []).slice(-MAX_DEFERRED);
+    const cutoff = nowFn().getTime() - 2 * 3600_000;
+    state.recentPulseTimes = (state.recentPulseTimes || []).filter((t) => t >= cutoff).slice(-40);
+    if (stateDb && typeof stateDb.setJson === 'function') {
+      try { stateDb.setJson('proactive_state', state); } catch (err) { log('PROACTIVE-DB', err.message || String(err)); }
+    }
+    mkdirSync(path.dirname(stateFile), { recursive: true });
+    const tmp = `${stateFile}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+    renameSync(tmp, stateFile);
+  }
+
+  function armMean(arm) {
+    if (!arm) return 0.6;
+    const a = Math.max(0.5, Number(arm.alpha) || 2);
+    const b = Math.max(0.5, Number(arm.beta) || 1.5);
+    return a / (a + b);
+  }
+
+  // 1) 可打断性评分（Interruptibility Prediction）+ 注意力预算
+  function evaluateInterruptibility({
+    kind = 'generic',
+    priority = 'normal',
+    contextKey = '',
+    attentionCoherence = null,
+    activeSession = null,
+    vitalState = null,
+    nowMs = nowFn().getTime(),
+  } = {}) {
+    const hourCutoff = nowMs - 3600_000;
+    const recentCount = (state.recentPulseTimes || []).filter((t) => t >= hourCutoff).length;
+    const budgetRemaining = Math.max(0, DEFAULT_HOURLY_BUDGET - recentCount);
+
+    let score = 0.72;
+    const reasons = [];
+
+    const cleanMin = Number((attentionCoherence && attentionCoherence.cleanMin) || 0);
+    const switches = Number((attentionCoherence && attentionCoherence.switchesPerMin) || 0);
+    if (cleanMin >= 12 && switches < 2) {
+      score -= 0.42;
+      reasons.push(`深度心流已连续 ${cleanMin} 分钟`);
+    } else if (activeSession) {
+      score -= 0.25;
+      reasons.push('正在推进主线倒计时');
+    }
+
+    if (vitalState && (vitalState.level === 'high_stress' || vitalState.stressHigh)) {
+      score -= 0.15;
+      reasons.push('生理压力偏高');
+    }
+
+    if (budgetRemaining === 0) {
+      score -= 0.35;
+      reasons.push('近 60 分钟通知预算已用尽');
+    }
+
+    // 融入隐式反馈学到的个体打断偏好
+    const kindRate = armMean(state.kindArms[kind]);
+    const ctxRate = contextKey ? armMean(state.contextArms[contextKey]) : 0.6;
+    const learnedAdjust = ((kindRate + ctxRate) / 2 - 0.6) * 0.45;
+    score = clamp(score + learnedAdjust, 0.05, 0.98);
+
+    const isCritical = priority === 'critical';
+    const isHigh = priority === 'high';
+    const threshold = isHigh ? 0.32 : 0.52;
+    const allowImmediate = isCritical || (score >= threshold && (budgetRemaining > 0 || isHigh));
+
+    return {
+      score: Math.round(score * 100) / 100,
+      threshold,
+      allowImmediate,
+      budgetRemaining,
+      recentCount,
+      reasons,
+    };
+  }
+
+  // 门控入口：高优先级/可打断时立即放行；低可打断性时静默入延迟收件箱
+  function gatePulse(kind, message, meta = {}, context = {}) {
+    if (typeof kind !== 'string' || !kind.trim()) {
+      throw new TypeError('gatePulse requires a non-empty kind');
+    }
+    const nowMs = Number(context.nowMs) || nowFn().getTime();
+    const priority = String((meta && meta.priority) || 'normal');
+    // 传感器心跳或静默状态同步不消耗注意力预算，直接透传
+    if (kind === 'sensor_update' || !String(message || '').trim()) {
+      return { delivered: true, deferred: false, bypass: true, pulseId: '' };
+    }
+    const pulseId = `p_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+    const evalRes = evaluateInterruptibility({
+      kind,
+      priority,
+      contextKey: String(context.contextKey || ''),
+      attentionCoherence: context.attentionCoherence || null,
+      activeSession: context.activeSession || null,
+      vitalState: context.vitalState || null,
+      nowMs,
+    });
+
+    if (evalRes.allowImmediate) {
+      state.recentPulseTimes.push(nowMs);
+      saveState();
+      return {
+        delivered: true,
+        deferred: false,
+        pulseId,
+        interruptibility: evalRes,
+      };
+    }
+
+    // 去重：同类延迟脉冲更新为最新一条，避免收件箱刷屏
+    state.deferredInbox = (state.deferredInbox || []).filter((item) => item.kind !== kind);
+    state.deferredInbox.push({
+      pulseId,
+      kind,
+      message: String(message),
+      meta,
+      queuedAt: new Date(nowMs).toISOString(),
+      reason: evalRes.reasons[0] || '心流保护暂缓投递',
+    });
+    saveState();
+    return {
+      delivered: false,
+      deferred: true,
+      pulseId,
+      interruptibility: evalRes,
+    };
+  }
+
+  // 自然任务边界（专注结束 / 回座 / 切窗口）时批量释放延迟脉冲
+  function flushDeferred({ maxItems = 3, nowMs = nowFn().getTime() } = {}) {
+    const inbox = state.deferredInbox || [];
+    if (!inbox.length) return [];
+    const lim = Math.max(1, Math.min(10, Number(maxItems) || 3));
+    const released = inbox.slice(-lim);
+    state.deferredInbox = inbox.slice(0, Math.max(0, inbox.length - lim));
+    state.recentPulseTimes.push(nowMs);
+    saveState();
+    return released;
+  }
+
+  // 2) 微行为隐式反馈闭环（Implicit-Feedback Contextual Bandit）
+  function recordInteractionFeedback({
+    pulseId = '',
+    kind,
+    action,
+    contextKey = '',
+    latencyMs = null,
+    nowMs = nowFn().getTime(),
+  } = {}) {
+    if (typeof kind !== 'string' || !kind.trim()) {
+      throw new TypeError('recordInteractionFeedback requires a non-empty kind');
+    }
+    if (!VALID_FEEDBACK_ACTIONS.has(action)) {
+      throw new RangeError(`Invalid feedback action: ${action}`);
+    }
+    const cleanKind = kind.trim();
+    const cleanCtx = String(contextKey || '').trim();
+    const fastDismiss = action === 'dismissed' && Number.isFinite(Number(latencyMs)) && Number(latencyMs) < 5000;
+
+    let dAlpha = 0;
+    let dBeta = 0;
+    if (action === 'engaged' || action === 'accepted') {
+      dAlpha = 1.5;
+    } else if (fastDismiss) {
+      dBeta = 1.6;
+    } else if (action === 'dismissed') {
+      dBeta = 1.0;
+    } else if (action === 'snoozed') {
+      dBeta = 0.5;
+    } else if (action === 'ignored') {
+      dBeta = 0.35;
+    }
+
+    function updateArm(bucket, key) {
+      const cur = bucket[key] || { alpha: 2, beta: 1.5, count: 0 };
+      // 温和衰减避免旧偏好僵化
+      bucket[key] = {
+        alpha: Math.round((cur.alpha * 0.96 + dAlpha) * 100) / 100,
+        beta: Math.round((cur.beta * 0.96 + dBeta) * 100) / 100,
+        count: (cur.count || 0) + 1,
+        lastAction: action,
+        updatedAt: new Date(nowMs).toISOString(),
+      };
+      return bucket[key];
+    }
+
+    const kindArm = updateArm(state.kindArms, cleanKind);
+    const contextArm = cleanCtx ? updateArm(state.contextArms, cleanCtx) : null;
+    if (stateDb && typeof stateDb.appendEvent === 'function') {
+      try {
+        stateDb.appendEvent('proactive_feedback', { pulseId, kind: cleanKind, action, contextKey: cleanCtx, latencyMs });
+      } catch (err) {
+        log('PROACTIVE-EVENT', err.message || String(err));
+      }
+    }
+    saveState();
+    return {
+      ok: true,
+      kind: cleanKind,
+      action,
+      kindAcceptanceRate: Math.round(armMean(kindArm) * 100) / 100,
+      contextAcceptanceRate: contextArm ? Math.round(armMean(contextArm) * 100) / 100 : null,
+    };
+  }
+
+  // 3) Sleep-Time Compute：Episodic → Semantic 长期认知画像蒸馏
+  function consolidateSemanticMemory({
+    artifacts = [],
+    ledgerEvents = [],
+    lifeEvents = [],
+    nowMs = nowFn().getTime(),
+  } = {}) {
+    const windowCutoff = nowMs - 14 * 86400_000;
+    const recentArts = (artifacts || []).filter((a) => {
+      if (!a || a.status === 'revoked' || a.status === 'dismissed') return false;
+      const ts = Date.parse(a.ts || '');
+      return !Number.isFinite(ts) || ts >= windowCutoff;
+    });
+
+    // 统计最佳攻坚时段
+    const studyHourBuckets = new Map();
+    const attrCounts = new Map();
+    const missedCounts = new Map();
+    for (const a of recentArts) {
+      const ts = Date.parse(a.ts || '');
+      if (Number.isFinite(ts)) {
+        const h = new Date(ts).getHours();
+        studyHourBuckets.set(h, (studyHourBuckets.get(h) || 0) + 1);
+      }
+      if (a.attrId) attrCounts.set(a.attrId, (attrCounts.get(a.attrId) || 0) + 1);
+      if (Array.isArray(a.missedCheckpoints)) {
+        for (const m of a.missedCheckpoints) {
+          const clean = String(m || '').trim();
+          if (clean) missedCounts.set(clean, (missedCounts.get(clean) || 0) + 1);
+        }
+      }
+    }
+
+    // 统计高频分心源与高风险时段
+    const distractHosts = new Map();
+    const distractHours = new Map();
+    for (const ev of ledgerEvents || []) {
+      if (!ev || ev.kind !== 'consume') continue;
+      const ts = Date.parse(ev.at || ev.ts || '');
+      if (Number.isFinite(ts) && ts < windowCutoff) continue;
+      const src = String(ev.app || ev.source || ev.host || '').trim();
+      if (src) distractHosts.set(src, (distractHosts.get(src) || 0) + Math.max(1, Number(ev.deltaSec || 60)));
+      if (Number.isFinite(ts)) {
+        const h = new Date(ts).getHours();
+        distractHours.set(h, (distractHours.get(h) || 0) + Math.max(1, Number(ev.deltaSec || 60)));
+      }
+    }
+
+    const topN = (map, n = 3) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => k);
+    const peakStudyHours = topN(studyHourBuckets, 3);
+    const topDistractionSources = topN(distractHosts, 3);
+    const highRiskHours = topN(distractHours, 3);
+    const recurringBlindspots = topN(missedCounts, 5);
+    const dominantAttrs = topN(attrCounts, 3);
+    const activeLifeContexts = (lifeEvents || [])
+      .filter((e) => e && (!e.untilMs || e.untilMs >= nowMs))
+      .slice(0, 4)
+      .map((e) => String(e.label || e.kind || '').trim())
+      .filter(Boolean);
+
+    const summaryLines = [];
+    if (peakStudyHours.length) summaryLines.push(`近 14 天高效产出集中在 ${peakStudyHours.map((h) => `${h}:00`).join(' / ')}`);
+    if (topDistractionSources.length) summaryLines.push(`主要分心诱因：${topDistractionSources.join('、')}`);
+    if (recurringBlindspots.length) summaryLines.push(`反复遗漏知识点：${recurringBlindspots.slice(0, 3).join('；')}`);
+    if (activeLifeContexts.length) summaryLines.push(`当前生活节律：${activeLifeContexts.join('、')}`);
+
+    const memory = {
+      version: 1,
+      consolidatedAt: new Date(nowMs).toISOString(),
+      sampleArtifacts: recentArts.length,
+      peakStudyHours,
+      topDistractionSources,
+      highRiskHours,
+      recurringBlindspots,
+      dominantAttrs,
+      activeLifeContexts,
+      briefSummary: summaryLines.join('；') || '样本积累中，待形成稳定个体认知画像',
+    };
+
+    state.semanticMemory = memory;
+    state.lastConsolidationAt = memory.consolidatedAt;
+    if (stateDb && typeof stateDb.setJson === 'function') {
+      try { stateDb.setJson('semantic_memory', memory); } catch (err) { log('PROACTIVE-SEMANTIC', err.message || String(err)); }
+    }
+    saveState();
+    return memory;
+  }
+
+  // 4) 零摩擦回座接续卡（Return-to-Desk Resume Card）
+  function buildResumeCard({
+    activeMain = null,
+    artifacts = [],
+    awayMin = 0,
+    nowMs = nowFn().getTime(),
+  } = {}) {
+    const title = String((activeMain && activeMain.title) || '').trim();
+    const lastTrace = String((activeMain && activeMain.lastTrace) || '').trim();
+    const query = `${title} ${lastTrace}`.trim();
+
+    let relatedNotes = [];
+    if (query && stateDb && typeof stateDb.searchDocs === 'function') {
+      relatedNotes = stateDb.searchDocs(query, { limit: 2 }).map((d) => ({
+        id: d.id,
+        title: d.title,
+        snippet: String(d.body || '').slice(0, 90),
+      }));
+    }
+    if (!relatedNotes.length && artifacts.length) {
+      relatedNotes = artifacts
+        .filter((a) => a && a.status !== 'revoked' && a.status !== 'dismissed')
+        .slice(0, 2)
+        .map((a) => ({
+          id: a.id,
+          title: a.questTitle || '',
+          snippet: String(a.note || '').slice(0, 90),
+        }));
+    }
+
+    const card = {
+      generatedAt: new Date(nowMs).toISOString(),
+      awayMin: Math.max(0, Math.round(Number(awayMin) || 0)),
+      headline: title ? `欢迎回座：直接续接「${title}」` : '欢迎回座：先用 5 分钟微步热身',
+      lastTrace: lastTrace || '上次未留断点，建议先写一句 20 字目标再开始',
+      nextMicroStep: title ? `打开「${title}」相关资料，只推进 5 分钟最小一步` : '挑选今日第一条主线启动 10 分钟专注',
+      relatedNotes,
+      oneClickAction: activeMain && activeMain.id
+        ? { type: 'start_quest', questId: activeMain.id, durationMin: 15, label: '一键续接 15 分钟' }
+        : { type: 'open_today', label: '打开今日面板' },
+    };
+
+    state.lastResumeCard = card;
+    saveState();
+    return card;
+  }
+
+  // 5) 跨端联合状态迁移推理（雷达 + 手机 + 手表 + 桌面心流）
+  function evaluateCompositeTransitions({
+    radarPresent = null,
+    radarAwayMin = 0,
+    mobileEntertainDeltaSec = 0,
+    watchStressHigh = false,
+    attentionCoherence = null,
+    activeMain = null,
+    artifacts = [],
+    nowMs = nowFn().getTime(),
+  } = {}) {
+    const triggers = [];
+    const cooldownOk = (key, ms) => (nowMs - (Number(state.lastCompositeEvents[key]) || 0)) >= ms;
+
+    // 场景 A：离桌刷手机陷阱（雷达离座 >= 20 分钟 + 手机娱乐增量 >= 3 分钟）
+    if (radarPresent === false && radarAwayMin >= 20 && mobileEntertainDeltaSec >= 180 && cooldownOk('offdesk_phone_trap', 45 * 60_000)) {
+      state.lastCompositeEvents.offdesk_phone_trap = nowMs;
+      triggers.push({
+        kind: 'offdesk_phone_trap',
+        priority: 'high',
+        targetChannel: 'mobile',
+        message: `离桌已 ${Math.round(radarAwayMin)} 分钟且手机娱乐新增 ${Math.round(mobileEntertainDeltaSec / 60)} 分钟，建议放下手机回桌走 5 分钟微步`,
+      });
+    }
+
+    // 场景 B：认知过载/卡死（手表高压力 + 桌面高频切窗口 >= 4 次/分）
+    const switches = Number((attentionCoherence && attentionCoherence.switchesPerMin) || 0);
+    if (watchStressHigh && switches >= 4 && cooldownOk('cognitive_overload', 30 * 60_000)) {
+      state.lastCompositeEvents.cognitive_overload = nowMs;
+      triggers.push({
+        kind: 'cognitive_overload',
+        priority: 'high',
+        targetChannel: 'desktop',
+        message: `检测到生理压力偏高且切屏频次达 ${switches.toFixed(1)}/分（疑似卡壳），建议降阻为 5 分钟微步或做 60 秒呼吸重置`,
+        recommendedAction: 'breathing_reset',
+      });
+    }
+
+    // 场景 C：离座 → 回座自然任务边界（释放延迟收件箱 + 生成回座接续卡）
+    if (state.lastPresence === false && radarPresent === true && radarAwayMin >= 8 && cooldownOk('desk_return', 15 * 60_000)) {
+      state.lastCompositeEvents.desk_return = nowMs;
+      const resumeCard = buildResumeCard({ activeMain, artifacts, awayMin: radarAwayMin, nowMs });
+      const released = flushDeferred({ maxItems: 3, nowMs });
+      triggers.push({
+        kind: 'desk_return',
+        priority: 'normal',
+        targetChannel: 'desktop',
+        message: resumeCard.headline,
+        resumeCard,
+        releasedDeferred: released,
+      });
+    }
+
+    if (typeof radarPresent === 'boolean') {
+      state.lastPresence = radarPresent;
+    }
+    if (triggers.length > 0 || typeof radarPresent === 'boolean') {
+      saveState();
+    }
+    return triggers;
+  }
+
+  function snapshot() {
+    return {
+      ok: true,
+      deferredCount: (state.deferredInbox || []).length,
+      deferredInbox: (state.deferredInbox || []).slice(-10),
+      hourlyBudget: DEFAULT_HOURLY_BUDGET,
+      recentPulsesInHour: (state.recentPulseTimes || []).filter((t) => t >= nowFn().getTime() - 3600_000).length,
+      kindArms: state.kindArms,
+      semanticMemory: state.semanticMemory,
+      lastResumeCard: state.lastResumeCard,
+      lastConsolidationAt: state.lastConsolidationAt,
+    };
+  }
+
+  return {
+    evaluateInterruptibility,
+    gatePulse,
+    flushDeferred,
+    recordInteractionFeedback,
+    consolidateSemanticMemory,
+    buildResumeCard,
+    evaluateCompositeTransitions,
+    isSleepWindow,
+    snapshot,
+  };
+}

@@ -391,6 +391,33 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     })).json();
     assert.equal(mcpToolCall.result.isError, false);
     assert.ok(mcpToolCall.result.structuredContent && typeof mcpToolCall.result.structuredContent === 'object');
+
+    // 10. Proactive Intelligence routes: state, implicit feedback (+ 400 invalid), sleep-time consolidation
+    const proState = await (await fetch(`${base}/api/proactive/state`)).json();
+    assert.equal(proState.ok, true);
+    assert.ok(proState.interruptibility && typeof proState.interruptibility.score === 'number');
+
+    const badFb = await fetch(`${base}/api/proactive/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ kind: 'briefing', action: 'bogus' }),
+    });
+    assert.equal(badFb.status, 400);
+
+    const okFb = await (await fetch(`${base}/api/proactive/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ kind: 'briefing', action: 'engaged', contextKey: 'evening:study' }),
+    })).json();
+    assert.equal(okFb.ok, true);
+
+    const consol = await (await fetch(`${base}/api/proactive/consolidate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({}),
+    })).json();
+    assert.equal(consol.ok, true);
+    assert.ok(consol.semanticMemory && typeof consol.semanticMemory.briefSummary === 'string');
   } finally {
     if (oldExtId === undefined) delete process.env.STUDYGUARD_EXTENSION_ID;
     else process.env.STUDYGUARD_EXTENSION_ID = oldExtId;

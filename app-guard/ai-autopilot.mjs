@@ -7,12 +7,14 @@
 //   4) 知识盲区诊断（笔记或费曼遗漏点变化时自动扫描缓存）
 //   5) 无感学习自动草拟 Obsidian 知识卡（当日专注满一轮后自动草拟待确认卡片）
 
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   diagnoseKnowledgeBlindspots,
   draftStudyNoteFromContext,
   generateDynamicAdventure,
+  generateEmbedding,
   generateEpiphanyQuest,
   generatePersonaBriefing,
   generateRelapseIcebreaker,
@@ -43,6 +45,8 @@ export function createAiAutopilot({
   MIJIA,
   HEALTH = null,
   EVOLUTION = null,
+  PROACTIVE = null,
+  stateDb = null,
   emitSystemPulse = () => {},
   log = () => {},
 } = {}) {
@@ -186,14 +190,16 @@ export function createAiAutopilot({
         }
       }
 
-      // 3) 自动预热 2 分钟分心破冰微步（主线变化时自动更新）
+      // 3) 自动预热 2 分钟分心破冰微步（主线变化时自动更新；结合 Semantic Core Memory 真实高频分心源）
+      const semanticMem = PROACTIVE && typeof PROACTIVE.snapshot === 'function' ? PROACTIVE.snapshot().semanticMemory : null;
+      const topDistractSite = (semanticMem && Array.isArray(semanticMem.topDistractionSources) && semanticMem.topDistractionSources[0]) || '娱乐/短视频';
       if (attempted < maxTasksPerTick && canTry('icebreaker', nowMs) && (!state.icebreaker || state.icebreaker.mainTitle !== mainTitle || state.icebreaker.contextual !== true)) {
         attempted += 1;
         try {
           const r = await generateRelapseIcebreaker(mcfg, {
             mainTitle,
             lastTrace,
-            siteName: '娱乐/短视频',
+            siteName: topDistractSite,
             remainMin,
           });
           if (r && r.ok) {
@@ -337,6 +343,35 @@ export function createAiAutopilot({
         } catch (e) {
           markFailed('tuning', nowMs);
           log(`tuning failed: ${e.message || e}`);
+        }
+      }
+
+      // 9) 本地语义向量自动补全（按 SHA-256 去重，增量落库 state.sqlite.embeddings）
+      if (attempted < maxTasksPerTick && canTry('embeddings', nowMs) && stateDb && typeof stateDb.getEmbedding === 'function' && typeof stateDb.setEmbedding === 'function' && mcfg.embeddingModel) {
+        const pending = [];
+        for (const a of pool.slice(0, 15)) {
+          if (!a || !a.id) continue;
+          const text = `${a.questTitle || ''}\n${a.note || ''}`.trim();
+          if (text.length < 12) continue;
+          const textHash = createHash('sha256').update(text).digest('hex').slice(0, 16);
+          const existing = stateDb.getEmbedding(a.id, { model: mcfg.embeddingModel, textHash });
+          if (!existing) pending.push({ id: a.id, text, textHash });
+          if (pending.length >= 2) break;
+        }
+        if (pending.length) {
+          attempted += 1;
+          try {
+            for (const item of pending) {
+              const er = await generateEmbedding(mcfg, item.text);
+              if (er && er.ok) {
+                stateDb.setEmbedding(item.id, { model: er.model, textHash: item.textHash, vector: er.vector });
+              }
+            }
+            executed.push('embeddings');
+          } catch (e) {
+            markFailed('embeddings', nowMs);
+            log(`embeddings failed: ${e.message || e}`);
+          }
         }
       }
 

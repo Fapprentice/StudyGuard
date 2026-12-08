@@ -167,6 +167,47 @@ export async function gradeFeynmanAnswer(
   };
 }
 
+// 本地/兼容 OpenAI 双协议 Embedding 生成（优先 Ollama 原生 /api/embed，兼容 OpenAI /v1/embeddings）
+export async function generateEmbedding(mcfg, text, { timeoutMs = 15000, fetchImpl = fetch } = {}) {
+  if (typeof text !== 'string' || !text.trim()) {
+    throw new TypeError('generateEmbedding requires a non-empty text');
+  }
+  const baseUrl = String((mcfg && mcfg.baseUrl) || '').replace(/\/+$/, '');
+  const model = String((mcfg && (mcfg.embeddingModel || mcfg.model)) || '').trim();
+  if (!baseUrl || !model) {
+    throw new Error('Embedding 模型未配置 baseUrl 或 model');
+  }
+  const headers = { 'Content-Type': 'application/json' };
+  if (mcfg && mcfg.apiKey) headers.Authorization = `Bearer ${mcfg.apiKey}`;
+  const input = text.trim().slice(0, 4000);
+  const isOllamaNative = /11434/.test(baseUrl) && !/\/v1$/i.test(baseUrl);
+  const endpoint = isOllamaNative ? `${baseUrl}/api/embed` : `${baseUrl}/embeddings`;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), Math.max(3000, Number(timeoutMs) || 15000));
+  try {
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers,
+      signal: ac.signal,
+      body: JSON.stringify({ model, input }),
+    });
+    const raw = await res.text();
+    if (!res.ok) throw new Error(`Embedding HTTP ${res.status}: ${raw.slice(0, 140)}`);
+    const json = JSON.parse(raw);
+    const vec = Array.isArray(json.embeddings) && Array.isArray(json.embeddings[0])
+      ? json.embeddings[0]
+      : (json && Array.isArray(json.data) && json.data[0] && Array.isArray(json.data[0].embedding)
+          ? json.data[0].embedding
+          : null);
+    if (!vec || !vec.length || !vec.every((v) => Number.isFinite(Number(v)))) {
+      throw new Error('Embedding endpoint returned invalid vector');
+    }
+    return { ok: true, model, vector: vec.map(Number) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function extractVisionNote(
   mcfg,
   { imageDataUrl = '', hint = '', folder = '视觉摘录' } = {},

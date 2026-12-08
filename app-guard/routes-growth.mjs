@@ -20,6 +20,8 @@ export async function handleGrowthRoutes(req, res, {
   LEARNING_PATH,
   SENSOR_BUS,
   CAMERA_STATE,
+  PROACTIVE = null,
+  EVOLUTION = null,
   PAGE,
   cfg,
   emitSystemPulse,
@@ -468,6 +470,52 @@ export async function handleGrowthRoutes(req, res, {
         }));
       }
       return sendJson(res, 200, r, cors);
+    }
+
+    if (url === '/api/proactive/state' && req.method === 'GET') {
+      if (!PROACTIVE) return sendJson(res, 503, { ok: false, error: 'proactive_unavailable' }, cors);
+      const watchSt = WATCH.status();
+      const interruptibility = PROACTIVE.evaluateInterruptibility({
+        attentionCoherence: getAttentionCoherence(),
+        vitalState: watchSt.hostVitalState,
+      });
+      return sendJson(res, 200, { ...PROACTIVE.snapshot(), interruptibility }, cors);
+    }
+
+    if (url === '/api/proactive/feedback' && req.method === 'POST') {
+      if (!originOk(req, port) && !isExtOrigin(req)) return sendJson(res, 403, { ok: false, msg: '只接受本机或扩展调用' }, cors);
+      if (!PROACTIVE) return sendJson(res, 503, { ok: false, error: 'proactive_unavailable' }, cors);
+      const body = await readBody(req);
+      try {
+        const r = PROACTIVE.recordInteractionFeedback({
+          pulseId: String((body && body.pulseId) || ''),
+          kind: body && body.kind,
+          action: body && body.action,
+          contextKey: String((body && body.contextKey) || ''),
+          latencyMs: body && body.latencyMs != null ? Number(body.latencyMs) : null,
+        });
+        return sendJson(res, 200, r, cors);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+      }
+    }
+
+    if (url === '/api/proactive/consolidate' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!PROACTIVE) return sendJson(res, 503, { ok: false, error: 'proactive_unavailable' }, cors);
+      const q = GROWTH.loadQuests();
+      const ledgerEvents = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(400) : [];
+      const lifeEvents = EVOLUTION && typeof EVOLUTION.snapshot === 'function' ? (EVOLUTION.snapshot().lifeEvents || []) : [];
+      const memory = PROACTIVE.consolidateSemanticMemory({ artifacts: q.artifacts || [], ledgerEvents, lifeEvents });
+      return sendJson(res, 200, { ok: true, semanticMemory: memory }, cors);
+    }
+
+    if (url === '/api/proactive/flush-deferred' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!PROACTIVE) return sendJson(res, 503, { ok: false, error: 'proactive_unavailable' }, cors);
+      const body = await readBody(req);
+      const released = PROACTIVE.flushDeferred({ maxItems: Number(body && body.maxItems) || 5 });
+      return sendJson(res, 200, { ok: true, released }, cors);
     }
 
   return false;

@@ -87,6 +87,8 @@ import { gradeFeynmanOffline } from './causal-insights.mjs';
 import { createGrowthEngine, isSubstantiveNote } from './growth.mjs';
 // StudyGuard 4.0 原生 SQLite WAL 事务状态库（FTS5 + Embedding 缓存）
 import { openStateDb } from './state-db.mjs';
+// StudyGuard 4.0 主动智能决策引擎（可打断性门控 + 隐式反馈闭环 + Sleep-Time 记忆整合 + 跨端联合推理）
+import { createProactiveEngine } from './proactive-engine.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -490,6 +492,11 @@ const GROWTH = createGrowthEngine({
   log: (...a) => log(...a),
   stateDb: STATE_DB,
 });
+const PROACTIVE = createProactiveEngine({
+  dataDir: DATA_DIR,
+  stateDb: STATE_DB,
+  log: (...a) => log(...a),
+});
 const LEARNING_PATH = createLearningPath(DATA_DIR);
 
 let ACTIVE_UI_PORT = 39100;
@@ -598,11 +605,24 @@ setInterval(() => {
   }
 }, 25_000).unref();
 function emitSystemPulse(kind, message, meta = {}) {
-  if (!SSE_CLIENTS.size) return;
-  const payload = `event: pulse\ndata: ${JSON.stringify({ kind, message, meta, ts: Date.now() })}\n\n`;
+  const gate = PROACTIVE.gatePulse(kind, message, meta, {
+    attentionCoherence: typeof getAttentionCoherence === 'function' ? getAttentionCoherence() : null,
+    vitalState: WATCH && typeof WATCH.status === 'function' ? WATCH.status().hostVitalState : null,
+  });
+  if (!gate.delivered) return gate;
+  if (!SSE_CLIENTS.size) return gate;
+  const payload = `event: pulse\ndata: ${JSON.stringify({
+    pulseId: gate.pulseId || '',
+    kind,
+    message,
+    meta,
+    interruptibility: gate.interruptibility || null,
+    ts: Date.now(),
+  })}\n\n`;
   for (const client of SSE_CLIENTS) {
     try { client.write(payload); } catch { SSE_CLIENTS.delete(client); }
   }
+  return gate;
 }
 
 // 全自动无感托管循环（每 60 秒静默巡检）：
@@ -954,6 +974,43 @@ setInterval(() => {
         { priority: 'high', hazardScore: dash.relapseRadar.hazardScore }
       );
     }
+    // 6) 跨端联合状态迁移推理（雷达 + 手机 + 手表 + 桌面心流）与 Sleep-Time Compute 空闲期记忆整合
+    const mjSt = MIJIA && typeof MIJIA.status === 'function' ? MIJIA.status() : null;
+    const radarReading = mjSt && mjSt.lastReading ? mjSt.lastReading : null;
+    const radarPresent = radarReading && typeof radarReading.present === 'boolean' ? radarReading.present : null;
+    const radarAwayMin = radarReading && radarReading.present === false && radarReading.updatedAt
+      ? Math.max(0, (nowMs - Date.parse(radarReading.updatedAt)) / 60_000)
+      : 0;
+    const mStNow = MOBILE.status();
+    const mobileEntSec = Number((mStNow && mStNow.lastEntertainDeltaSec) || 0);
+    const watchStressHigh = !!(watchSt && watchSt.hostVitalState && watchSt.hostVitalState.level === 'high_stress');
+    const qNow = GROWTH.loadQuests();
+    const activeMainNow = (qNow.main || []).find((m) => m && m.status !== 'done') || (qNow.main || [])[0] || null;
+    const compositeTriggers = PROACTIVE.evaluateCompositeTransitions({
+      radarPresent,
+      radarAwayMin,
+      mobileEntertainDeltaSec: mobileEntSec,
+      watchStressHigh,
+      attentionCoherence: coh,
+      activeMain: activeMainNow,
+      artifacts: qNow.artifacts || [],
+      nowMs,
+    });
+    for (const tr of compositeTriggers) {
+      emitSystemPulse(tr.kind, tr.message, {
+        priority: tr.priority || 'high',
+        targetChannel: tr.targetChannel || 'desktop',
+        resumeCard: tr.resumeCard || null,
+        releasedDeferred: tr.releasedDeferred || null,
+      });
+    }
+    const lastConsolMs = Date.parse(PROACTIVE.snapshot().lastConsolidationAt || 0) || 0;
+    const idleSecNow = Number((VALIDT.summary() || {}).idleSec || 0);
+    if (PROACTIVE.isSleepWindow({ idleSec: idleSecNow, hour: now.getHours(), activeSession: qNow.activeSession }) && (nowMs - lastConsolMs >= 12 * 3600_000)) {
+      const ledgerEvents = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(400) : [];
+      const lifeEvents = EVOLUTION && typeof EVOLUTION.snapshot === 'function' ? (EVOLUTION.snapshot().lifeEvents || []) : [];
+      PROACTIVE.consolidateSemanticMemory({ artifacts: qNow.artifacts || [], ledgerEvents, lifeEvents, nowMs });
+    }
     HEALTH.recordOk('autopilot', `有效学习 ${Math.round(validSec / 60)} 分 · 余量 ${(QUOTA2.summary() || {}).remainMin || 0} 分`, '成长无感巡检');
     HEALTH.recordOk('quota', `月度余量 ${(QUOTA2.summary() || {}).remainMin || 0} 分`, 'P0 账本守护');
     const wLast = watchSt && watchSt.lastSyncAt ? watchSt.lastSyncAt : '';
@@ -1075,6 +1132,8 @@ const AI_AUTOPILOT = createAiAutopilot({
   MIJIA,
   HEALTH,
   EVOLUTION,
+  PROACTIVE,
+  stateDb: STATE_DB,
   emitSystemPulse,
   log,
 });
@@ -5816,7 +5875,7 @@ function startUi(port) {
         pairUri,
       }));
     }
-    if ((url.startsWith('/api/growth/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
+    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
     if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH, MIJIA, MOBILE, LEARNING_PATH, EVOLUTION, SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext, isSubstantiveNote, log })) return;
 
     if (url === '/api/ledger/adjust' && req.method === 'POST') {
