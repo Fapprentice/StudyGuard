@@ -2,66 +2,96 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>页面类型</title>
+<title>StudyGuard 4.0 · 页面感知</title>
 <style>
-:root { color-scheme: light dark; }
+:root {
+  color-scheme: light dark;
+  --bg: #f5f4ef;
+  --surface: #ffffff;
+  --surface-subtle: #faf9f5;
+  --ink: #18181b;
+  --ink-2: #4a4a52;
+  --muted: #62626b;
+  --hairline: rgba(24, 24, 27, 0.1);
+  --hairline-strong: rgba(24, 24, 27, 0.18);
+  --gold: #8b5f18;
+  --gold-soft: rgba(184, 138, 62, 0.14);
+  --ok: #1f6b45;
+  --warn: #9a441a;
+  --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101012;
+    --surface: #1a1a1e;
+    --surface-subtle: #202025;
+    --ink: #f4f2ec;
+    --ink-2: #c9c7c0;
+    --muted: #8b8a92;
+    --hairline: rgba(244, 242, 236, 0.1);
+    --hairline-strong: rgba(244, 242, 236, 0.18);
+    --gold: #d9b36c;
+    --gold-soft: rgba(217, 179, 108, 0.16);
+    --ok: #4ade80;
+    --warn: #fb923c;
+  }
+}
 * { box-sizing: border-box; }
 body {
-  width: 320px; margin: 0; padding: 14px;
-  font: 13px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-  background: #fff; color: #1c1c1a;
+  width: 326px; margin: 0; padding: 14px;
+  font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--bg); color: var(--ink);
+  -webkit-font-smoothing: antialiased;
 }
-@media (prefers-color-scheme: dark) {
-  body { background: #1e1e1c; color: #f2f0ea; }
-  .card { background: #2a2a27 !important; border-color: #3d3d39 !important; }
-  .row { color: #c9c7c0 !important; }
-  button { background: #33332f !important; color: #f2f0ea !important; border-color: #4a4a45 !important; }
-  button:hover { background: #3d3d38 !important; }
+.host-bar {
+  background: #18181b; color: #f6f5f0; border-radius: 12px; padding: 11px 13px; margin-bottom: 12px;
+  border: 1px solid rgba(217, 179, 108, 0.36);
 }
-.head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #6b6a64; margin-bottom: 10px; }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: #888780; flex: 0 0 auto; }
-.dot.ok { background: #1D9E75; }
-.dot.bad { background: #D85A30; }
-.host { font-size: 12px; color: #6b6a64; word-break: break-all; }
-.title { font-size: 13px; font-weight: 500; margin: 3px 0 12px; line-height: 1.4;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.card { background: #f7f6f2; border: 0.5px solid #ddd9cd; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
-.tier { font-size: 20px; font-weight: 500; display: flex; align-items: baseline; gap: 8px; }
-.tier.study { color: #0F6E56; }
-.tier.neutral { color: #5F5E5A; }
-.tier.entertain { color: #993C1D; }
-.layer { font-size: 11px; color: #888780; font-weight: 400; }
-.reasons { margin: 8px 0 0; padding: 0; list-style: none; }
-.reasons li { font-size: 11.5px; color: #6b6a64; line-height: 1.7; }
+.host-top { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; }
+#extBudget { font-family: var(--mono); font-variant-numeric: tabular-nums; color: #d9b36c; font-weight: 600; }
+.host-sub { font-size: 11.5px; color: #d4d4d8; margin-top: 4px; }
+.head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); margin-bottom: 8px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+.dot.ok { background: var(--ok); }
+.dot.bad { background: var(--warn); }
+.host { font-family: var(--mono); font-size: 11.5px; color: var(--muted); word-break: break-all; }
+.title {
+  font-size: 13px; font-weight: 600; margin: 3px 0 11px; line-height: 1.4;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.card {
+  background: var(--surface); border: 1px solid var(--hairline);
+  border-radius: 12px; padding: 12px 13px; margin-bottom: 11px;
+}
+.tier { font-size: 19px; font-weight: 600; display: flex; align-items: baseline; gap: 8px; letter-spacing: -0.01em; }
+.tier.study { color: var(--ok); }
+.tier.neutral { color: var(--ink-2); }
+.tier.entertain { color: var(--warn); }
+.layer { font-family: var(--mono); font-size: 10.5px; color: var(--muted); font-weight: 400; }
+.reasons { margin: 7px 0 0; padding: 0; list-style: none; }
+.reasons li { font-size: 11.5px; color: var(--ink-2); line-height: 1.65; }
 .btnrow { display: flex; gap: 6px; }
 button {
-  flex: 1; padding: 7px 4px; font: 12px/1 inherit; cursor: pointer;
-  background: #fff; color: #1c1c1a; border: 0.5px solid #ddd9cd; border-radius: 8px;
+  flex: 1; padding: 8px 6px; font: 12.5px/1 inherit; font-weight: 500; cursor: pointer;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--hairline-strong);
+  border-radius: 9px; transition: background .12s ease, border-color .12s ease, transform .08s ease;
 }
-button:hover { background: #f2f1ec; }
-button.on { background: #EEEDFE; border-color: #7F77DD; color: #3C3489; }
-.tip { font-size: 11px; color: #888780; margin-top: 9px; line-height: 1.5; }
+button:hover { background: var(--surface-subtle); border-color: var(--gold); }
+button:active { transform: translateY(0.5px); }
+button.on { background: var(--gold-soft); border-color: var(--gold); color: var(--gold); font-weight: 600; }
+.tip { font-size: 11px; color: var(--muted); margin-top: 9px; line-height: 1.5; }
 .link {
-  width: 100%; margin-top: 10px; padding: 7px 4px; font: 12px/1 inherit; cursor: pointer;
-  background: transparent; color: #534AB7; border: 0.5px solid #CECBF6; border-radius: 8px;
+  width: 100%; margin-top: 10px; padding: 9px 8px; font: 12.5px/1 inherit; font-weight: 600; cursor: pointer;
+  background: var(--ink); color: var(--bg); border: 1px solid var(--ink); border-radius: 9px;
 }
-.link:hover { background: #EEEDFE; }
-@media (prefers-color-scheme: dark) {
-  .link { color: #AFA9EC; border-color: #3d3d39; }
-  .link:hover { background: #2a2a27; }
-}
-.err { color: #A32D2D; }
-.host-bar {
-  background: #18181b; color: #f6f5f0; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
-}
-.host-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
-.host-sub { font-size: 11.5px; color: #d4d4d8; margin-top: 4px; }
+.link:hover { opacity: 0.92; border-color: var(--ink); }
+.err { color: var(--warn); }
 </style>
 </head>
 <body>
 <div class="host-bar" id="hostBar" style="display:none;">
   <div class="host-top">
-    <strong id="extHost">StudyGuard 3.0</strong>
+    <strong id="extHost">StudyGuard 4.0</strong>
     <span id="extBudget">余量 -- 分</span>
   </div>
   <div class="host-sub" id="extSession">系统在线</div>
@@ -82,7 +112,7 @@ button.on { background: #EEEDFE; border-color: #7F77DD; color: #3C3489; }
   <button data-v="entertain">娱乐</button>
 </div>
 <div class="tip" id="tip">判错了点一下，这个站以后都按你标的来。再点一次取消。</div>
-<button class="link" id="openPanel">打开 StudyGuard 3.0 宿主面板 ›</button>
+<button class="link" id="openPanel">打开 StudyGuard 4.0 宿主面板 ›</button>
 <script src="popup.js"></script>
 </body>
 </html>

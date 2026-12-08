@@ -143,6 +143,7 @@
     <main class="main">
       <div class="topbar">
         <div class="topbar-left">
+          <button class="ghost sidebar-toggle-btn" id="sidebarToggleBtn" type="button" data-click="toggleSidebar" aria-label="收起或展开侧边栏" title="收起/展开侧边栏 (Alt+B)">☰</button>
           <h1 class="page-title" id="viewHeading" tabindex="-1">今日推进</h1>
           <button class="pill ok" id="autopilotPill" style="cursor:pointer" title="全自动无感托管：满一轮实测专注自动结算 EXP 与预算、自动觉醒奇遇、晚间自动史官封存（点击可切换开关）">
             ✦ 无感托管中
@@ -1036,6 +1037,8 @@
       <div class="shortcut-row"><span>全局命令面板</span><span class="kbd">Ctrl+K</span></div>
       <div class="shortcut-row"><span>主动智能与记忆中枢</span><span class="kbd">Alt+P</span></div>
       <div class="shortcut-row"><span>心流极简模式</span><span class="kbd">Alt+Z</span></div>
+      <div class="shortcut-row"><span>收起 / 展开侧边栏</span><span class="kbd">Alt+B</span></div>
+      <div class="shortcut-row"><span>聚焦副脑传念框</span><span class="kbd">Alt+I</span></div>
       <div class="shortcut-row"><span>今日推进视图</span><span class="kbd">1</span></div>
       <div class="shortcut-row"><span>成长星图视图</span><span class="kbd">2</span></div>
       <div class="shortcut-row"><span>成果知识库视图</span><span class="kbd">3</span></div>
@@ -1048,6 +1051,8 @@
       <button class="primary" data-click="__closeDialog" data-a0="shortcutsDlg">知道了</button>
     </div>
   </dialog>
+
+  <button type="button" class="zen-exit-pill" id="zenExitPill" data-click="toggleZenMode" title="退出心流极简模式 (Alt+Z)">◎ 心流极简中 · 点击退出</button>
 
   <script src="/assets/host3-app.js"></script>
   <link rel="stylesheet" href="/assets/host3-v31.css" />

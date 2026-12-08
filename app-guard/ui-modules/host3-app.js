@@ -1476,6 +1476,7 @@
         { label: '立即整合 Sleep-Time 长期记忆', sub: '从近 14 天成果与账本蒸馏个体认知画像', run: () => window.consolidateMemoryUi() },
         { label: '释放心流期延迟收件箱', sub: '批量查看心流保护期间自动暂缓的低优提示', run: () => window.flushDeferredUi() },
         { label: '查看键盘快捷键速查表', sub: '快捷键 ? · 视图切换 / 极简心流 / 全局呼出', run: () => document.getElementById('shortcutsDlg')?.showModal() },
+        { label: '收起 / 展开左侧边栏', sub: '快捷键 Alt+B · 窄屏分屏时释放更多工作区宽度', run: () => window.toggleSidebar() },
         { label: 'AI 拆解新目标', sub: '结合体征拆出今天最小一步', run: () => document.getElementById('aiDecomposeBtn').click() },
         { label: '探测今日限定奇遇', sub: '针对短板属性生成 2 小时限时奇遇', run: () => window.triggerEncounter() },
         { label: '立下新的阶段试炼', sub: '多节点 Boss 战役与编年史铭刻', run: () => window.openTrialDlg() },
@@ -3791,11 +3792,33 @@
       });
     });
 
-    // 键盘高效导航：Alt+P 主动智能中枢、1/2/3 切换三大主视图、/ 直达知识库搜索
+    window.toggleSidebar = () => {
+      const collapsed = document.body.classList.toggle('sidebar-collapsed');
+      localStorage.setItem('sg3_sidebar_collapsed', collapsed ? '1' : '0');
+      const btn = document.getElementById('sidebarToggleBtn');
+      if (btn) btn.setAttribute('aria-pressed', String(collapsed));
+    };
+    if (localStorage.getItem('sg3_sidebar_collapsed') === '1') {
+      document.body.classList.add('sidebar-collapsed');
+      document.getElementById('sidebarToggleBtn')?.setAttribute('aria-pressed', 'true');
+    }
+
+    // 键盘高效导航：Alt+P 主动智能中枢、Alt+B 侧边栏折叠、Alt+I 聚焦副脑、1/2/3 切换三大主视图、/ 知识库搜索、? 快捷键速查
     document.addEventListener('keydown', (ev) => {
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'p' || ev.key === 'P')) {
         ev.preventDefault();
         window.openProactiveModal();
+        return;
+      }
+      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'b' || ev.key === 'B')) {
+        ev.preventDefault();
+        window.toggleSidebar();
+        return;
+      }
+      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'i' || ev.key === 'I')) {
+        ev.preventDefault();
+        if (document.body.classList.contains('sidebar-collapsed')) window.toggleSidebar();
+        document.getElementById('copilotInput')?.focus();
         return;
       }
       if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
