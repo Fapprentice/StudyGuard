@@ -1480,31 +1480,80 @@
       document.getElementById('cmdDlg').showModal();
       inp.focus();
     };
+    function fuzzyScore(text, query) {
+      if (!query) return 1;
+      const t = text.toLowerCase();
+      const idx = t.indexOf(query);
+      if (idx >= 0) return 100 - idx;
+      let qi = 0;
+      let streak = 0;
+      let score = 0;
+      for (let i = 0; i < t.length && qi < query.length; i++) {
+        if (t[i] === query[qi]) {
+          qi++;
+          streak++;
+          score += 2 + streak;
+        } else {
+          streak = 0;
+        }
+      }
+      return qi === query.length ? score : 0;
+    }
+    function highlightMatch(text, query) {
+      const safe = esc(text);
+      if (!query) return safe;
+      const idx = text.toLowerCase().indexOf(query);
+      if (idx < 0) return safe;
+      return esc(text.slice(0, idx))
+        + `<mark class="cmd-hit">${esc(text.slice(idx, idx + query.length))}</mark>`
+        + esc(text.slice(idx + query.length));
+    }
+    function getRecentCmds() {
+      try { return JSON.parse(localStorage.getItem('sg3_cmd_recent') || '[]'); } catch { return []; }
+    }
+    function recordRecentCmd(label) {
+      try {
+        const next = [label, ...getRecentCmds().filter((x) => x !== label)].slice(0, 6);
+        localStorage.setItem('sg3_cmd_recent', JSON.stringify(next));
+      } catch (err) { console.warn('[cmd-recent]', err); }
+    }
+    function executeCmdItem(item) {
+      document.getElementById('cmdDlg').close();
+      recordRecentCmd(item.label);
+      item.run();
+    }
     function renderCmdList(q) {
       const kw = q.trim().toLowerCase();
-      const filtered = cmdItems.filter((c) => !kw || c.label.toLowerCase().includes(kw) || c.sub.toLowerCase().includes(kw));
+      const recent = getRecentCmds();
+      const filtered = cmdItems
+        .map((c) => {
+          const s1 = fuzzyScore(c.label, kw) * 2;
+          const s2 = fuzzyScore(c.sub, kw);
+          const recIdx = recent.indexOf(c.label);
+          const recBoost = !kw && recIdx >= 0 ? (20 - recIdx * 2) : 0;
+          return { c, score: Math.max(s1, s2) + recBoost, recent: !kw && recIdx >= 0 };
+        })
+        .filter((x) => !kw || x.score > 0)
+        .sort((a, b) => b.score - a.score);
       if (cmdIdx >= filtered.length) cmdIdx = 0;
       const box = document.getElementById('cmdList');
-      box.innerHTML = filtered.map((c, i) => `
+      box.innerHTML = filtered.map((x, i) => `
         <button class="cmd-item ${i === cmdIdx ? 'sel' : ''}" data-i="${i}">
-          <span>${esc(c.label)}</span>
-          <span class="cmd-sub">${esc(c.sub)}</span>
+          <span>${highlightMatch(x.c.label, kw)}${x.recent ? ' <span class="kbd">最近</span>' : ''}</span>
+          <span class="cmd-sub">${highlightMatch(x.c.sub, kw)}</span>
         </button>
       `).join('') || '<div class="muted" style="padding:12px;">没有匹配的命令</div>';
       box.querySelectorAll('.cmd-item').forEach((btn) => {
-        btn.onclick = () => {
-          document.getElementById('cmdDlg').close();
-          filtered[Number(btn.dataset.i)].run();
-        };
+        btn.onclick = () => executeCmdItem(filtered[Number(btn.dataset.i)].c);
       });
-      box._filtered = filtered;
+      box._filtered = filtered.map((x) => x.c);
     }
     document.getElementById('cmdInput').oninput = (e) => { cmdIdx = 0; renderCmdList(e.target.value); };
     document.getElementById('cmdInput').onkeydown = (e) => {
       const filtered = document.getElementById('cmdList')._filtered || [];
       if (e.key === 'ArrowDown') { e.preventDefault(); cmdIdx = (cmdIdx + 1) % Math.max(1, filtered.length); renderCmdList(e.target.value); }
       if (e.key === 'ArrowUp') { e.preventDefault(); cmdIdx = (cmdIdx - 1 + filtered.length) % Math.max(1, filtered.length); renderCmdList(e.target.value); }
-      if (e.key === 'Enter' && filtered[cmdIdx]) { e.preventDefault(); document.getElementById('cmdDlg').close(); filtered[cmdIdx].run(); }
+      if (e.key === 'Enter' && filtered[cmdIdx]) { e.preventDefault(); executeCmdItem(filtered[cmdIdx]); }
     };
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -3058,27 +3107,34 @@
       }
     };
 
-    window.toggleTheme = () => {
-      let dark = false;
-      runViewTransition(() => {
-        dark = document.body.classList.toggle('dark-theme');
-        localStorage.setItem('sg3_theme', dark ? 'dark' : 'light');
-        const tb = document.getElementById('themeBtn');
-        if (tb) {
-          tb.textContent = dark ? '☀' : '◐';
-          tb.setAttribute('aria-pressed', String(dark));
-        }
-      });
-      showToast(dark ? '已切换至深墨护眼夜间模式' : '已切换至宣纸墨韵日间模式');
-    };
-    document.getElementById('themeBtn').onclick = () => window.toggleTheme();
-    if (localStorage.getItem('sg3_theme') === 'dark') {
-      document.body.classList.add('dark-theme');
+    function applyThemeDom(dark) {
+      document.body.classList.toggle('dark-theme', dark);
       const tb = document.getElementById('themeBtn');
       if (tb) {
-        tb.textContent = '☀';
-        tb.setAttribute('aria-pressed', 'true');
+        tb.textContent = dark ? '☀' : '◐';
+        tb.setAttribute('aria-pressed', String(dark));
       }
+    }
+    window.toggleTheme = () => {
+      const nextDark = !document.body.classList.contains('dark-theme');
+      runViewTransition(() => {
+        applyThemeDom(nextDark);
+        localStorage.setItem('sg3_theme', nextDark ? 'dark' : 'light');
+      });
+      showToast(nextDark ? '已切换至深墨护眼夜间模式' : '已切换至宣纸墨韵日间模式');
+    };
+    document.getElementById('themeBtn').onclick = () => window.toggleTheme();
+    const savedTheme = localStorage.getItem('sg3_theme');
+    const osDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    if (savedTheme === 'dark' || (!savedTheme && osDarkQuery && osDarkQuery.matches)) {
+      applyThemeDom(true);
+    }
+    if (osDarkQuery && typeof osDarkQuery.addEventListener === 'function') {
+      osDarkQuery.addEventListener('change', (ev) => {
+        if (!localStorage.getItem('sg3_theme')) {
+          runViewTransition(() => applyThemeDom(ev.matches));
+        }
+      });
     }
 
     window.toggleZenMode = () => {
@@ -3622,6 +3678,23 @@
         if (badge) {
           badge.textContent = String(cnt);
           badge.classList.toggle('on', cnt > 0);
+        }
+        const sideCp = document.getElementById('sideCopilot');
+        const sbLabel = document.getElementById('sbStatusLabel');
+        if (sideCp) sideCp.classList.toggle('shielded', shielded);
+        if (sbLabel && !sideCp?.classList.contains('thinking')) {
+          sbLabel.textContent = shielded ? '副脑 · 心流护航' : '副脑 · 伴随同步';
+        }
+        const memChip = document.getElementById('sbMemoryChip');
+        const memTxt = document.getElementById('sbMemoryText');
+        if (memChip && memTxt) {
+          const summary = st.semanticMemory && st.semanticMemory.briefSummary;
+          if (summary && !summary.includes('样本积累中')) {
+            memTxt.textContent = summary;
+            memChip.classList.add('on');
+          } else {
+            memChip.classList.remove('on');
+          }
         }
         if (st.lastResumeCard) window.renderResumeCard(st.lastResumeCard);
         const dlg = document.getElementById('proactiveDlg');
