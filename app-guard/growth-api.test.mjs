@@ -74,7 +74,13 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
 
     const host3Res = await fetch(`${base}/host3`);
     assert.equal(host3Res.status, 200);
-    assert.match(host3Res.headers.get('content-security-policy') || '', /default-src 'self'/);
+    assert.match(host3Res.headers.get('content-security-policy') || '', /script-src-elem 'self'/);
+
+    const hudRes = await fetch(`${base}/hud`);
+    assert.equal(hudRes.status, 200);
+    const hudCsp = hudRes.headers.get('content-security-policy') || '';
+    assert.match(hudCsp, /script-src 'self'/);
+    assert.ok(!hudCsp.includes("script-src 'self' 'unsafe-inline'"));
 
     // 2. Dashboard returns full scientific & autopilot payload
     const dash = await (await fetch(`${base}/api/growth/dashboard`)).json();
@@ -324,6 +330,65 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     const emergencyJson = await emergencyRes.json();
     assert.equal(emergencyJson.ok, true);
     assert.equal(emergencyJson.minutes, 10);
+
+    // 9. MCP Streamable HTTP endpoint (POST /mcp): auth, header validation, tools, and resources
+    const mcpUnauth = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    assert.equal(mcpUnauth.status, 401);
+
+    const agentFile = JSON.parse(readFileSync(path.join(dataDir, 'agent.json'), 'utf8'));
+    const mcpHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${agentFile.token}`,
+      'MCP-Protocol-Version': '2026-07-28',
+    };
+    const mcpMismatch = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'ping',
+        params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2024-11-05' } },
+      }),
+    });
+    assert.equal(mcpMismatch.status, 400);
+    assert.equal((await mcpMismatch.json()).error.code, -32020);
+
+    const mcpInit = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'initialize', params: { protocolVersion: '2026-07-28' } }),
+    });
+    assert.equal(mcpInit.status, 200);
+    assert.equal(mcpInit.headers.get('mcp-protocol-version'), '2026-07-28');
+    const initJson = await mcpInit.json();
+    assert.ok(initJson.result.capabilities.resources);
+
+    const mcpResList = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'resources/list' }),
+    })).json();
+    assert.ok(mcpResList.result.resources.some((r) => r.uri === 'studyguard://quota'));
+
+    const mcpQuota = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: 'studyguard://quota' } }),
+    })).json();
+    assert.equal(mcpQuota.result.contents[0].uri, 'studyguard://quota');
+
+    const mcpToolCall = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'status', arguments: {} } }),
+    })).json();
+    assert.equal(mcpToolCall.result.isError, false);
+    assert.ok(mcpToolCall.result.structuredContent && typeof mcpToolCall.result.structuredContent === 'object');
   } finally {
     if (oldExtId === undefined) delete process.env.STUDYGUARD_EXTENSION_ID;
     else process.env.STUDYGUARD_EXTENSION_ID = oldExtId;

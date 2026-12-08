@@ -44,9 +44,8 @@ export default [
     },
   },
   {
-    // 仅守护进程与扩展入口允许边界级尽力处理。
+    // 仅浏览器扩展入口允许边界级尽力处理。
     files: [
-      'app-guard/guard.mjs',
       'app-guard/extension/**/*.js',
     ],
     rules: {

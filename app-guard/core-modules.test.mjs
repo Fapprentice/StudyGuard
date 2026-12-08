@@ -4,6 +4,8 @@ import { TOOLS, validate, manifest, levelAllowed, scrub, tokenOk } from './agent
 import { looksLikeReport, normalize, modelCfgOf } from './brain.mjs';
 import { allocateDailyProgress, judgeOne, decayOf, rewardOf } from './taskv2.mjs';
 import { classify, groupApps } from './guard-app-classifier.mjs';
+import { fsrsRetention, fsrsNextState, cosineSimilarity, fuseHybridRanking } from './growth-science.mjs';
+import { buildRequest } from './pagebrain.mjs';
 
 test('agent: tool schema validation, profile boundaries, scrubbing, and token check', () => {
   assert.ok(TOOLS.length >= 15);
@@ -114,4 +116,48 @@ test('guard-app-classifier: classify allowlists/system dirs and group Steam/UWP 
   assert.equal(groups[0].counting, true);
   assert.equal(groups[0].procs.length, 2);
   assert.equal(groups[1].key, 'u:microsoft.windowscalculator');
+});
+
+test('growth-science: FSRS-6 DSR transitions, personalized decay, and hybrid RRF retrieval', () => {
+  assert.ok(Math.abs(fsrsRetention(5, 5, 0.2) - 0.9) < 1e-9);
+  assert.ok(Math.abs(fsrsRetention(5, 5, 0.5) - 0.9) < 1e-9);
+
+  const good = fsrsNextState({ stability: 4, difficulty: 5, elapsedDays: 4, rating: 3 });
+  const easy = fsrsNextState({ stability: 4, difficulty: 5, elapsedDays: 4, rating: 4 });
+  const again = fsrsNextState({ stability: 4, difficulty: 5, elapsedDays: 4, rating: 1 });
+  assert.ok(easy.stability > good.stability);
+  assert.ok(good.stability > 4);
+  assert.ok(again.stability < 4);
+
+  const sameDayGood = fsrsNextState({ stability: 4, difficulty: 5, elapsedDays: 0.1, rating: 3, sameDay: true });
+  assert.ok(sameDayGood.stability > 4);
+  assert.throws(() => fsrsNextState({ rating: 0 }), RangeError);
+  assert.throws(() => fsrsNextState({ rating: 5 }), RangeError);
+
+  assert.ok(Math.abs(cosineSimilarity([1, 0], [1, 0]) - 1) < 1e-9);
+  assert.equal(cosineSimilarity([1, 0], [0, 1]), 0);
+  assert.throws(() => cosineSimilarity([1, 2], [1]), TypeError);
+  assert.throws(() => cosineSimilarity([1, NaN], [1, 2]), TypeError);
+
+  const fused = fuseHybridRanking(
+    [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }],
+    [{ id: 'b', title: 'B' }, { id: 'c', title: 'C' }],
+    { k: 60, limit: 3 },
+  );
+  assert.equal(fused[0].id, 'b');
+  assert.equal(fused.length, 3);
+});
+
+test('pagebrain: buildRequest injects json_schema across OpenAI, Ollama, and Gemini protocols', () => {
+  const schema = { name: 'verdict', schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] } };
+  const openaiReq = buildRequest({ protocol: 'openai', model: 'qwen', apiKey: 'k', temperature: 0.2 }, 'http://127.0.0.1:8080/v1', 'hi', 100, schema);
+  assert.equal(openaiReq.body.response_format.type, 'json_schema');
+  assert.equal(openaiReq.body.response_format.json_schema.strict, true);
+
+  const ollamaReq = buildRequest({ protocol: 'ollama', model: 'qwen', temperature: 0.2, keepAlive: '5m' }, 'http://127.0.0.1:11434', 'hi', 100, schema);
+  assert.deepEqual(ollamaReq.body.format, schema.schema);
+
+  const geminiReq = buildRequest({ protocol: 'gemini', model: 'gemini-2.5-flash', apiKey: 'k', temperature: 0.2 }, 'https://generativelanguage.googleapis.com', 'hi', 100, schema);
+  assert.equal(geminiReq.body.generationConfig.responseMimeType, 'application/json');
+  assert.deepEqual(geminiReq.body.generationConfig.responseSchema, schema.schema);
 });

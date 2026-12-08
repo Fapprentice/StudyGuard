@@ -66,6 +66,7 @@
           "routes-copilot.mjs",
           "routes-growth.mjs",
           "routes-learning.mjs",
+          "routes-mcp.mjs",
           "routes-mobile.mjs",
           "routes-system.mjs",
           "secret-store.mjs",
@@ -84,6 +85,7 @@
           "ui-modules/host3-app.js",
           "ui-modules/host3-v31.css",
           "ui-modules/host3-v31.mjs",
+          "ui-modules/hud-app.js",
           "ui-modules/qrcode-svg.mjs"
         ]
       }

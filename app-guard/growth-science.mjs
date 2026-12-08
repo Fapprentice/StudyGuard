@@ -113,11 +113,97 @@ export function computeAttrLevel(totalExp) {
   };
 }
 
-// FSRS-4.5 真实幂律遗忘曲线：R(t, S) = (1 + (19/81) * (t / S))^-0.5（满足 R(S, S) = 0.90）
-export function fsrsRetention(daysElapsed, stabilityDays) {
+// FSRS-6 个性化幂律遗忘曲线：R(t, S) = (1 + factor * (t / S))^-w20（满足 R(0, S) = 1 且 R(S, S) = 0.90）
+export const FSRS6_DEFAULT_DECAY = 0.2;
+
+export function fsrsRetention(daysElapsed, stabilityDays, decay = FSRS6_DEFAULT_DECAY) {
   const t = Math.max(0, Number(daysElapsed) || 0);
   const s = Math.max(0.5, Number(stabilityDays) || 2);
-  return Math.pow(1 + (19 / 81) * (t / s), -0.5);
+  const w20 = Math.max(0.1, Math.min(0.8, Number(decay) || FSRS6_DEFAULT_DECAY));
+  const factor = Math.pow(0.9, -1 / w20) - 1;
+  return Math.pow(1 + factor * (t / s), -w20);
+}
+
+// FSRS-6 DSR 状态转移：支持四档评分（1=Again, 2=Hard, 3=Good, 4=Easy）、难度均值回归与同日复习平滑
+export function fsrsNextState({
+  stability = 2,
+  difficulty = 5,
+  elapsedDays = 0,
+  rating,
+  sameDay = false,
+  desiredRetention = 0.9,
+  decay = FSRS6_DEFAULT_DECAY,
+} = {}) {
+  if (![1, 2, 3, 4].includes(rating)) {
+    throw new RangeError('FSRS-6 rating must be an integer in 1..4 (1=Again, 2=Hard, 3=Good, 4=Easy)');
+  }
+  const s = Math.max(0.5, Number(stability) || 2);
+  const d = Math.max(1, Math.min(10, Number(difficulty) || 5));
+  const t = Math.max(0, Number(elapsedDays) || 0);
+  const w20 = Math.max(0.1, Math.min(0.8, Number(decay) || FSRS6_DEFAULT_DECAY));
+  const targetR = Math.max(0.7, Math.min(0.97, Number(desiredRetention) || 0.9));
+  const r = fsrsRetention(t, s, w20);
+
+  // 难度更新 + 轻微向默认难度 5 均值回归，防止难度锁死
+  const deltaD = -0.72 * (rating - 3);
+  const nextDifficulty = Math.max(1, Math.min(10, Number((d + deltaD * (10 - d) / 9 + 0.05 * (5 - d)).toFixed(3))));
+
+  let nextStability;
+  if (sameDay || t < 1) {
+    // FSRS-6 同日短间隔平滑公式：S' = S * exp(w17 * (rating - 3 + w18))
+    const factor = Math.exp(0.52 * (rating - 3 + 0.2));
+    nextStability = Math.max(0.5, Number((s * factor).toFixed(3)));
+  } else if (rating === 1) {
+    // 遗忘后重学稳定度（保留部分历史记忆痕迹，不直接归零）
+    nextStability = Math.max(0.5, Number((0.42 * Math.pow(nextDifficulty, -0.3) * Math.pow(s, 0.25) * Math.exp(0.8 * (1 - r))).toFixed(3)));
+  } else {
+    const hardPenalty = rating === 2 ? 0.65 : 1;
+    const easyBonus = rating === 4 ? 1.35 : 1;
+    const gain = 1 + Math.exp(0.45) * (11 - nextDifficulty) * Math.pow(s, -0.18) * (Math.exp(0.95 * (1 - r)) - 1) * hardPenalty * easyBonus;
+    nextStability = Math.max(s + 0.2, Number((s * gain).toFixed(3)));
+  }
+
+  const factor = Math.pow(0.9, -1 / w20) - 1;
+  const intervalDays = Math.max(1, Math.round((nextStability / factor) * (Math.pow(targetR, -1 / w20) - 1)));
+  return { stability: nextStability, difficulty: nextDifficulty, retrievability: Number(r.toFixed(4)), intervalDays };
+}
+
+export function cosineSimilarity(vecA, vecB) {
+  if (!Array.isArray(vecA) || !Array.isArray(vecB) || vecA.length === 0 || vecA.length !== vecB.length) {
+    throw new TypeError('cosineSimilarity requires two non-empty numeric arrays of equal length');
+  }
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < vecA.length; i++) {
+    const a = Number(vecA[i]);
+    const b = Number(vecB[i]);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) throw new TypeError('Embedding vector contains non-finite numbers');
+    dot += a * b;
+    normA += a * a;
+    normB += b * b;
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+// 混合检索 RRF 融合（BM25 + 可选本地 Embedding 向量检索）
+export function fuseHybridRanking(bm25Items = [], vectorItems = [], { k = 60, bm25Weight = 1, vectorWeight = 1, limit = 10 } = {}) {
+  const scores = new Map();
+  const addList = (items, weight) => {
+    items.forEach((item, idx) => {
+      if (!item || !item.id) return;
+      const cur = scores.get(item.id) || { item, rrfScore: 0 };
+      cur.rrfScore += weight / (k + idx + 1);
+      scores.set(item.id, cur);
+    });
+  };
+  addList(bm25Items, bm25Weight);
+  addList(vectorItems, vectorWeight);
+  return [...scores.values()]
+    .sort((a, b) => b.rrfScore - a.rrfScore)
+    .slice(0, Math.max(1, limit))
+    .map(({ item, rrfScore }) => ({ ...item, rrfScore: Number(rrfScore.toFixed(6)) }));
 }
 
 export const CIRCADIAN_SLOTS = [

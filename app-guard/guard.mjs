@@ -72,6 +72,7 @@ import { createSecretStore } from './secret-store.mjs';
 import { handleIntegrationRoutes, isAllowedLanRequest } from './routes-integration.mjs';
 import { handleGrowthRoutes } from './routes-growth.mjs';
 import { handleCopilotRoutes } from './routes-copilot.mjs';
+import { handleMcpRoute } from './routes-mcp.mjs';
 import { createLegacyTaskStore, normTaskItem } from './legacy-tasks.mjs';
 import { buildTree, descendantsOf, blockedAncestor } from './guard-process-tree.mjs';
 import { cliArgs } from './guard-cli.mjs';
@@ -153,7 +154,7 @@ function protectCfgJsonText(jsonText) {
 
 let cfg = JSON.parse(readFileSync(CFG_PATH, 'utf8'));
 if (unprotectCfgSecrets(cfg)) {
-  try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch {}
+  try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
 }
 if (cfg.task?.autoDispatch && Object.prototype.hasOwnProperty.call(cfg.task.autoDispatch, 'context')) {
   delete cfg.task.autoDispatch.context;
@@ -180,7 +181,7 @@ if (!cfg.mobile || typeof cfg.mobile !== 'object') {
   };
   if (JSON.stringify(merged) !== JSON.stringify(m)) {
     cfg.mobile = merged;
-    try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch {}
+    try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   }
 }
 // 旧配置没有 watch 段：补默认值
@@ -191,11 +192,11 @@ if (!cfg.watch || typeof cfg.watch !== 'object') {
   const merged = { ...structuredClone(WATCH_DEFAULT), ...cfg.watch };
   if (JSON.stringify(merged) !== JSON.stringify(cfg.watch)) {
     cfg.watch = merged;
-    try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch {}
+    try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   }
 }
 let cfgStamp = 0;
-try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch {}
+try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
 
 const MODE = cfg.mode || 'quota';
 let INTERVAL = Math.max(2, cfg.intervalSec || 4) * 1000;
@@ -425,10 +426,10 @@ function log(event, app = '', extra = '') {
   try {
     logWriteCount += 1;
     if (logWriteCount % 100 === 0 && existsSync(LOG_PATH) && statSync(LOG_PATH).size > 2 * 1024 * 1024) {
-      try { renameSync(LOG_PATH, LOG_PATH + '.1'); } catch {}
+      try { renameSync(LOG_PATH, LOG_PATH + '.1'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     }
     appendFileSync(LOG_PATH, line + '\n');
-  } catch {}
+  } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   console.log(`[${ts()}] ${event}${app ? ' ' + app : ''}${extra ? ' ' + extra : ''}`);
 }
 
@@ -449,7 +450,7 @@ function quotaAudit(kind, minutes, note = '', meta = {}) {
       const lines = readFileSync(QUOTA_AUDIT_PATH, 'utf8').trim().split('\n').slice(-2000);
       writeFileSync(QUOTA_AUDIT_PATH, lines.join('\n') + '\n');
     }
-  } catch {}
+  } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
 }
 
 function readQuotaAudit(limit = 60) {
@@ -497,7 +498,7 @@ function detectBestLanIp() {
     }
     candidates.sort((a, b) => b.score - a.score);
     if (candidates.length) return candidates[0].addr;
-  } catch {}
+  } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   return '127.0.0.1';
 }
 
@@ -611,7 +612,7 @@ function runRollingBackup(today = todayStr()) {
   for (const f of files) {
     const src = path.join(DATA_DIR, f);
     if (existsSync(src)) {
-      try { copyFileSync(src, path.join(targetDir, f)); copied++; } catch {}
+      try { copyFileSync(src, path.join(targetDir, f)); copied++; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     }
   }
   try {
@@ -619,9 +620,9 @@ function runRollingBackup(today = todayStr()) {
     while (dirs.length > 7) {
       const old = dirs.shift();
       const oldPath = path.join(backupRoot, old);
-      for (const f of readdirSync(oldPath)) try { unlinkSync(path.join(oldPath, f)); } catch {}
+      for (const f of readdirSync(oldPath)) try { unlinkSync(path.join(oldPath, f)); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     }
-  } catch {}
+  } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   return { ok: true, targetDir, copied };
 }
 
@@ -914,7 +915,7 @@ setInterval(() => {
           if (evo && evo.evolved) {
             emitSystemPulse('system_evolve', `🧬 系统已完成自我进化（Gen ${evo.generation}）：${evo.entry.summary}`, { priority: 'high' });
           }
-        } catch {}
+        } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       }
     }
 
@@ -1037,7 +1038,7 @@ const EVOLUTION = createEvolutionEngine({
     try {
       const vt = VALIDTIME && typeof VALIDTIME.summary === 'function' ? VALIDTIME.summary() : null;
       if (vt && Number.isFinite(Number(vt.validMinutes))) return Math.round(Number(vt.validMinutes) * 60);
-    } catch {}
+    } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     const qSum = QUOTA2 && typeof QUOTA2.summary === 'function' ? QUOTA2.summary() : null;
     return Math.round(Number((qSum && qSum.earnedMin) || 0) * 30);
   },
@@ -1093,7 +1094,7 @@ function recordAttentionTier(tier, urlStr = '') {
   if (t === 'entertain') {
     lastDistractionAt = now;
     let host = '';
-    try { host = new URL(String(urlStr || '')).hostname.replace(/^www\./, '').toLowerCase(); } catch {}
+    try { host = new URL(String(urlStr || '')).hostname.replace(/^www\./, '').toLowerCase(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     if (host) {
       DISTRACTION_HITS.push({ at: now, host });
       while (DISTRACTION_HITS.length && DISTRACTION_HITS[0].at < cutoff) DISTRACTION_HITS.shift();
@@ -1304,7 +1305,7 @@ async function handlePage(body) {
   };
   const db = readPageDb();
   db.byApp[rec.browser] = rec;
-  try { writeFileSync(PAGE_STATE_PATH, JSON.stringify(db, null, 2)); } catch {}
+  try { writeFileSync(PAGE_STATE_PATH, JSON.stringify(db, null, 2)); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
 
   const key = rec.host + '|' + rec.tier;
   if (key !== lastPageKey) {
@@ -1381,7 +1382,7 @@ function setPageModel(body = {}) {
     return { ok: false, msg: '写配置失败：' + String(e.message || e) };
   }
   cfg = raw;
-  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch {}
+  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   PAGE = Object.assign({}, DEFAULT_PAGE_CFG, raw.page);
   CHARGE = mergeCharge(raw.charge);
   log('PAGE-MODEL', String(t2.provider || ''), `${t2.model || '(预设默认)'}`);
@@ -1460,7 +1461,7 @@ function refreshTaskProgress(opts = {}) {
         });
       }
       sysSave(s);
-    } catch {}
+    } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   } else {
     t.total = t.items.length;
     t.done = t.items.filter((x) => x.done).length;
@@ -1526,7 +1527,7 @@ function setTaskPlan(body = {}) {
         body: t.note || items.slice(-added).map((x) => x.text).join('；').slice(0, 90),
       });
       sysSave(s);
-    } catch {}
+    } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   }
   return { ok: true, mode, added, ...refreshTaskProgress({ settle: false }) };
 }
@@ -1556,7 +1557,7 @@ function setTaskDispatch(body = {}) {
   };
   cfg.task = { ...(cfg.task || {}), autoDispatch: next };
   writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch {}
+  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   TASK = mergeTask(cfg.task);
   return { ok: true, ...taskDispatchInfo() };
 }
@@ -2003,7 +2004,7 @@ function settleTask(id, verdict, reason = '') {
         body: it.verdictNote || `学时够了，这条结案。额度 +${sr.rewardNow || 0} 分钟。`,
       });
       sysSave(s);
-    } catch {}
+    } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     log('TASK-SETTLE', 'done', `${it.text}｜奖励 +${sr.rewardNow || 0} 分钟`);
     return {
       ok: true, action: 'done', id: it.id, text: it.text,
@@ -2030,7 +2031,7 @@ function settleTask(id, verdict, reason = '') {
         body: (it.verdictNote ? it.verdictNote + '。' : '') + '跨日前补上就不算失败。',
       });
       sysSave(s);
-    } catch {}
+    } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     log('TASK-SETTLE', 'miss', `${it.text}｜${it.verdictNote || '未完成'}`);
     return {
       ok: true, action: 'miss', id: it.id, text: it.text,
@@ -2659,7 +2660,7 @@ function setStudyConfig(body = {}) {
 
   cfg.study = next;
   writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch {}
+  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   STUDY = Object.assign({}, STUDY_DEFAULT, cfg.study);
   log('STUDY-CFG', '', `学习兑换 1:${next.exchangeRatio}`);
 
@@ -2791,7 +2792,7 @@ function recordAgentPoll(client) {
       at: new Date(now).toISOString(),
       client: clientId,
     }, null, 2));
-  } catch {}
+  } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
 }
 
 function readJobs() {
@@ -2803,7 +2804,7 @@ function readJobs() {
 }
 
 function writeJobs(j) {
-  try { writeFileSync(JOB_PATH, JSON.stringify(j, null, 2)); } catch {}
+  try { writeFileSync(JOB_PATH, JSON.stringify(j, null, 2)); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
 }
 
 function pruneJobs(j) {
@@ -2993,7 +2994,7 @@ function answerJob(id, ans = {}) {
       const s = sysLoad();
       pushMsg(s, { kind: 'say', tone: 'info', dedupe: '', title: title || '系统', body: body || '' });
       sysSave(s);
-    } catch {}
+    } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     log('JOB-ANSWER', 'text', `${it.id}｜${title}`);
     return { ok: true, msg: '已经替系统说出来了', effect: 'spoke' };
   }
@@ -3011,7 +3012,7 @@ function readAgentVerdict() {
 }
 
 function writeAgentVerdict(d) {
-  try { writeFileSync(AGENT_VERDICT_PATH, JSON.stringify(d, null, 2)); } catch {}
+  try { writeFileSync(AGENT_VERDICT_PATH, JSON.stringify(d, null, 2)); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
 }
 
 // 给 pagebrain / brain 用的桥
@@ -3019,7 +3020,7 @@ async function agentBridge({ kind, input, prompt, maxTokens }) {
   if (kind === 'classify') {
     const url = String((input && input.url) || '');
     let host = '';
-    try { host = new URL(url).hostname; } catch {}
+    try { host = new URL(url).hostname; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     if (host) {
       const db = readAgentVerdict();
       const hit = db.hosts[host];
@@ -3339,7 +3340,7 @@ function extStatus(port) {
   s.version = String(m.version || '');
   const hostsOk = extHosts(port).every((h) => (Array.isArray(m.host_permissions) ? m.host_permissions : []).includes(h));
   let cfgOk = false;
-  try { cfgOk = Number(JSON.parse(readFileSync(path.join(EXT_DIR, 'config.json'), 'utf8')).port) === Number(port); } catch {}
+  try { cfgOk = Number(JSON.parse(readFileSync(path.join(EXT_DIR, 'config.json'), 'utf8')).port) === Number(port); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   const sameSrc = ['bg.js', 'cs.js', 'popup.html', 'popup.js'].every((f) => {
     try { return readFileSync(path.join(EXT_DIR, f), 'utf8') === readFileSync(path.join(EXT_SRC, f), 'utf8'); }
     catch { return false; }
@@ -3369,7 +3370,7 @@ function ensureExtFiles(port) {
       writeFileSync(path.join(EXT_DIR, 'manifest.json'), JSON.stringify(extManifestFor(port), null, 2));
       writeFileSync(path.join(EXT_DIR, 'config.json'), JSON.stringify({ port: Number(port), note: '学习系统自动校正' }, null, 2));
     }
-  } catch {}
+  } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
 }
 
 function copyToClip(text) {
@@ -4003,7 +4004,7 @@ function setSysConfig(body = {}) {
 
   cfg.system = next;
   writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch {}
+  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   SYS = mergeSys(cfg.system);
   log('SYS-CFG', '', `成长 ${next.enabled === false ? '关' : '开'}｜开箱每 ${next.boxEvery ?? 3} 条｜播报 ${next.notify?.enabled === false ? '关' : '开'}`);
   return sysSnapshot();
@@ -4046,7 +4047,7 @@ function setPassword(pwd) {
   if (p.length < 4) return { ok: false, msg: '密码至少 4 位' };
   cfg.passwordHash = hashPasswordSalted(p);
   writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch {}
+  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   log('PASS-SET', '', '密码已更新（值不记录）');
   return { ok: true, msg: '密码已设置' };
 }
@@ -4100,7 +4101,7 @@ function setDeveloperPause(paused) {
   if (devUnlockedUntil <= Date.now()) return { ok: false, msg: '开发权限已锁定，请重新解锁' };
   cfg.developer = { ...(cfg.developer || {}), quotaPaused: !!paused };
   writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch {}
+  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   if (paused) QUOTA2.startPause({ durationMin: 0, scope: 'consume', reason: 'dev_pause' });
   else QUOTA2.endPause({ scope: 'consume' });
   log('DEV-QUOTA-PAUSE', '', paused ? '暂停额度消耗' : '恢复额度消耗');
@@ -4141,7 +4142,7 @@ function resetDeveloperTasksAndAchievements() {
   st.extraTask = 0;
   writeState(st);
   writeTasks({ date: todayStr(), total: 0, done: 0, syncedAt: '', items: [], pushedAt: '', pushedBy: '', note: '' });
-  try { unlinkSync(TASK_PLAN_PATH); } catch {}
+  try { unlinkSync(TASK_PLAN_PATH); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   resetSys(DATA_DIR);
   log('DEV-TASK-GROWTH-RESET', '', '清空任务与成长成就数据');
   return { ok: true, msg: '任务、任务奖励、经验、等级、成就和道具已清空；学习记录保留' };
@@ -4248,7 +4249,7 @@ function setWhitelist(key, allow) {
   cfg.whitelist = list;
   cfg.whitelistPaths = paths;
   writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch {}
+  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   buildLists();
   log(allow ? 'UI-ALLOW' : 'UI-DENY', group.label, `${group.procs.length} 个进程`);
   return { ok: true, label: group.label, allow };
@@ -4630,7 +4631,7 @@ async function quotaScan(report = false) {
           body: `本月可用额度已用完，已结束 ${kr.ok} 个程序。现在只能开白名单里的应用，或者学习换额度。`,
         });
         sysSave(s);
-      } catch {}
+      } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
 
       if (cfg.passwordHash && now - quotaWinAt > 60000) {
         quotaWinAt = now;
@@ -4787,7 +4788,7 @@ function readBody(req, maxBytes = 512 * 1024) {
       raw += d;
       if (raw.length > maxBytes) {
         done({});
-        try { req.destroy(); } catch {}
+        try { req.destroy(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       }
     });
     req.on('end', () => {
@@ -5015,7 +5016,7 @@ async function agentExec(name, args) {
       try {
         const txt = readFileSync(LOG_PATH, 'utf8').trim();
         if (txt) guard = txt.split('\n').slice(-n);
-      } catch {}
+      } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       return { data: { guard, agent: readAudit(DATA_DIR, n) } };
     }
 
@@ -5171,7 +5172,7 @@ async function agentExec(name, args) {
       });
       writeStudy({ date: today, minutes: 0, earnedMin: 0, sessions: [], streak: 0, missDays: 0, lastMet: '', history: [] });
       writeTasks({ date: today, total: 0, done: 0, syncedAt: '' });
-      try { unlinkSync(TASK_PLAN_PATH); } catch {}
+      try { unlinkSync(TASK_PLAN_PATH); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       log('DATA-RESET', '', '通过 agent 接口重置今日数据');
       return { msg: '今日数据已重置（成长经验与成就保留）' };
     }
@@ -5233,7 +5234,8 @@ function startUi(port) {
     return h;
   }
 
-  const HTML_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
+  const HOST3_CSP = "default-src 'self'; script-src 'self'; script-src-elem 'self'; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
+  const HUD_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
 
   const server = http.createServer(async (req, res) => {
     const url = req.url.split('?')[0];
@@ -5260,7 +5262,7 @@ function startUi(port) {
     }
 
     // 统一跨源防护：所有写操作（除使用 Bearer 鉴权的接口）及敏感 GET 均须通过 Origin 校验
-    const isAgentApi = url.startsWith('/api/agent/') || url === '/api/agent';
+    const isAgentApi = url.startsWith('/api/agent/') || url === '/api/agent' || url === '/mcp';
     const isPairExchange = url === '/api/mobile/complete-pair' && req.method === 'POST';
     const isDeviceIngestWithToken = (
       url === '/api/devices/ingest' ||
@@ -5380,7 +5382,7 @@ function startUi(port) {
       cfg.mobile = m;
       try {
         writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-        try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch {}
+        try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       } catch (e) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
         return res.end(JSON.stringify({ ok: false, msg: '配置写入失败：' + e.message }));
@@ -5389,7 +5391,7 @@ function startUi(port) {
       if (typeof body.token === 'string' && body.token.trim()) {
         try {
           let old = {};
-          try { old = JSON.parse(readFileSync(tokenPath, 'utf8')); } catch {}
+          try { old = JSON.parse(readFileSync(tokenPath, 'utf8')); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
           writeFileSync(tokenPath, JSON.stringify({ ...old, pcToken: body.token.trim(), updatedAt: new Date().toISOString() }, null, 2));
         } catch (e) {
           res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
@@ -5397,7 +5399,7 @@ function startUi(port) {
         }
       }
       if (body.clearToken) {
-        try { unlinkSync(tokenPath); } catch {}
+        try { unlinkSync(tokenPath); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify({ ok: true, status: MOBILE.status() }));
@@ -5426,7 +5428,7 @@ function startUi(port) {
       cfg.mobile.categories = cats;
       try {
         writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-        try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch {}
+        try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       } catch (e) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
         return res.end(JSON.stringify({ ok: false, msg: '配置写入失败：' + e.message }));
@@ -5453,7 +5455,7 @@ function startUi(port) {
     // ---------- StudyGuard 3.0 个人成长系统面板与 API ----------
     if ((url === '/host3' || url === '/host3/') && req.method === 'GET') {
       if (existsSync(HOST3_HTML)) {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': HTML_CSP });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': HOST3_CSP });
         return res.end(readFileSync(HOST3_HTML, 'utf8'));
       }
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -5463,7 +5465,7 @@ function startUi(port) {
     if ((url === '/hud' || url === '/hud/') && req.method === 'GET') {
       const hudFile = path.join(DIR, 'hud.html');
       if (existsSync(hudFile)) {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': HTML_CSP });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': HUD_CSP });
         return res.end(readFileSync(hudFile, 'utf8'));
       }
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -5717,7 +5719,7 @@ function startUi(port) {
       try {
         const mj = JSON.parse(readFileSync(path.join(DATA_DIR, 'mobile.json'), 'utf8'));
         deviceToken = String(mj.deviceToken || mj.phoneToken || mj.pcToken || '');
-      } catch {}
+      } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       const pairUri = relayUrl && deviceToken
         ? `studyguard://pair?url=${encodeURIComponent(relayUrl)}&device=${encodeURIComponent(device)}&token=${encodeURIComponent(deviceToken)}`
         : '';
@@ -5759,7 +5761,7 @@ function startUi(port) {
             try { return JSON.parse(line); } catch { return { raw: line }; }
           });
         }
-      } catch {}
+      } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify({ ok: true, quota: QUOTA2.summary(), events }));
     }
@@ -5984,7 +5986,7 @@ function startUi(port) {
               : `${pick.selected.name}：${pick.selected.desc}`;
             emitSystemPulse('evolution_nudge', `🧬 自主策略触发 [${pick.contextKey}] · ${tip}`, { priority: 'low', episodeId: pick.episodeId });
           }
-        } catch {}
+        } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(r));
@@ -6259,7 +6261,7 @@ function startUi(port) {
           return res.end(JSON.stringify({ ok: false, msg: '未知定位' }));
         }
         AGENT.profile = want;
-        try { writeFileSync(path.join(DATA_DIR, 'agent.json'), JSON.stringify(AGENT, null, 2), 'utf8'); } catch {}
+        try { writeFileSync(path.join(DATA_DIR, 'agent.json'), JSON.stringify(AGENT, null, 2), 'utf8'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
         log('AGENT-PROFILE', '', '面板切换定位为 ' + PROFILES[want].name);
         res.writeHead(200, jh);
         return res.end(JSON.stringify({ ok: true, profile: want, msg: '已切换为「' + PROFILES[want].name + '」' }));
@@ -6267,11 +6269,45 @@ function startUi(port) {
 
       if (url === '/api/agentpanel/token' && req.method === 'POST') {
         AGENT.token = randomBytes(24).toString('hex');
-        try { writeFileSync(path.join(DATA_DIR, 'agent.json'), JSON.stringify(AGENT, null, 2), 'utf8'); } catch {}
+        try { writeFileSync(path.join(DATA_DIR, 'agent.json'), JSON.stringify(AGENT, null, 2), 'utf8'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
         log('AGENT-TOKEN', '', 'token 已重置');
         res.writeHead(200, jh);
         return res.end(JSON.stringify({ ok: true, token: AGENT.token, msg: 'token 已重置，正在用的 agent 要重新配置' }));
       }
+    }
+
+    // ---------- MCP Streamable HTTP 端点（POST /mcp） ----------
+    if (url === '/mcp') {
+      await handleMcpRoute(req, res, {
+        readBody,
+        agentGuard,
+        getAgent: () => AGENT,
+        agentManifest,
+        profileOf,
+        agentRunTool,
+        AGENT_CTX,
+        recordAgentPoll,
+        audit,
+        DATA_DIR,
+        scrub,
+        readResource: (uri) => {
+          if (uri === 'studyguard://dashboard') {
+            return GROWTH.getDashboard({
+              vitalState: WATCH.status().hostVitalState,
+              quotaSummary: QUOTA2.summary(),
+              attentionCoherence: getAttentionCoherence(),
+            });
+          }
+          if (uri === 'studyguard://quota') {
+            return { quota: QUOTA2.summary(), validTime: VALIDT.summary() };
+          }
+          if (uri === 'studyguard://tasks') {
+            return { quests: GROWTH.loadQuests(), dailyTasks: refreshTaskProgress({ settle: false }) };
+          }
+          return null;
+        },
+      });
+      return;
     }
 
     // ---------- 外部 agent：Codex / DSH / 自写脚本 ----------
@@ -6409,7 +6445,7 @@ function startUi(port) {
     }
     try {
       if (!process.env.GUARD_NO_OPEN) spawn('rundll32', ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    } catch {}
+    } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   });
 }
 
@@ -6572,12 +6608,12 @@ function acquireGuardLock(port, mode) {
     try {
       const j = readLock(file);
       if (j && j.pid === process.pid) unlinkSync(file);
-    } catch {}
+    } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
   };
   const gracefulStop = () => {
-    try { OBSIDIAN.stopWatcher(); } catch {}
-    try { if (typeof QUOTA2.flush === 'function') QUOTA2.flush(); } catch {}
-    try { if (typeof VALIDT.flush === 'function') VALIDT.flush(); } catch {}
+    try { OBSIDIAN.stopWatcher(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+    try { if (typeof QUOTA2.flush === 'function') QUOTA2.flush(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+    try { if (typeof VALIDT.flush === 'function') VALIDT.flush(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     drop();
   };
   process.on('exit', gracefulStop);

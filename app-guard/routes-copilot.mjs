@@ -82,7 +82,46 @@ export async function handleCopilotRoutes(req, res, {
               role: 'user',
               content: `大目标：${goal}\n宿主当前体征状态：${vital.label}（${vital.reason || '常规'}）\n可选属性ID：${attrListStr}\n${lowMode ? '注意：宿主当前精力偏低/压力偏高，请把单条任务控制在 10-15 分钟低阻力起步。' : ''}`,
             },
-          ], { maxTokens: 420, temperature: 0.5, timeoutMs: 10000 });
+          ], {
+            maxTokens: 420,
+            temperature: 0.5,
+            timeoutMs: 10000,
+            jsonSchema: {
+              name: 'goal_decompose',
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  suggestions: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      properties: {
+                        title: { type: 'string' },
+                        attrId: { type: 'string' },
+                        estMin: { type: 'number' },
+                        rewardMin: { type: 'number' },
+                        rewardExp: { type: 'number' },
+                        why: { type: 'string' },
+                      },
+                      required: ['title', 'attrId', 'estMin', 'rewardMin', 'rewardExp', 'why'],
+                    },
+                  },
+                  woop: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      obstacle: { type: 'string' },
+                      plan: { type: 'string' },
+                    },
+                    required: ['obstacle', 'plan'],
+                  },
+                },
+                required: ['suggestions', 'woop'],
+              },
+            },
+          });
           const raw = String((out && out.text) || '').trim();
           const objMatch = raw.match(/\{[\s\S]*\}/);
           const arrMatch = raw.match(/\[[\s\S]*\]/);
@@ -379,7 +418,23 @@ export async function handleCopilotRoutes(req, res, {
           const out = await chatText(mcfg, [
             { role: 'system', content: '你是轻量学习核验员。只判断用户回答是否基本相关且言之有物（不是乱敲字、敷衍或明显没做）。严格输出 JSON：{"verdict":"pass"|"retry"|"uncertain","feedback":"20字以内简短点评"}。只要言之有物就给 pass，明显敷衍给 retry。' },
             { role: 'user', content: `任务：${title}\n追问：${question}\n回答：${answer}` },
-          ], { maxTokens: 100, temperature: 0.2, timeoutMs: 8000 });
+          ], {
+            maxTokens: 100,
+            temperature: 0.2,
+            timeoutMs: 8000,
+            jsonSchema: {
+              name: 'feynman_verdict',
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  verdict: { type: 'string', enum: ['pass', 'retry', 'uncertain'] },
+                  feedback: { type: 'string' },
+                },
+                required: ['verdict', 'feedback'],
+              },
+            },
+          });
           const raw = String((out && out.text) || '').trim();
           const m = raw.match(/\{[\s\S]*\}/);
           if (!m) throw new SyntaxError('Feynman verifier returned no JSON object');

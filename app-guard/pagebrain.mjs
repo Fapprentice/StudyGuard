@@ -457,7 +457,7 @@ function trimVer(base) {
 }
 
 // 各家请求长什么样：路径、鉴权头、body 结构都不一样
-function buildRequest(r, base, prompt, maxTokens) {
+export function buildRequest(r, base, prompt, maxTokens, jsonSchema = null) {
   const headers = { 'Content-Type': 'application/json' };
   const mt = maxTokens || 24;
 
@@ -478,36 +478,54 @@ function buildRequest(r, base, prompt, maxTokens) {
 
   if (r.protocol === 'gemini') {
     headers['x-goog-api-key'] = r.apiKey;
+    const generationConfig = { temperature: r.temperature, maxOutputTokens: mt };
+    if (jsonSchema && jsonSchema.schema) {
+      generationConfig.responseMimeType = 'application/json';
+      generationConfig.responseSchema = jsonSchema.schema;
+    }
     return {
       url: trimVer(base) + '/v1beta/models/' + encodeURIComponent(r.model) + ':generateContent',
       headers,
       body: {
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: r.temperature, maxOutputTokens: mt },
+        generationConfig,
       },
     };
   }
 
   if (r.protocol === 'ollama') {
+    const body = {
+      model: r.model,
+      messages: [{ role: 'user', content: prompt }],
+      stream: false,
+      keep_alive: r.keepAlive,
+      options: { temperature: r.temperature, num_predict: mt },
+    };
+    if (jsonSchema && jsonSchema.schema) body.format = jsonSchema.schema;
     return {
       url: String(base).replace(/\/+$/, '') + '/api/chat',
       headers,
-      body: {
-        model: r.model,
-        messages: [{ role: 'user', content: prompt }],
-        stream: false,
-        keep_alive: r.keepAlive,
-        options: { temperature: r.temperature, num_predict: mt },
-      },
+      body,
     };
   }
 
-  // 默认走 OpenAI 兼容：DeepSeek、通义、GLM、Kimi、豆包、硅基流动、OpenRouter、LM Studio、vLLM 都是这个
+  // 默认走 OpenAI 兼容：DeepSeek、通义、GLM、Kimi、豆包、硅基流动、OpenRouter、LM Studio、vLLM、STRATA
   if (r.apiKey) headers['Authorization'] = 'Bearer ' + r.apiKey;
+  const body = { model: r.model, messages: [{ role: 'user', content: prompt }], temperature: r.temperature, max_tokens: mt, stream: false };
+  if (jsonSchema && jsonSchema.schema) {
+    body.response_format = {
+      type: 'json_schema',
+      json_schema: {
+        name: String(jsonSchema.name || 'studyguard_response'),
+        strict: true,
+        schema: jsonSchema.schema,
+      },
+    };
+  }
   return {
     url: String(base).replace(/\/+$/, '') + '/chat/completions',
     headers,
-    body: { model: r.model, messages: [{ role: 'user', content: prompt }], temperature: r.temperature, max_tokens: mt, stream: false },
+    body,
   };
 }
 
@@ -539,12 +557,14 @@ export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220) 
   let finalPrompt = prompt;
   let finalCfg = cfg;
   let finalMaxTokens = maxTokens;
+  let jsonSchema = null;
 
   if (prompt && typeof prompt === 'object' && Array.isArray(cfg)) {
     const mcfg = prompt;
     const messages = cfg;
     const opts = (maxTokens && typeof maxTokens === 'object') ? maxTokens : {};
     finalMaxTokens = Math.max(16, Number(opts.maxTokens) || 220);
+    if (opts.jsonSchema && typeof opts.jsonSchema === 'object') jsonSchema = opts.jsonSchema;
     finalPrompt = messages
       .filter((m) => m && typeof m.content === 'string')
       .map((m) => (m.role === 'system' ? `[System]\n${m.content}` : m.content))
@@ -571,8 +591,15 @@ export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220) 
   let lastErr = '';
   for (const base of r.bases) {
     try {
-      const req = buildRequest(r, base, finalPrompt, finalMaxTokens);
-      const json = await postJson(req.url, req.headers, req.body, r.timeoutMs);
+      const req = buildRequest(r, base, finalPrompt, finalMaxTokens, jsonSchema);
+      let json;
+      try {
+        json = await postJson(req.url, req.headers, req.body, r.timeoutMs);
+      } catch (schemaErr) {
+        if (!jsonSchema || !/HTTP (400|422)/.test(String(schemaErr && schemaErr.message))) throw schemaErr;
+        const fallbackReq = buildRequest(r, base, finalPrompt, finalMaxTokens, null);
+        json = await postJson(fallbackReq.url, fallbackReq.headers, fallbackReq.body, r.timeoutMs);
+      }
       return {
         text: extractText(r.protocol, json),
         base,

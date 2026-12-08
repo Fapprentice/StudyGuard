@@ -340,7 +340,25 @@ export async function handleGrowthRoutes(req, res, {
               role: 'user',
               content: `宿主 Lv.${dash.hostLevel}｜天命流派：${arch.name || '稳健长跑者'}（T型指数 ${arch.tShapeIndex || 0}）｜近7日活跃 ${ins.activeDays7 || 0}/7 天｜连击 ${ins.streak || 0} 天｜日均 +${fc.expPerDay || 0} EXP（复利可提前 ${sb.daysSaved || 0} 天破境）｜香农熵秩序度 ${tel.orderIndex || 0}/100｜${dopaSummary}｜状态规则估算/本地留痕负荷比：${rd.score ?? '--'}/${rd.acwr ?? '常规'}（非生理测量）｜SDT短板：${tel.lowestAxis || ''}｜黄金时段：${ch.goldenSlot ? ch.goldenSlot.label + ch.goldenSlot.id : '未知'}｜短板/生锈属性：${(rustyAttr || weakestAttr).name}${epi ? `｜待打通跨界结构洞：${epi.conceptA}×${epi.conceptB}` : ''}｜近期成果：${arts}`,
             },
-          ], { maxTokens: 280, temperature: 0.55, timeoutMs: 10000 });
+          ], {
+            maxTokens: 280,
+            temperature: 0.55,
+            timeoutMs: 10000,
+            jsonSchema: {
+              name: 'weekly_review',
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  highlight: { type: 'string' },
+                  bottleneck: { type: 'string' },
+                  nextLeverage: { type: 'string' },
+                  questTitle: { type: 'string' },
+                },
+                required: ['highlight', 'bottleneck', 'nextLeverage', 'questTitle'],
+              },
+            },
+          });
           const raw = String((out && out.text) || '').trim();
           const m = raw.match(/\{[\s\S]*\}/);
           if (m) {

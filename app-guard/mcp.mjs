@@ -9,7 +9,7 @@
 //   "mcpServers": {
 //     "study-guard": {
 //       "command": "node",
-//       "args": ["C:\\Users\\lianyue\\WorkBuddy\\Claw\\.workbuddy\\outputs\\app-guard\\mcp.mjs"],
+//       "args": ["<project-root>\\app-guard\\mcp.mjs"],
 //       "env": { "STUDYGUARD_TOKEN": "<agent.json 里的 token>" }
 //     }
 //   }
@@ -77,9 +77,12 @@ async function handle(msg) {
 
   if (method === 'initialize') {
     return reply(id, {
-      protocolVersion: params?.protocolVersion || '2024-11-05',
-      capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: 'study-guard', version: '1.0.0' },
+      protocolVersion: params?.protocolVersion || '2026-07-28',
+      capabilities: {
+        tools: { listChanged: false },
+        resources: { subscribe: false, listChanged: false },
+      },
+      serverInfo: { name: 'study-guard', version: '4.0.0' },
     });
   }
 
@@ -118,6 +121,16 @@ async function handle(msg) {
         isError: true,
       });
     }
+  }
+
+  if (method === 'resources/list' || method === 'resources/read') {
+    const rpc = await api('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2026-07-28' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: params || {} }),
+    });
+    if (rpc.error) return fail(id, rpc.error.code || -32603, rpc.error.message || 'MCP resource error');
+    return reply(id, rpc.result);
   }
 
   if (!isNotification) fail(id, -32601, `不支持的方法：${method}`);
