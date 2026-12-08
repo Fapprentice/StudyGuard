@@ -391,25 +391,116 @@
       }, { passive: true });
     })();
 
-    // On-demand Tactile Seal Stamp Overlay (零常驻开销，一次性朱砂/鎏金落印仪式)
+    // On-demand Jade Seal Convergence & Stamp Ceremony (流光聚玺 → 沉印落章 → 余韵震波，播完即销毁零开销)
     function showSealStampOverlay(label = '已证', gold = false) {
       if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      const el = document.createElement('div');
-      el.className = `seal-overlay-stamp${gold ? ' gold' : ''}`;
-      el.textContent = label;
-      document.body.appendChild(el);
-      if (typeof el.animate === 'function') {
-        const anim = el.animate([
-          { opacity: 0, transform: 'translate(-50%, -50%) scale(1.65) rotate(-14deg)' },
-          { opacity: 0.96, transform: 'translate(-50%, -50%) scale(0.98) rotate(-5deg)', offset: 0.24 },
-          { opacity: 0.94, transform: 'translate(-50%, -50%) scale(1) rotate(-5deg)', offset: 0.72 },
-          { opacity: 0, transform: 'translate(-50%, -56%) scale(0.96) rotate(-4deg)' },
-        ], { duration: 820, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
-        anim.onfinish = () => el.remove();
+      document.querySelectorAll('.seal-ceremony-stage').forEach((n) => n.remove());
+      const stage = document.createElement('div');
+      stage.className = `seal-ceremony-stage ${gold ? 'gold' : 'crimson'}`;
+      const accent = gold ? '#d9b36c' : '#c84537';
+      const jadeFill = gold ? 'rgba(34, 30, 22, 0.92)' : 'rgba(26, 22, 22, 0.92)';
+
+      // 8 道汇聚流光
+      for (let i = 0; i < 8; i++) {
+        const ray = document.createElement('span');
+        ray.className = 'seal-ray';
+        stage.appendChild(ray);
+        const deg = i * 45;
+        ray.animate([
+          { opacity: 0, transform: `rotate(${deg - 24}deg) translateX(118px) scaleX(1.3)` },
+          { opacity: 0.95, transform: `rotate(${deg - 8}deg) translateX(52px) scaleX(1)`, offset: 0.45 },
+          { opacity: 0, transform: `rotate(${deg + 8}deg) translateX(0px) scaleX(0.15)` },
+        ], { duration: 480, delay: i * 18, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
+      }
+
+      // 两圈落印冲击波
+      const waves = [0, 1].map(() => {
+        const w = document.createElement('div');
+        w.className = 'seal-shockwave';
+        stage.appendChild(w);
+        return w;
+      });
+
+      // 6 粒星尘火星
+      const sparks = Array.from({ length: 6 }, () => {
+        const sp = document.createElement('span');
+        sp.className = 'seal-spark';
+        stage.appendChild(sp);
+        return sp;
+      });
+
+      // 纸面朱砂/鎏金落款方印
+      const imprint = document.createElement('div');
+      imprint.className = 'seal-imprint';
+      imprint.textContent = label;
+      stage.appendChild(imprint);
+
+      // 玉玺主体 SVG（覆斗玺台 + 拱形玉钮 + 鎏金雕纹）
+      const jadeWrap = document.createElement('div');
+      jadeWrap.className = 'seal-jade-body';
+      jadeWrap.innerHTML = `
+        <svg viewBox="0 0 100 100" width="92" height="92" aria-hidden="true">
+          <defs>
+            <linearGradient id="sgJadeG" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="${accent}" stop-opacity="0.95"/>
+              <stop offset="50%" stop-color="#f6e3b4" stop-opacity="0.95"/>
+              <stop offset="100%" stop-color="${accent}" stop-opacity="0.85"/>
+            </linearGradient>
+          </defs>
+          <!-- 玉玺拱钮 -->
+          <path d="M36 42 C36 22, 64 22, 64 42" fill="none" stroke="url(#sgJadeG)" stroke-width="5.5" stroke-linecap="round"/>
+          <circle cx="50" cy="24" r="4.5" fill="url(#sgJadeG)"/>
+          <!-- 阶梯覆斗玺身 -->
+          <path d="M24 44 L76 44 L82 56 L18 56 Z" fill="${jadeFill}" stroke="url(#sgJadeG)" stroke-width="2"/>
+          <rect x="16" y="56" width="68" height="26" rx="4" fill="${jadeFill}" stroke="url(#sgJadeG)" stroke-width="2.2"/>
+          <line x1="26" y1="69" x2="74" y2="69" stroke="url(#sgJadeG)" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 4"/>
+        </svg>
+      `;
+      stage.appendChild(jadeWrap);
+      document.body.appendChild(stage);
+
+      if (typeof jadeWrap.animate === 'function') {
+        // 玉玺：流光凝形 → 悬停蓄势 → 沉印盖下 → 轻抬化雾
+        jadeWrap.animate([
+          { opacity: 0, transform: 'translateY(-34px) scale(0.55) rotate(-8deg)' },
+          { opacity: 0.98, transform: 'translateY(-18px) scale(1.08) rotate(0deg)', offset: 0.34 },
+          { opacity: 1, transform: 'translateY(-22px) scale(1.12) rotate(0deg)', offset: 0.44 },
+          { opacity: 1, transform: 'translateY(6px) scale(0.92) rotate(-3deg)', offset: 0.56 },
+          { opacity: 1, transform: 'translateY(2px) scale(0.98) rotate(-3deg)', offset: 0.66 },
+          { opacity: 0, transform: 'translateY(-26px) scale(1.06) rotate(2deg)' },
+        ], { duration: 1280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
+
+        // 冲击波在 680ms 盖印触纸瞬间迸发
+        waves.forEach((w, idx) => {
+          w.animate([
+            { opacity: 0.9, transform: 'scale(0.65) rotate(-5deg)' },
+            { opacity: 0, transform: `scale(${1.9 + idx * 0.45}) rotate(-5deg)` },
+          ], { duration: 540, delay: 670 + idx * 90, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' });
+        });
+
+        // 火星四溅
+        sparks.forEach((sp, idx) => {
+          const ang = (Math.PI * 2 * idx) / sparks.length + 0.3;
+          const dist = 62 + (idx % 2) * 20;
+          sp.animate([
+            { opacity: 1, transform: 'translate(-50%, -50%) scale(1)' },
+            { opacity: 0, transform: `translate(${Math.cos(ang) * dist}px, ${Math.sin(ang) * dist}px) scale(0.2)` },
+          ], { duration: 480, delay: 680, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' });
+        });
+
+        // 纸面落款方印在触纸瞬间显现定格后淡去
+        const impAnim = imprint.animate([
+          { opacity: 0, transform: 'scale(1.15) rotate(-8deg)' },
+          { opacity: 0.98, transform: 'scale(0.98) rotate(-5deg)', offset: 0.14 },
+          { opacity: 0.96, transform: 'scale(1) rotate(-5deg)', offset: 0.72 },
+          { opacity: 0, transform: 'scale(0.97) translateY(-4px) rotate(-4deg)' },
+        ], { duration: 980, delay: 680, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
+        impAnim.onfinish = () => stage.remove();
       } else {
-        setTimeout(() => el.remove(), 700);
+        setTimeout(() => stage.remove(), 1200);
       }
     }
+    window.previewSealStamp = (label = '破壁', gold = true) => showSealStampOverlay(label, gold);
 
     // Web Animations API (WAAPI) micro-celebration spring pulse (respects prefers-reduced-motion)
     function pulseElement(el, accent = 'rgba(217, 179, 108, 0.55)') {
@@ -1640,6 +1731,7 @@
         { label: '立即整合 Sleep-Time 长期记忆', sub: '从近 14 天成果与账本蒸馏个体认知画像', run: () => window.consolidateMemoryUi() },
         { label: '释放心流期延迟收件箱', sub: '批量查看心流保护期间自动暂缓的低优提示', run: () => window.flushDeferredUi() },
         { label: '查看键盘快捷键速查表', sub: '快捷键 ? · 视图切换 / 极简心流 / 全局呼出', run: () => document.getElementById('shortcutsDlg')?.showModal() },
+        { label: '预览玉玺落印动效', sub: '流光聚玺 → 沉印落章 → 余韵震波', run: () => window.previewSealStamp('破壁', true) },
         { label: '收起 / 展开左侧边栏', sub: '快捷键 Alt+B · 窄屏分屏时释放更多工作区宽度', run: () => window.toggleSidebar() },
         { label: 'AI 拆解新目标', sub: '结合体征拆出今天最小一步', run: () => document.getElementById('aiDecomposeBtn').click() },
         { label: '探测今日限定奇遇', sub: '针对短板属性生成 2 小时限时奇遇', run: () => window.triggerEncounter() },
