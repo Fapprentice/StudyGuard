@@ -396,7 +396,7 @@
     function getDragonSealImage() {
       if (dragonSealImg) return dragonSealImg;
       const img = new Image();
-      img.src = '/assets/dragon-seal.jpg';
+      img.src = '/assets/dragon-seal.png';
       dragonSealImg = img;
       return img;
     }
@@ -523,21 +523,25 @@
           }
         }
 
-        // 3) 第二幕：鎏金琉璃龙玺破空凝聚 → 蓄势 → 雷霆沉印 → 升腾化雾 (420ms ~ 2020ms)
+        // 3) 第二幕：正视鎏金琉璃龙玺熔金扫描锻造 → 悬空蓄势 → 雷霆沉印 → 升腾化雾 (420ms ~ 2040ms)
         if (t >= 420 && t <= 2040 && sealImg && sealImg.complete && sealImg.naturalWidth > 0) {
-          const baseSize = Math.min(W * 0.56, H * 0.56, 440);
+          const aspect = sealImg.naturalWidth / sealImg.naturalHeight;
+          const sealH = Math.min(W * 0.56, H * 0.56, 440);
+          const sealW = sealH * aspect;
           let yOff = -90;
           let sc = 1;
           let alpha = 1;
           let tilt = 0;
+          let forgeReveal = 1;
 
           if (t < 940) {
             const k = (t - 420) / 520;
             const ek = 1 - ((1 - k) ** 3);
-            sc = 0.42 + ek * 0.64;
-            alpha = Math.min(1, k * 1.45);
-            yOff = -150 + ek * 55;
-            tilt = -0.06 * (1 - ek);
+            forgeReveal = ek;
+            sc = 0.78 + ek * 0.28;
+            alpha = Math.min(1, 0.25 + k * 1.15);
+            yOff = -125 + ek * 30;
+            tilt = 0;
           } else if (t < 1180) {
             // 悬空蓄势微抬
             const k = (t - 940) / 240;
@@ -550,12 +554,12 @@
             const ek = k * k * k;
             sc = 1.12 - ek * 0.14;
             yOff = -95 * (1 - ek) + ek * 10;
-            tilt = -0.025 * ek;
+            tilt = -0.015 * ek;
           } else if (t < 1640) {
             // 稳稳压印定格
             sc = 0.98;
             yOff = 10;
-            tilt = -0.025;
+            tilt = -0.015;
           } else {
             // 龙玺轻抬化作金雾消散
             const k = (t - 1640) / 400;
@@ -565,24 +569,53 @@
           }
 
           // 底部炽红琉璃反光光晕（还原参考图底印面赤红辉光）
-          const glowR = baseSize * 0.48 * sc;
-          const underGlow = ctx.createRadialGradient(cx, cy + yOff + baseSize * 0.22 * sc, 10, cx, cy + yOff + baseSize * 0.22 * sc, glowR);
-          underGlow.addColorStop(0, `rgba(255, 76, 48, ${(0.42 * alpha).toFixed(3)})`);
-          underGlow.addColorStop(0.5, `rgba(232, 190, 108, ${(0.24 * alpha).toFixed(3)})`);
+          const glowR = sealH * 0.48 * sc;
+          const underGlow = ctx.createRadialGradient(cx, cy + yOff + sealH * 0.24 * sc, 10, cx, cy + yOff + sealH * 0.24 * sc, glowR);
+          underGlow.addColorStop(0, `rgba(255, 76, 48, ${(0.44 * alpha).toFixed(3)})`);
+          underGlow.addColorStop(0.5, `rgba(232, 190, 108, ${(0.26 * alpha).toFixed(3)})`);
           underGlow.addColorStop(1, 'rgba(232, 190, 108, 0)');
           ctx.fillStyle = underGlow;
           ctx.beginPath();
-          ctx.arc(cx, cy + yOff + baseSize * 0.22 * sc, glowR, 0, Math.PI * 2);
+          ctx.arc(cx, cy + yOff + sealH * 0.24 * sc, glowR, 0, Math.PI * 2);
           ctx.fill();
 
-          // 渲染高清 3D 鎏金琉璃龙玺（screen 融合纯黑背景，琉璃高光自然透亮）
+          // 渲染透明抠图正视龙玺（source-over 实体黑曜龙身 + 熔金自下而上扫描铸形）
           ctx.save();
           ctx.translate(cx, cy + yOff);
           ctx.rotate(tilt);
           ctx.scale(sc, sc);
           ctx.globalAlpha = alpha;
-          ctx.globalCompositeOperation = 'screen';
-          ctx.drawImage(sealImg, -baseSize / 2, -baseSize / 2, baseSize, baseSize);
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.shadowColor = 'rgba(232, 190, 108, 0.42)';
+          ctx.shadowBlur = 22;
+
+          if (forgeReveal < 0.999) {
+            const clipTop = (sealH / 2) - sealH * forgeReveal;
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(-sealW * 0.65, clipTop, sealW * 1.3, sealH * forgeReveal + 8);
+            ctx.clip();
+            ctx.drawImage(sealImg, -sealW / 2, -sealH / 2, sealW, sealH);
+            ctx.restore();
+
+            // 熔金扫描铸形光刃
+            const beamGrad = ctx.createLinearGradient(-sealW * 0.56, clipTop, sealW * 0.56, clipTop);
+            beamGrad.addColorStop(0, 'rgba(232, 190, 108, 0)');
+            beamGrad.addColorStop(0.25, 'rgba(255, 224, 150, 0.85)');
+            beamGrad.addColorStop(0.5, 'rgba(255, 250, 228, 1)');
+            beamGrad.addColorStop(0.75, 'rgba(255, 224, 150, 0.85)');
+            beamGrad.addColorStop(1, 'rgba(232, 190, 108, 0)');
+            ctx.shadowColor = 'rgba(255, 214, 128, 0.95)';
+            ctx.shadowBlur = 18;
+            ctx.strokeStyle = beamGrad;
+            ctx.lineWidth = 3.2;
+            ctx.beginPath();
+            ctx.moveTo(-sealW * 0.56, clipTop);
+            ctx.lineTo(sealW * 0.56, clipTop);
+            ctx.stroke();
+          } else {
+            ctx.drawImage(sealImg, -sealW / 2, -sealH / 2, sealW, sealH);
+          }
           ctx.restore();
         }
 
