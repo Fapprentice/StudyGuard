@@ -325,6 +325,17 @@
     window.recordEvolutionExperienceUi = async (episodeId, response) => {
       if (await sendEvolutionExperience(episodeId, response)) showToast('反馈已记录，不直接替代客观学习时长证据');
     };
+    // Web Animations API (WAAPI) micro-celebration spring pulse (respects prefers-reduced-motion)
+    function pulseElement(el, accent = 'rgba(217, 179, 108, 0.55)') {
+      if (!el || typeof el.animate !== 'function') return;
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      el.animate([
+        { transform: 'scale(1)', boxShadow: `0 0 0 0 ${accent}` },
+        { transform: 'scale(1.06)', boxShadow: `0 0 0 6px transparent` },
+        { transform: 'scale(1)', boxShadow: '0 0 0 0 transparent' },
+      ], { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    }
+
     function showToast(text, ms = 3600) {
       const host = document.getElementById('toastHost');
       if (!host) return;
@@ -376,7 +387,10 @@
                 body: JSON.stringify({ pulseId: pulse.pulseId, kind: pulse.kind, action: d.action, latencyMs }),
               });
               if (d.action === 'dismissed') showToast('已记住偏好：后续将降低此类打扰频率', 2200);
-              else if (d.action === 'engaged') showToast('已采纳，系统已记录正向反馈', 2000);
+              else if (d.action === 'engaged') {
+                pulseElement(document.getElementById('proactivePill'));
+                showToast('已采纳，系统已记录正向反馈', 2000);
+              }
             } catch (err) {
               console.warn('[proactive-feedback]', err);
             }
@@ -2227,6 +2241,8 @@
       if (r && r.ok) {
         const stab = Number(r.memoryStability);
         const stabText = Number.isFinite(stab) && stab > 0 ? ` · 记忆稳定性 ${stab.toFixed(1)} 天` : '';
+        pulseElement(document.getElementById('coinsBox'));
+        pulseElement(document.getElementById('budgetBox'));
         showToast(`✦ FSRS-6 已巩固：+${r.rewardExp || 0} EXP${stabText}`);
       }
       await refresh();
