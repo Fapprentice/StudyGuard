@@ -1425,6 +1425,9 @@
       const mainTop = STATE && STATE.quests && STATE.quests.main && STATE.quests.main[0];
       return [
         ...(mainTop ? [{ label: `开始推进：${mainTop.title}`, sub: '主线倒计时并同步手表', run: () => window.startQuest(mainTop.id) }] : []),
+        { label: '打开主动智能与记忆中枢', sub: '快捷键 Alt+P · 可打断性门控 / 延迟收件箱 / 长期画像', run: () => window.openProactiveModal() },
+        { label: '立即整合 Sleep-Time 长期记忆', sub: '从近 14 天成果与账本蒸馏个体认知画像', run: () => window.consolidateMemoryUi() },
+        { label: '释放心流期延迟收件箱', sub: '批量查看心流保护期间自动暂缓的低优提示', run: () => window.flushDeferredUi() },
         { label: 'AI 拆解新目标', sub: '结合体征拆出今天最小一步', run: () => document.getElementById('aiDecomposeBtn').click() },
         { label: '探测今日限定奇遇', sub: '针对短板属性生成 2 小时限时奇遇', run: () => window.triggerEncounter() },
         { label: '立下新的阶段试炼', sub: '多节点 Boss 战役与编年史铭刻', run: () => window.openTrialDlg() },
@@ -3624,10 +3627,34 @@
       }
     };
 
+    // 全站 <dialog> 点击遮罩层自动关闭（丝滑退出体验）
+    document.querySelectorAll('dialog').forEach((dlg) => {
+      dlg.addEventListener('click', (ev) => {
+        if (ev.target !== dlg) return;
+        const rect = dlg.getBoundingClientRect();
+        const inside = ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom;
+        if (!inside) dlg.close();
+      });
+    });
+
+    // 键盘高效导航：Alt+P 主动智能中枢、1/2/3 切换三大主视图、/ 直达知识库搜索
     document.addEventListener('keydown', (ev) => {
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'p' || ev.key === 'P')) {
         ev.preventDefault();
         window.openProactiveModal();
+        return;
+      }
+      if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      const tag = (ev.target && ev.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (ev.target && ev.target.isContentEditable)) return;
+      if (document.querySelector('dialog[open]')) return;
+      if (ev.key === '1') window.switchView('today');
+      else if (ev.key === '2') window.switchView('growth');
+      else if (ev.key === '3') window.switchView('kb');
+      else if (ev.key === '/') {
+        ev.preventDefault();
+        window.switchView('kb');
+        setTimeout(() => document.getElementById('kbSearch')?.focus(), 40);
       }
     });
 
