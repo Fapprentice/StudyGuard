@@ -21,13 +21,13 @@ async function getPort() {
     const s = await chrome.storage.local.get(['port']);
     const p = validPort(s.port);
     if (p) return p;
-  } catch {}
+  } catch (err) { console.warn('[sg-ext]', err); }
   try {
     const r = await fetch(chrome.runtime.getURL('config.json'));
     const c = await r.json();
     const p = validPort(c.port);
     if (p) return p;
-  } catch {}
+  } catch (err) { console.warn('[sg-ext]', err); }
   return DEFAULT_PORT;
 }
 
@@ -70,7 +70,7 @@ async function post(pathname, body) {
 
 // 装好/浏览器启动/service worker 唤醒时主动报一次到，界面据此自动显示「已装好」
 async function hello() {
-  try { await post('/api/ext/hello', {}); } catch {}
+  try { await post('/api/ext/hello', {}); } catch (err) { console.warn('[sg-ext]', err); }
 }
 chrome.runtime.onInstalled.addListener(hello);
 chrome.runtime.onStartup.addListener(hello);
@@ -126,7 +126,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               },
             }).catch(() => {});
           }
-        } catch {}
+        } catch (err) { console.warn('[sg-ext]', err); }
       }
     })
     .catch((e) => {
@@ -175,7 +175,7 @@ function setupContextMenu() {
         contexts: ['selection'],
       });
     });
-  } catch {}
+  } catch (err) { console.warn('[sg-ext]', err); }
 }
 
 chrome.runtime.onInstalled.addListener(setupContextMenu);

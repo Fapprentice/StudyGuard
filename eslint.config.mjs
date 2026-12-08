@@ -43,13 +43,4 @@ export default [
       sourceType: 'script',
     },
   },
-  {
-    // 仅浏览器扩展入口允许边界级尽力处理。
-    files: [
-      'app-guard/extension/**/*.js',
-    ],
-    rules: {
-      'no-empty': ['error', { allowEmptyCatch: true }],
-    },
-  },
 ];

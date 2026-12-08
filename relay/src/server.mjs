@@ -11,6 +11,9 @@ function json(res, status, obj) {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
   });
   res.end(body);
 }
@@ -518,6 +521,23 @@ export function relayFromEnv(env = process.env) {
 
 function start() {
   const { server, db, port, host, retentionDays, clockSkewSec } = relayFromEnv();
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`StudyGuard relay received ${signal}, shutting down gracefully...`);
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
+    setTimeout(() => {
+      db.close();
+      process.exit(0);
+    }, 5000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+
   server.listen(port, host, () => {
     console.log(`StudyGuard relay listening on http://${host}:${port}`);
     const timer = setInterval(() => prune(db, retentionDays, clockSkewSec), 24 * 3600 * 1000);

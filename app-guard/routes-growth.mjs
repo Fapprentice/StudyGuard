@@ -126,7 +126,10 @@ export async function handleGrowthRoutes(req, res, {
     if (url === '/api/growth/recall' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
-      const r = GROWTH.completeRecall(String(body.artifactId || ''), { remembered: body.remembered !== false });
+      const r = GROWTH.completeRecall(String(body.artifactId || ''), {
+        remembered: body.remembered !== false,
+        rating: body.rating != null ? Number(body.rating) : null,
+      });
       if (r.ok) MOBILE.publishQuota().catch(() => {});
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }

@@ -1,6 +1,7 @@
 ﻿param(
     [ValidateSet('tree', 'renamed', 'snap')]
-    [string]$What = 'tree'
+    [string]$What = 'tree',
+    [switch]$Loop
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -46,80 +47,93 @@ function Get-IdleMs {
     try { return [int][IdleProbe]::IdleMs() } catch { return 0 }
 }
 
-if ($What -eq 'tree') {
-    # 全部进程的 PID / 父 PID / 进程名，用于构建进程树
-    $rows = [System.Collections.Generic.List[object]]::new()
-    foreach ($p in (Get-CimInstance Win32_Process)) {
-        $rows.Add([pscustomobject]@{
-            id   = [int]$p.ProcessId
-            ppid = [int]$p.ParentProcessId
-            name = [string]$p.Name
-        })
+function Invoke-Probe([string]$Mode) {
+    if ($Mode -eq 'tree') {
+        $rows = [System.Collections.Generic.List[object]]::new()
+        foreach ($p in (Get-CimInstance Win32_Process)) {
+            $rows.Add([pscustomobject]@{
+                id   = [int]$p.ProcessId
+                ppid = [int]$p.ParentProcessId
+                name = [string]$p.Name
+            })
+        }
+        return (ConvertTo-Json -InputObject $rows.ToArray() -Compress -Depth 3)
     }
-    ConvertTo-Json -InputObject $rows.ToArray() -Compress -Depth 3
-    exit 0
-}
 
-if ($What -eq 'renamed') {
-    # 只取有可见主窗口的进程，读 exe 版本信息，用于识别改名绕过
-    $rows = [System.Collections.Generic.List[object]]::new()
-    foreach ($p in (Get-Process)) {
-        if ($p.MainWindowHandle -eq 0) { continue }
-        $exePath = ''
-        try { $exePath = [string]$p.Path } catch { continue }
-        if ([string]::IsNullOrEmpty($exePath)) { continue }
+    if ($Mode -eq 'renamed') {
+        $rows = [System.Collections.Generic.List[object]]::new()
+        foreach ($p in (Get-Process)) {
+            if ($p.MainWindowHandle -eq 0) { continue }
+            $exePath = ''
+            try { $exePath = [string]$p.Path } catch { continue }
+            if ([string]::IsNullOrEmpty($exePath)) { continue }
 
-        $orig = ''
-        $prod = ''
-        $comp = ''
-        try {
-            $v = (Get-Item -LiteralPath $exePath).VersionInfo
-            $orig = [string]$v.OriginalFilename
-            $prod = [string]$v.ProductName
-            $comp = [string]$v.CompanyName
-        } catch { }
+            $orig = ''
+            $prod = ''
+            $comp = ''
+            try {
+                $v = (Get-Item -LiteralPath $exePath).VersionInfo
+                $orig = [string]$v.OriginalFilename
+                $prod = [string]$v.ProductName
+                $comp = [string]$v.CompanyName
+            } catch { }
 
-        $rows.Add([pscustomobject]@{
-            id    = [int]$p.Id
-            name  = [string]$p.ProcessName
-            path  = $exePath
-            orig  = $orig
-            prod  = $prod
-            comp  = $comp
-            title = [string]$p.MainWindowTitle
-        })
+            $rows.Add([pscustomobject]@{
+                id    = [int]$p.Id
+                name  = [string]$p.ProcessName
+                path  = $exePath
+                orig  = $orig
+                prod  = $prod
+                comp  = $comp
+                title = [string]$p.MainWindowTitle
+            })
+        }
+        return (ConvertTo-Json -InputObject $rows.ToArray() -Compress -Depth 3)
     }
-    ConvertTo-Json -InputObject $rows.ToArray() -Compress -Depth 3
-    exit 0
-}
 
-if ($What -eq 'snap') {
-    # 额度模式用：有窗口的进程 + 系统空闲毫秒数
-    # path 取不到（提权进程）时仍返回该行，由 Node 侧按进程名判断
-    $rows = [System.Collections.Generic.List[object]]::new()
-    foreach ($p in (Get-Process)) {
-        if ($p.MainWindowHandle -eq 0) { continue }
-        $exePath = ''
-        try { $exePath = [string]$p.Path } catch { $exePath = '' }
+    if ($Mode -eq 'snap') {
+        $rows = [System.Collections.Generic.List[object]]::new()
+        foreach ($p in (Get-Process)) {
+            if ($p.MainWindowHandle -eq 0) { continue }
+            $exePath = ''
+            try { $exePath = [string]$p.Path } catch { $exePath = '' }
 
-        $prod = ''
-        if ($exePath) {
-            try { $prod = [string](Get-Item -LiteralPath $exePath).VersionInfo.ProductName } catch { }
+            $prod = ''
+            if ($exePath) {
+                try { $prod = [string](Get-Item -LiteralPath $exePath).VersionInfo.ProductName } catch { }
+            }
+
+            $rows.Add([pscustomobject]@{
+                id    = [int]$p.Id
+                name  = [string]$p.ProcessName
+                path  = $exePath
+                prod  = $prod
+                title = [string]$p.MainWindowTitle
+            })
         }
 
-        $rows.Add([pscustomobject]@{
-            id    = [int]$p.Id
-            name  = [string]$p.ProcessName
-            path  = $exePath
-            prod  = $prod
-            title = [string]$p.MainWindowTitle
-        })
+        $obj = [pscustomobject]@{
+            idle  = (Get-IdleMs)
+            procs = @($rows.ToArray())
+        }
+        return (ConvertTo-Json -InputObject $obj -Compress -Depth 4)
     }
 
-    $obj = [pscustomobject]@{
-        idle  = (Get-IdleMs)
-        procs = @($rows.ToArray())
+    return 'null'
+}
+
+if ($Loop) {
+    while ($null -ne ($line = [Console]::In.ReadLine())) {
+        $cmd = $line.Trim()
+        if (-not $cmd) { continue }
+        if ($cmd -eq 'exit') { break }
+        $out = Invoke-Probe $cmd
+        if ([string]::IsNullOrEmpty($out)) { $out = 'null' }
+        [Console]::Out.WriteLine($out)
+        [Console]::Out.Flush()
     }
-    ConvertTo-Json -InputObject $obj -Compress -Depth 4
     exit 0
 }
+
+[Console]::Out.WriteLine((Invoke-Probe $What))
+exit 0

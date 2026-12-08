@@ -73,7 +73,7 @@ async function loadHost3Mini() {
   try {
     const s = await chrome.storage.local.get('port');
     if (Number(s.port) > 0) port = Number(s.port);
-  } catch {}
+  } catch (err) { console.warn('[sg-ext]', err); }
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/growth/dashboard`);
     const d = await res.json();
@@ -98,7 +98,7 @@ async function loadHost3Mini() {
       $('extOracle').style.display = 'block';
       $('extOracle').textContent = `⚡ 首推：${d.nextBestAction.title}`;
     }
-  } catch {}
+  } catch (err) { console.warn('[sg-ext]', err); }
 }
 loadHost3Mini();
 
@@ -107,7 +107,7 @@ document.getElementById('openPanel').addEventListener('click', async () => {
   try {
     const s = await chrome.storage.local.get('port');
     if (Number(s.port) > 0) port = Number(s.port);
-  } catch {}
+  } catch (err) { console.warn('[sg-ext]', err); }
   chrome.tabs.create({ url: `http://127.0.0.1:${port}/host3` });
   window.close();
 });
@@ -124,7 +124,7 @@ for (const b of document.querySelectorAll('button[data-v]')) {
     try {
       const s = await chrome.storage.local.get('last');
       host = new URL(s.last.url).hostname;
-    } catch {}
+    } catch (err) { console.warn('[sg-ext]', err); }
     if (!host) return;
     b.textContent = '…';
     chrome.runtime.sendMessage({ type: 'vote', data: { host, tier: cancel ? null : tier } }, (res) => {

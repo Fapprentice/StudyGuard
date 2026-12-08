@@ -1,11 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { TOOLS, validate, manifest, levelAllowed, scrub, tokenOk } from './agent.mjs';
 import { looksLikeReport, normalize, modelCfgOf } from './brain.mjs';
 import { allocateDailyProgress, judgeOne, decayOf, rewardOf } from './taskv2.mjs';
 import { classify, groupApps } from './guard-app-classifier.mjs';
 import { fsrsRetention, fsrsNextState, cosineSimilarity, fuseHybridRanking } from './growth-science.mjs';
 import { buildRequest } from './pagebrain.mjs';
+import { openStateDb } from './state-db.mjs';
+import { createGrowthEngine } from './growth.mjs';
 
 test('agent: tool schema validation, profile boundaries, scrubbing, and token check', () => {
   assert.ok(TOOLS.length >= 15);
@@ -160,4 +165,73 @@ test('pagebrain: buildRequest injects json_schema across OpenAI, Ollama, and Gem
   const geminiReq = buildRequest({ protocol: 'gemini', model: 'gemini-2.5-flash', apiKey: 'k', temperature: 0.2 }, 'https://generativelanguage.googleapis.com', 'hi', 100, schema);
   assert.equal(geminiReq.body.generationConfig.responseMimeType, 'application/json');
   assert.deepEqual(geminiReq.body.generationConfig.responseSchema, schema.schema);
+});
+
+test('state-db: native SQLite WAL transactions, rollback, JSON import, and fail-fast contracts', () => {
+  assert.throws(() => openStateDb(''), TypeError);
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-statedb-'));
+  const store = openStateDb(path.join(dir, 'state.sqlite'));
+  try {
+    assert.throws(() => store.setJson('', {}), TypeError);
+    assert.throws(() => store.setJson('k', undefined), TypeError);
+    assert.throws(() => store.appendEvent('', {}), TypeError);
+    assert.throws(() => store.transaction('not-a-fn'), TypeError);
+
+    store.setJson('profile', { hostName: 'lianyue', level: 4 });
+    assert.deepEqual(store.getJson('profile'), { hostName: 'lianyue', level: 4 });
+
+    assert.throws(() => {
+      store.transaction(() => {
+        store.setJson('profile', { hostName: 'corrupted' });
+        throw new Error('forced rollback');
+      });
+    }, /forced rollback/);
+    assert.deepEqual(store.getJson('profile'), { hostName: 'lianyue', level: 4 });
+
+    const ev = store.appendEvent('quest_done', { id: 'q1', exp: 40 });
+    assert.ok(ev.id >= 1);
+    const listed = store.listEvents({ kind: 'quest_done', limit: 5 });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].payload.exp, 40);
+
+    writeFileSync(path.join(dir, 'monthly.json'), JSON.stringify({ remainMin: 88 }), 'utf8');
+    const imported = store.importJsonFiles(dir, ['monthly']);
+    assert.deepEqual(imported, ['monthly']);
+    assert.deepEqual(store.getJson('monthly'), { remainMin: 88 });
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('growth: FSRS-6 rating recall wiring and hybrid embedding memory retrieval', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-growth-fsrs6-'));
+  try {
+    const g = createGrowthEngine({ dataDir: dir });
+    const q1 = g.createQuest({ kind: 'main', title: '理解 TCP 流量控制与背压', attrId: 'craft' });
+    const c1 = g.completeQuest(q1.id, {
+      evidenceType: 'artifact',
+      note: '完整梳理了滑动窗口和背压控制的核心机制与实现要点',
+      sessionValidSec: 900,
+    });
+    assert.equal(c1.ok, true);
+    assert.throws(() => g.completeRecall(c1.artifact.id, { rating: 9 }), RangeError);
+    const rec = g.completeRecall(c1.artifact.id, { rating: 4 });
+    assert.equal(rec.ok, true);
+    const stored = g.loadQuests().artifacts.find((a) => a.id === c1.artifact.id);
+    assert.ok(stored.memoryStability > 2);
+    assert.ok(typeof stored.memoryDifficulty === 'number' && stored.memoryDifficulty < 5);
+    assert.ok(stored.nextRecallAt);
+
+    // 注入本地向量测试混合检索 RRF 融合（即使字面词不重合也能通过语义向量召回）
+    const quests = g.loadQuests();
+    quests.artifacts[0].embedding = [0.9, 0.1, 0];
+    writeFileSync(path.join(dir, 'quests.json'), JSON.stringify(quests, null, 2), 'utf8');
+    const hits = g.retrieveRelatedMemories('完全不同的词', { limit: 3, queryEmbedding: [0.95, 0.05, 0] });
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].id, c1.artifact.id);
+    assert.ok(hits[0].rrfScore > 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

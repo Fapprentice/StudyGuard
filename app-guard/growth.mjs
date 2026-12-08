@@ -28,6 +28,9 @@ import {
   attrExpNeed,
   computeAttrLevel,
   fsrsRetention,
+  fsrsNextState,
+  cosineSimilarity,
+  fuseHybridRanking,
   CIRCADIAN_SLOTS,
   tokenizeText,
   extractConcepts,
@@ -1286,7 +1289,7 @@ export function createGrowthEngine({
     };
   }
 
-  function completeRecall(artifactId, { remembered = true } = {}) {
+  function completeRecall(artifactId, { remembered = true, rating = null } = {}) {
     const q = loadQuests();
     const p = loadProfile();
     const now = nowFn();
@@ -1297,15 +1300,22 @@ export function createGrowthEngine({
     const art = (q.artifacts || []).find((a) => a.id === artifactId && a.status === 'verified');
     if (!art) return { ok: false, error: 'artifact not found' };
 
-    // FSRS-4.5 必要难度增益模型：提取越接近遗忘临界点（R 越低），成功回忆带来的稳定性跃迁越大
+    // FSRS-6 DSR 必要难度与个性化遗忘曲线状态转移（兼容二元 remembered 与四档 rating 1..4）
     const prevS = Math.max(0.5, Number(art.memoryStability) || 2);
+    const prevD = Math.max(1, Math.min(10, Number(art.memoryDifficulty) || 5));
     const refMs = Date.parse(art.lastRecalledAt || art.ts || '') || now.getTime();
     const elapsedDays = Math.max(0, (now.getTime() - refMs) / 86400_000);
-    const retrievability = fsrsRetention(elapsedDays, prevS);
-    const difficultyGain = 1.45 + 2.4 * (1 - retrievability);
-    art.memoryStability = remembered
-      ? Math.min(120, Math.round(prevS * difficultyGain * 10) / 10)
-      : Math.max(1.0, Math.round(prevS * 0.55 * 10) / 10);
+    const effectiveRating = rating != null ? Number(rating) : (remembered ? 3 : 1);
+    const nextFsrs = fsrsNextState({
+      stability: prevS,
+      difficulty: prevD,
+      elapsedDays,
+      rating: effectiveRating,
+      sameDay: elapsedDays < 1 && (Number(art.recallCount) || 0) > 0,
+    });
+    art.memoryStability = Math.min(180, Math.round(nextFsrs.stability * 10) / 10);
+    art.memoryDifficulty = nextFsrs.difficulty;
+    art.nextRecallAt = new Date(now.getTime() + nextFsrs.intervalDays * 86400_000).toISOString();
     art.recallCount = (Number(art.recallCount) || 0) + 1;
     art.lastRecalledDate = today;
     art.lastRecalledAt = now.toISOString();
@@ -1482,10 +1492,11 @@ export function createGrowthEngine({
     };
   }
 
-  // 本地零依赖中英双语语义记忆检索（汉字二元组 Bigram + 英文词元 TF-IDF / BM25 近似评分）
-  function retrieveRelatedMemories(query, { limit = 3 } = {}) {
+  // 本地零依赖中英双语语义记忆检索（BM25 + 可选本地 Embedding 向量 RRF 混合检索）
+  function retrieveRelatedMemories(query, { limit = 3, queryEmbedding = null } = {}) {
     const qTokens = tokenizeText(query);
-    if (!qTokens.length) return [];
+    const hasVec = Array.isArray(queryEmbedding) && queryEmbedding.length > 0;
+    if (!qTokens.length && !hasVec) return [];
     const q = loadQuests();
     const docs = [];
     for (const a of q.artifacts || []) {
@@ -1499,6 +1510,7 @@ export function createGrowthEngine({
         date: a.ts ? ymd(new Date(a.ts)) : '',
         tsMs: a.ts ? (Date.parse(a.ts) || 0) : 0,
         highCraft: a.trustTier === 'mastery' || a.evidenceType === 'epiphany',
+        embedding: Array.isArray(a.embedding) ? a.embedding : null,
         tokens: tokenizeText(`${a.questTitle || ''} ${a.note || ''} ${a.resumeTarget || ''}`),
       });
     }
@@ -1559,7 +1571,26 @@ export function createGrowthEngine({
       }
     }
     scored.sort((x, y) => y.score - x.score);
-    return scored.slice(0, Math.max(1, Math.min(10, Number(limit) || 3)));
+    const maxItems = Math.max(1, Math.min(10, Number(limit) || 3));
+    if (hasVec) {
+      const vecRanked = docs
+        .filter((d) => Array.isArray(d.embedding) && d.embedding.length === queryEmbedding.length)
+        .map((d) => ({
+          id: d.id,
+          kind: d.kind,
+          title: d.title,
+          note: d.note,
+          attrId: d.attrId,
+          date: d.date,
+          score: Math.round(cosineSimilarity(queryEmbedding, d.embedding) * 1000) / 1000,
+        }))
+        .filter((d) => d.score > 0.25)
+        .sort((x, y) => y.score - x.score);
+      if (vecRanked.length) {
+        return fuseHybridRanking(scored, vecRanked, { limit: maxItems });
+      }
+    }
+    return scored.slice(0, maxItems);
   }
 
   // 系统未来推演引擎：近 7 日经验速率、下一境界突破预计天数、30 天复利等级预测与护签风险评估

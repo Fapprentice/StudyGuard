@@ -17,7 +17,7 @@ function extractJsonBlock(text = '') {
   return null;
 }
 
-async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0.2, timeoutMs = 120000 } = {}) {
+async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0.2, timeoutMs = 120000, jsonSchema = null } = {}) {
   const baseUrl = String((mcfg && mcfg.baseUrl) || '').replace(/\/+$/, '');
   const model = String((mcfg && mcfg.model) || '').trim();
   if (!baseUrl || !model) throw new Error('本地模型未配置 baseUrl 或 model');
@@ -29,20 +29,38 @@ async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0
   const baseTimeout = Math.max(5000, Number(timeoutMs) || 120000);
   const effectiveTimeout = (mcfg && mcfg.local) ? Math.max(120000, baseTimeout) : baseTimeout;
   const timer = setTimeout(() => ac.abort(), effectiveTimeout);
-  try {
+  const send = async (useSchema) => {
+    const payload = {
+      model,
+      messages,
+      max_tokens: maxTokens,
+      temperature,
+      stream: false,
+    };
+    if (useSchema && jsonSchema && jsonSchema.schema) {
+      payload.response_format = {
+        type: 'json_schema',
+        json_schema: {
+          name: String(jsonSchema.name || 'local_ai_response'),
+          strict: true,
+          schema: jsonSchema.schema,
+        },
+      };
+    }
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers,
       signal: ac.signal,
-      body: JSON.stringify({
-        model,
-        messages,
-        max_tokens: maxTokens,
-        temperature,
-        stream: false,
-      }),
+      body: JSON.stringify(payload),
     });
     const text = await res.text();
+    return { res, text };
+  };
+  try {
+    let { res, text } = await send(true);
+    if (!res.ok && jsonSchema && (res.status === 400 || res.status === 422)) {
+      ({ res, text } = await send(false));
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 180)}`);
     const json = JSON.parse(text);
     const content = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;

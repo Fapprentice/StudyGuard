@@ -4176,17 +4176,89 @@ function killProc(pid) {
   });
 }
 
+// 常驻单 PowerShell 采样 Worker（避免每轮冷启动 powershell.exe + 重复编译 Win32 P/Invoke）
+let probeWorker = null;
+let probeBuf = '';
+let probeQueue = [];
+let probeActive = null;
+
+function disposeProbeWorker() {
+  const w = probeWorker;
+  probeWorker = null;
+  probeBuf = '';
+  if (probeActive) {
+    clearTimeout(probeActive.timer);
+    probeActive.resolve(null);
+    probeActive = null;
+  }
+  while (probeQueue.length) {
+    probeQueue.shift().resolve(null);
+  }
+  if (w && w.exitCode === null && !w.killed) {
+    try { w.kill(); } catch (err) { log('PROBE-WORKER', '', (err && err.message) || String(err)); }
+  }
+}
+
+process.once('exit', disposeProbeWorker);
+
+function flushProbeQueue() {
+  if (probeActive || !probeQueue.length) return;
+  if (!probeWorker || probeWorker.exitCode !== null || probeWorker.killed) {
+    probeWorker = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', PROBE, '-Loop'],
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] },
+    );
+    probeWorker.unref();
+    probeWorker.stdout.setEncoding('utf8');
+    probeWorker.stdout.on('data', (chunk) => {
+      probeBuf += chunk;
+      let idx;
+      while ((idx = probeBuf.indexOf('\n')) >= 0) {
+        const line = probeBuf.slice(0, idx).trim();
+        probeBuf = probeBuf.slice(idx + 1);
+        if (!probeActive) continue;
+        const cur = probeActive;
+        probeActive = null;
+        clearTimeout(cur.timer);
+        if (!line) {
+          cur.resolve(null);
+        } else {
+          try { cur.resolve(JSON.parse(line)); } catch (err) {
+            log('PROBE-PARSE', '', (err && err.message) || String(err));
+            cur.resolve(null);
+          }
+        }
+        flushProbeQueue();
+      }
+    });
+    probeWorker.on('error', (err) => {
+      log('PROBE-WORKER', '', (err && err.message) || String(err));
+      disposeProbeWorker();
+    });
+    probeWorker.on('exit', () => {
+      if (probeWorker) disposeProbeWorker();
+    });
+  }
+  const next = probeQueue.shift();
+  probeActive = next;
+  next.timer = setTimeout(() => {
+    log('PROBE-TIMEOUT', next.what, 'persistent worker timed out');
+    disposeProbeWorker();
+  }, 15000);
+  try {
+    probeWorker.stdin.write(`${next.what}\n`);
+  } catch (err) {
+    log('PROBE-WRITE', '', (err && err.message) || String(err));
+    disposeProbeWorker();
+  }
+}
+
 function runProbe(what) {
   return new Promise((resolve) => {
     if (!existsSync(PROBE)) return resolve(null);
-    execFile('powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', PROBE, '-What', what],
-      { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 25000 },
-      (err, stdout) => {
-        const t = String(stdout || '').trim();
-        if (!t) return resolve(null);
-        try { return resolve(JSON.parse(t)); } catch { return resolve(null); }
-      });
+    probeQueue.push({ what, resolve, timer: null });
+    flushProbeQueue();
   });
 }
 

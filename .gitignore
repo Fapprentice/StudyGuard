@@ -41,6 +41,7 @@ app-guard/ledger-events.jsonl
 app-guard/quota-audit.jsonl
 app-guard/backups/
 app-guard/vault/
+app-guard/state.sqlite*
 app-guard/*.tmp.*
 
 # Relay runtime DB

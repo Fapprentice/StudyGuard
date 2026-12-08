@@ -113,7 +113,7 @@
       if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
         return u.toString();
       }
-    } catch {}
+    } catch (err) { console.warn('[sg-ext]', err); }
     return 'http://127.0.0.1:39100/host3';
   }
 
@@ -229,14 +229,14 @@
     };
     shadow.getElementById('sgClose').onclick = () => host.remove();
     document.documentElement.appendChild(host);
-    setTimeout(() => { try { host.remove(); } catch {} }, 22000);
+    setTimeout(() => { try { host.remove(); } catch (err) { console.warn('[sg-ext]', err); } }, 22000);
   }
 
   try {
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg && msg.type === 'mind_brake') showMindBrake(msg.data);
     });
-  } catch {}
+  } catch (err) { console.warn('[sg-ext]', err); }
 
   function send(force) {
     if (document.visibilityState !== 'visible' && !force) return;
