@@ -2619,8 +2619,8 @@
               ${a.recallCount ? `<span class="pill ok" style="margin-left:4px;">已回忆 ${a.recallCount} 次</span>` : ''}
             </div>
             <div style="display:flex; gap:5px; align-items:center;">
-              <button class="ghost feynman-quiz-btn" style="padding:2px 8px; font-size:11.5px;" data-feynman-id="${esc(a.id)}" data-feynman-title="${esc(a.questTitle)}">🧠 AI 抽考</button>
-              ${a.obsidianRelPath ? `<button class="ghost obs-open-btn" style="padding:2px 8px; font-size:11.5px;" data-obs-rel="${esc(a.obsidianRelPath)}">↗ Obsidian</button>` : ''}
+              <button class="ghost feynman-quiz-btn" style="padding:2px 8px; font-size:11.5px;" data-feynman-id="${esc(a.id)}" data-feynman-title="${esc(a.questTitle)}">AI 抽考</button>
+              ${a.obsidianRelPath ? `<button class="ghost obs-open-btn" style="padding:2px 8px; font-size:11.5px;" data-obs-rel="${esc(a.obsidianRelPath)}">Obsidian ↗</button>` : ''}
             </div>
           </div>
           <div class="muted" style="margin-top:4px; white-space:pre-line;">${esc(a.note || '')}</div>
