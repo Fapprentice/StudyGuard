@@ -139,20 +139,8 @@
       <div class="topbar">
         <div class="topbar-left">
           <h1 class="page-title" id="viewHeading" tabindex="-1">今日推进</h1>
-          <button class="pill" id="vitalPill" style="cursor:pointer" title="查看手表体征详情与原始测量时间">
-            <span class="dot"></span><span id="vitalPillText">未接入体征</span>
-          </button>
           <button class="pill ok" id="autopilotPill" style="cursor:pointer" title="全自动无感托管：满一轮实测专注自动结算 EXP 与预算、自动觉醒奇遇、晚间自动史官封存（点击可切换开关）">
             ✦ 无感托管中
-          </button>
-          <button class="pill" id="camSensorPill" style="cursor:pointer" title="纯本地零上传视觉感知（160×120 离屏分析，绝不存图或上传）：支持离座休整自动裁决与夜间暗光/过近护眼提醒">
-            ◉ 视觉感知：关
-          </button>
-          <button class="pill" id="mijiaPill" style="cursor:pointer" data-click="openMijiaModal" title="米家扫码直连领普 ES3BB 毫米波人体存在雷达（零第三方软件，扫码一次永久自动同步在座与光照）">
-            雷达：扫码接入
-          </button>
-          <button class="pill ok" id="healthPill" style="cursor:pointer" data-click="openHealthModal" title="全链路健康诊断：查看账本、手机 Relay、手表、雷达、Obsidian 与凭据加密实时状态">
-            <span class="dot"></span>链路正常
           </button>
           <button class="proactive-pill" id="proactivePill" data-click="openProactiveModal" title="主动智能门控：查看实时可打断性、延迟收件箱与 Sleep-Time 长期认知画像 (Alt+P)">
             <span class="dot" id="proactiveDot"></span>
@@ -166,9 +154,32 @@
           <button class="budget-pill" id="coinsBox" title="系统成长币：兑换自定义现实奖励（娱乐余量满软上限后自动 1:2 转入防通胀）" data-click="__openShop">◈ 0 币</button>
           <button class="ghost" id="themeBtn" aria-label="切换护眼主题" aria-pressed="false" title="切换暖纸 / 深墨护眼主题">◐</button>
           <button class="ghost" id="zenModeBtn" title="切换心流极简专注视图 (Alt+Z)">◎ 极简心流</button>
+          <button class="ghost" id="sensorTrayBtn" type="button" popovertarget="sensorTrayPopover" title="展开传感器链路与应急控制面板">感知与控制 ▾</button>
+          <button class="ghost cmd-shortcut-topbar" data-click="openCmdPalette" title="打开命令面板">Ctrl+K</button>
+        </div>
+      </div>
+
+      <!-- Native Popover API: Progressive Disclosure for Sensors & Emergency Controls -->
+      <div id="sensorTrayPopover" class="sensor-popover" popover="auto" aria-label="感知链路与应急控制">
+        <div class="sensor-popover-title">多模态感知与系统链路</div>
+        <div class="sensor-popover-grid">
+          <button class="pill" id="vitalPill" style="cursor:pointer" title="查看手表体征详情与原始测量时间">
+            <span class="dot"></span><span id="vitalPillText">未接入体征</span>
+          </button>
+          <button class="pill" id="camSensorPill" style="cursor:pointer" title="纯本地零上传视觉感知（160×120 离屏分析，绝不存图或上传）：支持离座休整自动裁决与夜间暗光/过近护眼提醒">
+            ◉ 视觉感知：关
+          </button>
+          <button class="pill" id="mijiaPill" style="cursor:pointer" data-click="openMijiaModal" title="米家扫码直连领普 ES3BB 毫米波人体存在雷达（零第三方软件，扫码一次永久自动同步在座与光照）">
+            雷达：扫码接入
+          </button>
+          <button class="pill ok" id="healthPill" style="cursor:pointer" data-click="openHealthModal" title="全链路健康诊断：查看账本、手机 Relay、手表、雷达、Obsidian 与凭据加密实时状态">
+            <span class="dot"></span>链路正常
+          </button>
+        </div>
+        <div class="sensor-popover-title" style="margin-top:12px;">额度临时调控</div>
+        <div class="sensor-popover-actions">
           <button class="ghost" id="pauseBtn" title="暂停娱乐额度计费 30 分钟">暂停计费 30 分</button>
           <button class="ghost" id="emergencyBtn" title="临时放行娱乐额度 15 分钟，需要登记原因并记入账本流水">应急放行 15 分</button>
-          <button class="ghost cmd-shortcut-topbar" data-click="openCmdPalette" title="打开命令面板">Ctrl+K</button>
         </div>
       </div>
 
@@ -237,11 +248,12 @@
 
       <!-- Active Focus Session Bar -->
       <div id="activeSessionBar" class="session-bar">
-        <div>
+        <div class="session-progress" id="sessProgressBar" style="width:0%;"></div>
+        <div style="position:relative; z-index:1;">
           <div style="font-size:11px; color:#a1a1aa;">正在推进主线</div>
           <div style="font-size:15px; font-weight:600; margin-top:2px;" id="sessTitle">—</div>
         </div>
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div style="position:relative; z-index:1; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <span class="timer" id="sessTimer">00:00</span>
           <button id="sessNoiseBtn">底噪：关</button>
           <button id="sessOpenBtn" style="display:none;">打开入口</button>

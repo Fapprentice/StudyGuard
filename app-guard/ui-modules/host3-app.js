@@ -428,21 +428,36 @@
       ceremonyTimer = setTimeout(() => { mask.style.display = 'none'; }, 3600);
     }
 
+    // Native View Transitions API helper (graceful fallback + respects prefers-reduced-motion)
+    function runViewTransition(updateFn) {
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!reduced && typeof document.startViewTransition === 'function') {
+        document.startViewTransition(updateFn);
+      } else {
+        updateFn();
+      }
+    }
+
     // View Switching
     const VIEW_TITLES = { today: '今日推进', growth: '成长星图与里程碑', kb: '成果知识库' };
     window.switchView = (name) => {
-      const focusedView = document.activeElement.closest('.view');
-      if (document.querySelector('.view.active')?.id !== `view-${name}`) window.scrollTo(0, 0);
-      document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-      document.querySelectorAll('.nav-btn[data-view]').forEach((b) => {
-        const isCurrent = b.dataset.view === name;
-        b.classList.toggle('active', isCurrent);
-        if (isCurrent) b.setAttribute('aria-current', 'page');
-        else b.removeAttribute('aria-current');
-      });
-      const heading = document.getElementById('viewHeading');
-      heading.textContent = VIEW_TITLES[name] || '今日推进';
-      if (focusedView && focusedView.id !== `view-${name}`) heading.focus({ preventScroll: true });
+      const focusedView = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.view') : null;
+      const changed = document.querySelector('.view.active')?.id !== `view-${name}`;
+      const apply = () => {
+        if (changed) window.scrollTo(0, 0);
+        document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
+        document.querySelectorAll('.nav-btn[data-view]').forEach((b) => {
+          const isCurrent = b.dataset.view === name;
+          b.classList.toggle('active', isCurrent);
+          if (isCurrent) b.setAttribute('aria-current', 'page');
+          else b.removeAttribute('aria-current');
+        });
+        const heading = document.getElementById('viewHeading');
+        heading.textContent = VIEW_TITLES[name] || '今日推进';
+        if (focusedView && focusedView.id !== `view-${name}`) heading.focus({ preventScroll: true });
+      };
+      if (changed) runViewTransition(apply);
+      else apply();
       if (name === 'kb') loadKbList();
     };
 
@@ -467,7 +482,14 @@
         openBtn.style.display = 'none';
       }
       const tick = () => {
-        document.getElementById('sessTimer').textContent = fmtClock((Date.now() - runningSession.startedAt) / 1000);
+        const elapsedSec = Math.max(0, (Date.now() - runningSession.startedAt) / 1000);
+        document.getElementById('sessTimer').textContent = fmtClock(elapsedSec);
+        const progEl = document.getElementById('sessProgressBar');
+        if (progEl) {
+          const targetSec = Math.max(300, Number(runningSession.targetMin || 25) * 60);
+          const pct = Math.min(100, Math.round((elapsedSec / targetSec) * 100));
+          progEl.style.width = `${pct}%`;
+        }
       };
       tick();
       timerHandle = setInterval(tick, 1000);
@@ -3036,13 +3058,16 @@
     };
 
     window.toggleTheme = () => {
-      const dark = document.body.classList.toggle('dark-theme');
-      localStorage.setItem('sg3_theme', dark ? 'dark' : 'light');
-      const tb = document.getElementById('themeBtn');
-      if (tb) {
-        tb.textContent = dark ? '☀' : '◐';
-        tb.setAttribute('aria-pressed', String(dark));
-      }
+      let dark = false;
+      runViewTransition(() => {
+        dark = document.body.classList.toggle('dark-theme');
+        localStorage.setItem('sg3_theme', dark ? 'dark' : 'light');
+        const tb = document.getElementById('themeBtn');
+        if (tb) {
+          tb.textContent = dark ? '☀' : '◐';
+          tb.setAttribute('aria-pressed', String(dark));
+        }
+      });
       showToast(dark ? '已切换至深墨护眼夜间模式' : '已切换至宣纸墨韵日间模式');
     };
     document.getElementById('themeBtn').onclick = () => window.toggleTheme();

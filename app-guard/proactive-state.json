@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "kindArms": {
+    "auto_daily": {
+      "alpha": 3.42,
+      "beta": 1.44,
+      "count": 1,
+      "lastAction": "engaged",
+      "updatedAt": "2026-12-08T13:08:07.743Z"
+    }
+  },
+  "contextArms": {},
+  "deferredInbox": [],
+  "recentPulseTimes": [
+    1796735220159,
+    1796735276516
+  ],
+  "semanticMemory": null,
+  "lastResumeCard": null,
+  "lastCompositeEvents": {},
+  "lastPresence": null,
+  "lastConsolidationAt": "",
+  "updatedAt": "2026-12-08T13:08:07.743Z"
+}
