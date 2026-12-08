@@ -15,13 +15,21 @@
     }
     .hud {
       width: 100%; height: 100%;
-      background: rgba(24, 24, 27, 0.94);
-      border: 1px solid rgba(217, 179, 108, 0.55);
+      background: linear-gradient(145deg, rgba(24, 24, 27, 0.96), rgba(16, 16, 20, 0.96));
+      border: 1px solid rgba(217, 179, 108, 0.52);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
       border-radius: 14px;
       padding: 10px 12px;
       display: flex; align-items: center; gap: 10px;
       -webkit-app-region: drag;
+      transition: border-color .25s ease;
     }
+    .hud.shield { border-color: rgba(74, 222, 128, 0.55); }
+    .hud-dot {
+      display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+      background: #d9b36c; margin-right: 5px; vertical-align: middle;
+    }
+    .hud.shield .hud-dot { background: #4ade80; }
     .metric {
       min-width: 74px;
       text-align: center;
@@ -64,7 +72,7 @@
       <div class="unit" id="hudUnit">可用分钟</div>
     </div>
     <div class="info">
-      <div class="title" id="hudTitle">StudyGuard 4.0</div>
+      <div class="title"><span class="hud-dot" id="hudDot"></span><span id="hudTitle">StudyGuard 4.0</span></div>
       <div class="sub" id="hudSub">正在连接系统…</div>
     </div>
     <div class="actions">

@@ -1,4 +1,5 @@
 let STATE = null;
+let PROACTIVE = null;
 let audioCtx = null;
 let audioOn = false;
 
@@ -39,9 +40,16 @@ function render() {
   const dopa = STATE.dopamineBaseline;
   const hudBox = document.querySelector('.hud');
   if (hudBox) {
+    const shielded = !!(PROACTIVE && PROACTIVE.interruptibility && PROACTIVE.interruptibility.allowImmediate === false);
+    hudBox.classList.toggle('shield', shielded);
     hudBox.style.borderColor = (rel && rel.level === 'critical')
-      ? 'rgba(217, 119, 6, 0.85)'
-      : 'rgba(217, 179, 108, 0.55)';
+      ? 'rgba(217, 119, 6, 0.88)'
+      : (shielded ? 'rgba(74, 222, 128, 0.55)' : 'rgba(217, 179, 108, 0.52)');
+  }
+  if (PROACTIVE && PROACTIVE.deferredCount > 0) {
+    parts.push(`待阅 ${PROACTIVE.deferredCount} 条`);
+  } else if (PROACTIVE && PROACTIVE.interruptibility && PROACTIVE.interruptibility.allowImmediate === false) {
+    parts.push('心流静默保护');
   }
   if (rel && rel.level !== 'calm') {
     parts.push(`⚠ 心魔 ${rel.hazardScore}%`);
@@ -63,8 +71,12 @@ function render() {
 
 async function load() {
   try {
-    const r = await fetch('/api/growth/dashboard');
+    const [r, pr] = await Promise.all([
+      fetch('/api/growth/dashboard'),
+      fetch('/api/proactive/state').catch(() => null),
+    ]);
     STATE = await r.json();
+    if (pr && pr.ok) PROACTIVE = await pr.json();
     render();
   } catch (err) {
     console.warn('[hud] dashboard load failed:', err);

@@ -58,6 +58,13 @@
         </span>
         <span class="kbd">Ctrl+K</span>
       </button>
+      <button class="nav-btn" data-click="openProactiveModal">
+        <span class="nav-left">
+          <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3a7 7 0 0 0-7 7c0 2.5 1.4 4.7 3.5 5.9V19a1.5 1.5 0 0 0 1.5 1.5h4A1.5 1.5 0 0 0 15.5 19v-3.1A7 7 0 0 0 12 3z"/></svg>
+          主动智能与记忆
+        </span>
+        <span class="kbd">Alt+P</span>
+      </button>
       <button class="nav-btn" data-click="openDevices" data-a0="apps">
         <span class="nav-left">
           <svg class="nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
@@ -142,10 +149,15 @@
             ◉ 视觉感知：关
           </button>
           <button class="pill" id="mijiaPill" style="cursor:pointer" data-click="openMijiaModal" title="米家扫码直连领普 ES3BB 毫米波人体存在雷达（零第三方软件，扫码一次永久自动同步在座与光照）">
-            📡 雷达：扫码接入
+            雷达：扫码接入
           </button>
           <button class="pill ok" id="healthPill" style="cursor:pointer" data-click="openHealthModal" title="全链路健康诊断：查看账本、手机 Relay、手表、雷达、Obsidian 与凭据加密实时状态">
-            🩺 链路正常
+            <span class="dot"></span>链路正常
+          </button>
+          <button class="proactive-pill" id="proactivePill" data-click="openProactiveModal" title="主动智能门控：查看实时可打断性、延迟收件箱与 Sleep-Time 长期认知画像 (Alt+P)">
+            <span class="dot" id="proactiveDot"></span>
+            <span id="proactivePillText">主动门控</span>
+            <span class="proactive-badge" id="proactiveBadge">0</span>
           </button>
         </div>
         <div class="topbar-right">
@@ -203,6 +215,23 @@
         <div style="flex:0 0 auto; display:flex; flex-direction:column; align-items:flex-end; gap:5px;">
           <button class="primary" id="oracleCtaBtn" style="padding:8px 14px; font-size:13px; display:none;" title="系统上下文最优下一步推荐">⚡ 执行首推</button>
           <span id="autopilotRingSub" class="muted" style="font-size:11px;">自动追踪有效专注</span>
+        </div>
+      </div>
+
+      <!-- Return-to-Desk Zero-Friction Resume Card -->
+      <div id="resumeCardBanner" class="resume-card" aria-live="polite">
+        <div style="flex:1; min-width:220px;">
+          <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+            <span class="briefing-tag">回座接续</span>
+            <strong id="resumeHeadline" style="font-size:14px; color:var(--ink);">欢迎回座</strong>
+          </div>
+          <div id="resumeTrace" style="font-size:12.5px; color:var(--ink-2);"></div>
+          <div id="resumeMicroStep" style="font-size:12px; color:var(--muted); margin-top:3px;"></div>
+          <div class="resume-notes" id="resumeNotes"></div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex:0 0 auto;">
+          <button class="primary" id="resumeActionBtn" data-click="executeResumeCard">一键续接</button>
+          <button class="ghost" data-click="dismissResumeCard" title="暂时收起">收起</button>
         </div>
       </div>
 
@@ -935,6 +964,48 @@
     <div id="aiSuggestList" style="margin-top:14px;"></div>
     <div class="dlg-actions">
       <button class="ghost" data-click="__closeDialog" data-a0="aiDecomposeDlg">关闭</button>
+    </div>
+  </dialog>
+
+  <!-- 主动智能控制舱：可打断性门控 + 延迟收件箱 + Sleep-Time 长期认知画像 -->
+  <dialog id="proactiveDlg" style="width:min(580px, 94vw);">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+      <div>
+        <h3 style="margin:0; font-size:16px;">主动智能与记忆中枢</h3>
+        <div class="muted" style="font-size:12px; margin-top:2px;">可打断性门控 · 注意力预算 · Sleep-Time 长期认知画像</div>
+      </div>
+      <button class="ghost" data-click="consolidateMemoryUi">立即整合记忆</button>
+    </div>
+
+    <div class="pro-grid">
+      <div class="pro-metric">
+        <div class="pro-metric-label">此刻可打断性（Receptivity）</div>
+        <div class="pro-metric-val" id="proScoreVal">--</div>
+        <div class="pro-meter"><i id="proScoreBar" style="width:0%;"></i></div>
+        <div class="muted" id="proScoreReason" style="font-size:11.5px; margin-top:6px;">评估中…</div>
+      </div>
+      <div class="pro-metric">
+        <div class="pro-metric-label">60 分钟注意力预算</div>
+        <div class="pro-metric-val" id="proBudgetVal">-- / --</div>
+        <div class="pro-meter"><i id="proBudgetBar" style="width:0%;"></i></div>
+        <div class="muted" id="proBudgetSub" style="font-size:11.5px; margin-top:6px;">深度心流期间自动静默暂缓低优提示</div>
+      </div>
+    </div>
+
+    <div class="pro-section-title">
+      <span>延迟收件箱（心流期自动拦截暂缓）</span>
+      <button class="icon-btn" id="proFlushBtn" data-click="flushDeferredUi">释放全部</button>
+    </div>
+    <div id="proDeferredList" style="max-height:160px; overflow:auto;"></div>
+
+    <div class="pro-section-title">
+      <span>Sleep-Time 长期认知画像（Semantic Core Memory）</span>
+      <span class="muted" id="proConsolTime" style="font-size:11px; font-weight:400;"></span>
+    </div>
+    <div class="sem-box" id="proSemanticBox">尚未完成首次记忆整合，点击右上角「立即整合记忆」即可蒸馏近 14 天行为与成果画像。</div>
+
+    <div class="dlg-actions">
+      <button class="primary" data-click="__closeDialog" data-a0="proactiveDlg">关闭</button>
     </div>
   </dialog>
 

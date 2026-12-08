@@ -339,6 +339,60 @@
       setTimeout(() => el.remove(), ms);
     }
 
+    // 交互式主动智能脉冲 Toast：支持一键反馈（采纳 / 稍后 / 少提醒），实时训练 Contextual Bandit
+    function showProactiveToast(pulse) {
+      const host = document.getElementById('toastHost');
+      if (!host || !pulse || !pulse.message) return;
+      const shownAt = Date.now();
+      const el = document.createElement('div');
+      el.className = 'toast-item';
+
+      const msgRow = document.createElement('div');
+      msgRow.className = 'toast-row';
+      const span = document.createElement('span');
+      span.textContent = `✦ ${pulse.message}`;
+      msgRow.appendChild(span);
+      el.appendChild(msgRow);
+
+      if (pulse.pulseId && pulse.kind) {
+        const actions = document.createElement('div');
+        actions.className = 'toast-actions';
+        const defs = [
+          { label: '采纳', action: 'engaged', cls: 'toast-btn accept' },
+          { label: '稍后', action: 'snoozed', cls: 'toast-btn' },
+          { label: '少提醒', action: 'dismissed', cls: 'toast-btn' },
+        ];
+        for (const d of defs) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = d.cls;
+          b.textContent = d.label;
+          b.addEventListener('click', async () => {
+            const latencyMs = Math.max(0, Date.now() - shownAt);
+            el.remove();
+            try {
+              await api('/api/proactive/feedback', {
+                method: 'POST',
+                body: JSON.stringify({ pulseId: pulse.pulseId, kind: pulse.kind, action: d.action, latencyMs }),
+              });
+              if (d.action === 'dismissed') showToast('已记住偏好：后续将降低此类打扰频率', 2200);
+              else if (d.action === 'engaged') showToast('已采纳，系统已记录正向反馈', 2000);
+            } catch (err) {
+              console.warn('[proactive-feedback]', err);
+            }
+          });
+          actions.appendChild(b);
+        }
+        el.appendChild(actions);
+      }
+
+      host.appendChild(el);
+      while (host.children.length > 3) host.firstElementChild.remove();
+      let timer = setTimeout(() => el.remove(), 7000);
+      el.addEventListener('mouseenter', () => { clearTimeout(timer); });
+      el.addEventListener('mouseleave', () => { timer = setTimeout(() => el.remove(), 3500); });
+    }
+
     // 纯 Web Audio 清脆系统双音泛音提示（叮！C5 → G5）
     function playSystemChime() {
       try {
@@ -3150,12 +3204,19 @@
                   playSystemChime();
                   window.speakSystem(d.message);
                 }
-                showToast(`✦ ${d.message}`);
+                if (d.pulseId) showProactiveToast(d);
+                else showToast(`✦ ${d.message}`);
                 if (document.hidden && d.meta && d.meta.priority === 'high' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
                   new Notification('StudyGuard 4.0 系统提示', { body: d.message });
                 }
               }
-              if (!document.hidden) refresh();
+              if (d && d.meta && d.meta.resumeCard) {
+                window.renderResumeCard(d.meta.resumeCard);
+              }
+              if (!document.hidden) {
+                refresh();
+                window.refreshProactiveState();
+              }
             } catch (err) { console.warn('[host3]', err); }
           });
           es.onerror = () => {
@@ -3422,5 +3483,155 @@
       }
     })();
 
+    // 主动智能控制舱与零摩擦回座接续卡状态同步
+    let PROACTIVE_STATE = null;
+    let dismissedResumeAt = '';
+
+    window.renderResumeCard = (card) => {
+      const box = document.getElementById('resumeCardBanner');
+      if (!box) return;
+      if (!card || !card.headline || card.generatedAt === dismissedResumeAt) {
+        box.classList.remove('on');
+        return;
+      }
+      document.getElementById('resumeHeadline').textContent = card.headline;
+      document.getElementById('resumeTrace').textContent = `上次断点：${card.lastTrace || '无'}`;
+      document.getElementById('resumeMicroStep').textContent = `下一步：${card.nextMicroStep || ''}`;
+      const notesEl = document.getElementById('resumeNotes');
+      notesEl.innerHTML = (card.relatedNotes || [])
+        .map((n) => `<span class="resume-note-chip">关联笔记：${esc(n.title)}</span>`)
+        .join('');
+      const actBtn = document.getElementById('resumeActionBtn');
+      actBtn.textContent = (card.oneClickAction && card.oneClickAction.label) || '一键续接';
+      box.classList.add('on');
+    };
+
+    window.executeResumeCard = async () => {
+      const card = PROACTIVE_STATE && PROACTIVE_STATE.lastResumeCard;
+      if (!card) return;
+      dismissedResumeAt = card.generatedAt || '';
+      window.renderResumeCard(null);
+      if (card.oneClickAction && card.oneClickAction.type === 'start_quest' && card.oneClickAction.questId) {
+        await window.startQuest(card.oneClickAction.questId, card.oneClickAction.durationMin || 15);
+      } else {
+        window.switchView('today');
+      }
+    };
+
+    window.dismissResumeCard = () => {
+      const card = PROACTIVE_STATE && PROACTIVE_STATE.lastResumeCard;
+      if (card && card.generatedAt) dismissedResumeAt = card.generatedAt;
+      window.renderResumeCard(null);
+    };
+
+    function renderProactiveModal() {
+      const st = PROACTIVE_STATE;
+      if (!st) return;
+      const ir = st.interruptibility || {};
+      const pct = Math.round(Number(ir.score || 0) * 100);
+      document.getElementById('proScoreVal').textContent = `${pct}%`;
+      document.getElementById('proScoreBar').style.width = `${pct}%`;
+      document.getElementById('proScoreReason').textContent = (ir.reasons && ir.reasons.length)
+        ? ir.reasons.join(' · ')
+        : (ir.allowImmediate ? '当前适合柔和沟通' : '心流保护中，低优提醒自动入队');
+
+      const used = Number(st.recentPulsesInHour || 0);
+      const maxB = Number(st.hourlyBudget || 4);
+      const remB = Math.max(0, maxB - used);
+      document.getElementById('proBudgetVal').textContent = `${remB} / ${maxB}`;
+      document.getElementById('proBudgetBar').style.width = `${Math.round((remB / Math.max(1, maxB)) * 100)}%`;
+
+      const listEl = document.getElementById('proDeferredList');
+      const inbox = st.deferredInbox || [];
+      document.getElementById('proFlushBtn').disabled = inbox.length === 0;
+      if (!inbox.length) {
+        listEl.innerHTML = '<div class="muted" style="font-size:12px; padding:8px 0;">暂无暂缓通知，心流期拦截的低优提示会暂存于此。</div>';
+      } else {
+        listEl.innerHTML = inbox.map((it) => `
+          <div class="deferred-item">
+            <div>
+              <div style="color:var(--ink); font-weight:500;">${esc(it.message)}</div>
+              <div class="muted" style="font-size:11px; margin-top:2px;">${esc(it.reason || '心流保护暂缓')} · ${esc((it.queuedAt || '').slice(11, 16))}</div>
+            </div>
+            <span class="kbd">${esc(it.kind)}</span>
+          </div>
+        `).join('');
+      }
+
+      const mem = st.semanticMemory;
+      const semBox = document.getElementById('proSemanticBox');
+      document.getElementById('proConsolTime').textContent = mem && mem.consolidatedAt
+        ? `更新于 ${mem.consolidatedAt.slice(0, 16).replace('T', ' ')}`
+        : '';
+      if (!mem) {
+        semBox.textContent = '尚未完成首次记忆整合，点击右上角「立即整合记忆」即可蒸馏近 14 天行为与成果画像。';
+      } else {
+        const chips = [];
+        for (const h of mem.peakStudyHours || []) chips.push(`高效时段 ${h}:00`);
+        for (const src of mem.topDistractionSources || []) chips.push(`分心源 ${src}`);
+        for (const c of mem.activeLifeContexts || []) chips.push(`节律 ${c}`);
+        semBox.innerHTML = `
+          <div>${esc(mem.briefSummary || '')}</div>
+          ${chips.length ? `<div class="sem-chips">${chips.map((x) => `<span class="sem-chip">${esc(x)}</span>`).join('')}</div>` : ''}
+        `;
+      }
+    }
+
+    window.refreshProactiveState = async () => {
+      try {
+        const st = await api('/api/proactive/state');
+        if (!st || !st.ok) return;
+        PROACTIVE_STATE = st;
+        const pill = document.getElementById('proactivePill');
+        const txt = document.getElementById('proactivePillText');
+        const badge = document.getElementById('proactiveBadge');
+        const ir = st.interruptibility || {};
+        const shielded = ir.allowImmediate === false;
+        if (pill) pill.classList.toggle('shield', shielded);
+        if (txt) txt.textContent = shielded ? '心流保护中' : `主动门控 ${Math.round((ir.score || 0) * 100)}%`;
+        const cnt = Number(st.deferredCount || 0);
+        if (badge) {
+          badge.textContent = String(cnt);
+          badge.classList.toggle('on', cnt > 0);
+        }
+        if (st.lastResumeCard) window.renderResumeCard(st.lastResumeCard);
+        const dlg = document.getElementById('proactiveDlg');
+        if (dlg && dlg.open) renderProactiveModal();
+      } catch (err) {
+        console.warn('[proactive-state]', err);
+      }
+    };
+
+    window.openProactiveModal = async () => {
+      await window.refreshProactiveState();
+      renderProactiveModal();
+      document.getElementById('proactiveDlg')?.showModal();
+    };
+
+    window.consolidateMemoryUi = async () => {
+      const r = await api('/api/proactive/consolidate', { method: 'POST', body: '{}' });
+      if (r && r.ok) {
+        showToast('✦ Sleep-Time 长期认知画像已整合更新');
+        await window.refreshProactiveState();
+      }
+    };
+
+    window.flushDeferredUi = async () => {
+      const r = await api('/api/proactive/flush-deferred', { method: 'POST', body: JSON.stringify({ maxItems: 10 }) });
+      if (r && r.ok) {
+        showToast(`已释放 ${(r.released || []).length} 条延迟通知`);
+        await window.refreshProactiveState();
+      }
+    };
+
+    document.addEventListener('keydown', (ev) => {
+      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'p' || ev.key === 'P')) {
+        ev.preventDefault();
+        window.openProactiveModal();
+      }
+    });
+
     refresh();
     window.loadLearningPath();
+    window.refreshProactiveState();
+    setInterval(window.refreshProactiveState, 30_000);
