@@ -268,6 +268,31 @@
       const s = Math.max(0, Math.floor(sec));
       return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
     }
+    // 顶部通知单槽位管理器：无论何种通知，同一时间严格只显示 1 条
+    let activeToastTimer = null;
+    function mountSingleToast(el, ms = 3600) {
+      const host = document.getElementById('toastHost');
+      if (!host) return null;
+      if (activeToastTimer) {
+        clearTimeout(activeToastTimer);
+        activeToastTimer = null;
+      }
+      host.replaceChildren(el);
+      const schedule = (delay) => {
+        if (activeToastTimer) clearTimeout(activeToastTimer);
+        activeToastTimer = setTimeout(() => {
+          if (el.parentNode === host) el.remove();
+          activeToastTimer = null;
+        }, delay);
+      };
+      schedule(ms);
+      el.addEventListener('mouseenter', () => {
+        if (activeToastTimer) { clearTimeout(activeToastTimer); activeToastTimer = null; }
+      });
+      el.addEventListener('mouseleave', () => { schedule(Math.min(ms, 3000)); });
+      return host;
+    }
+
     function showEvolutionFeedback(pulse) {
       const host = document.getElementById('toastHost');
       if (!host || !pulse.meta?.episodeId) return;
@@ -301,9 +326,7 @@
         controls.appendChild(button);
       }
       el.appendChild(controls);
-      host.appendChild(el);
-      while (host.children.length > 3) host.firstElementChild.remove();
-      setTimeout(() => el.remove(), 30000);
+      mountSingleToast(el, 30000);
     }
     async function sendEvolutionExperience(episodeId, response) {
       try {
@@ -370,23 +393,15 @@
     }
 
     function showToast(text, ms = 3600) {
-      const host = document.getElementById('toastHost');
-      if (!host) return;
-      for (const toast of host.querySelectorAll('.toast-item')) {
-        if (toast.textContent === text) toast.remove();
-      }
       const el = document.createElement('div');
       el.className = 'toast-item';
       el.textContent = text;
-      host.appendChild(el);
-      while (host.children.length > 3) host.firstElementChild.remove();
-      setTimeout(() => el.remove(), ms);
+      mountSingleToast(el, ms);
     }
 
     // 交互式主动智能脉冲 Toast：支持一键反馈（采纳 / 稍后 / 少提醒），实时训练 Contextual Bandit
     function showProactiveToast(pulse) {
-      const host = document.getElementById('toastHost');
-      if (!host || !pulse || !pulse.message) return;
+      if (!pulse || !pulse.message) return;
       const shownAt = Date.now();
       const el = document.createElement('div');
       el.className = 'toast-item';
@@ -433,11 +448,7 @@
         el.appendChild(actions);
       }
 
-      host.appendChild(el);
-      while (host.children.length > 3) host.firstElementChild.remove();
-      let timer = setTimeout(() => el.remove(), 7000);
-      el.addEventListener('mouseenter', () => { clearTimeout(timer); });
-      el.addEventListener('mouseleave', () => { timer = setTimeout(() => el.remove(), 3500); });
+      mountSingleToast(el, 7000);
     }
 
     // 纯 Web Audio 清脆系统双音泛音提示（叮！C5 → G5）
