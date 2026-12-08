@@ -5620,18 +5620,43 @@ function startUi(port) {
       if (rel && !rel.includes('..') && !rel.includes('/') && !rel.includes('\\')) {
         const assetFile = path.join(DIR, 'ui-modules', rel);
         if (existsSync(assetFile)) {
-          const isBin = rel.endsWith('.png') || rel.endsWith('.webp') || rel.endsWith('.jpg') || rel.endsWith('.ico');
+          const isBin = rel.endsWith('.png') || rel.endsWith('.webp') || rel.endsWith('.jpg') || rel.endsWith('.ico') || rel.endsWith('.glb');
           const ct = rel.endsWith('.css')
             ? 'text/css; charset=utf-8'
             : (rel.endsWith('.mjs') || rel.endsWith('.js')
               ? 'application/javascript; charset=utf-8'
-              : (rel.endsWith('.png') ? 'image/png' : (rel.endsWith('.jpg') ? 'image/jpeg' : (rel.endsWith('.webp') ? 'image/webp' : 'application/octet-stream'))));
+              : (rel.endsWith('.glb')
+                ? 'model/gltf-binary'
+                : (rel.endsWith('.png') ? 'image/png' : (rel.endsWith('.jpg') ? 'image/jpeg' : (rel.endsWith('.webp') ? 'image/webp' : 'application/octet-stream')))));
           res.writeHead(200, { 'Content-Type': ct, 'Cache-Control': isBin ? 'public, max-age=3600' : 'no-store' });
           return res.end(isBin ? readFileSync(assetFile) : readFileSync(assetFile, 'utf8'));
         }
       }
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('asset not found');
+    }
+
+    if (url.startsWith('/vendor/three/') && req.method === 'GET') {
+      const rel = url.slice('/vendor/three/'.length);
+      const THREE_VENDOR_MAP = {
+        'three.module.js': path.join(DIR, '..', 'node_modules', 'three', 'build', 'three.module.js'),
+        'three.core.js': path.join(DIR, '..', 'node_modules', 'three', 'build', 'three.core.js'),
+        'loaders/GLTFLoader.js': path.join(DIR, '..', 'node_modules', 'three', 'examples', 'jsm', 'loaders', 'GLTFLoader.js'),
+        'environments/RoomEnvironment.js': path.join(DIR, '..', 'node_modules', 'three', 'examples', 'jsm', 'environments', 'RoomEnvironment.js'),
+        'utils/BufferGeometryUtils.js': path.join(DIR, '..', 'node_modules', 'three', 'examples', 'jsm', 'utils', 'BufferGeometryUtils.js'),
+        'utils/SkeletonUtils.js': path.join(DIR, '..', 'node_modules', 'three', 'examples', 'jsm', 'utils', 'SkeletonUtils.js'),
+      };
+      const vendorFile = THREE_VENDOR_MAP[rel];
+      if (vendorFile && existsSync(vendorFile)) {
+        let code = readFileSync(vendorFile, 'utf8');
+        if (rel.includes('/')) {
+          code = code.replace(/from\s+['"]three['"]/g, "from '/vendor/three/three.module.js'");
+        }
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=86400' });
+        return res.end(code);
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('vendor module not found');
     }
 
     if (url === '/api/growth/dashboard' && req.method === 'GET') {

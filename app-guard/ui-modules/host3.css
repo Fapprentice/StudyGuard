@@ -613,36 +613,26 @@
     #budgetBox.low::after { background: var(--warn); }
     #budgetBox.empty::after { background: #c53030; width: 100%; }
 
-    /* Fullscreen Gilded Crystal Dragon Seal Ceremony (鎏金琉璃龙玺全屏动效，播完即毁零开销) */
-    .seal-3d-canvas {
-      position: fixed; inset: 0; width: 100vw; height: 100vh;
-      z-index: 9997; pointer-events: none;
-    }
-    .seal-3d-imprint {
-      position: fixed; left: 50%; top: 53%; z-index: 9998; pointer-events: none;
-      width: 156px; height: 156px;
+    /* Hybrid Real-Time 3D Gilded Crystal Dragon Seal Ceremony (局部渲染舞台 + 朱红 SVG 方印，播完即毁零开销) */
+    .seal-3d-stage-backdrop {
+      position: fixed; inset: 0; z-index: 9997; pointer-events: none;
       display: grid; place-items: center;
-      font-family: "Songti SC", "STSong", "SimSun", Georgia, serif;
-      font-size: 42px; font-weight: 700; letter-spacing: 0.14em; line-height: 1;
-      padding-left: 0.14em;
-      color: #ff4d3d;
-      background:
-        radial-gradient(circle at 50% 50%, rgba(168, 22, 16, 0.92), rgba(74, 8, 8, 0.96) 72%, rgba(28, 6, 6, 0.98)),
-        linear-gradient(135deg, rgba(255, 220, 140, 0.16), transparent 60%);
-      border: 3px solid #e6c274;
-      border-radius: 12px;
-      box-shadow:
-        inset 0 0 0 5px rgba(24, 14, 10, 0.85),
-        inset 0 0 0 7px rgba(230, 194, 116, 0.82),
-        inset 0 0 28px rgba(255, 62, 42, 0.55),
-        0 0 42px rgba(230, 194, 116, 0.45),
-        0 0 80px rgba(200, 42, 28, 0.42);
-      text-shadow: 0 0 18px rgba(255, 86, 62, 0.95), 0 0 32px rgba(255, 196, 112, 0.5);
+      background: radial-gradient(circle at 50% 52%, rgba(16, 13, 10, 0.56), rgba(6, 7, 11, 0.78) 64%, rgba(3, 4, 7, 0.86));
       opacity: 0;
     }
-    .seal-3d-imprint.gold {
-      color: #ffe29a;
-      text-shadow: 0 0 18px rgba(255, 206, 106, 0.95), 0 0 34px rgba(255, 76, 48, 0.6);
+    .seal-3d-stage-box {
+      position: relative; pointer-events: none;
+      display: grid; place-items: center;
+    }
+    .seal-3d-webgl-canvas {
+      display: block; width: 100%; height: 100%; pointer-events: none;
+    }
+    .seal-3d-svg-imprint {
+      position: absolute; left: 50%; top: 62%;
+      width: 148px; height: 148px;
+      pointer-events: none; opacity: 0;
+      transform: translate(-50%, -50%) scale(1.08);
+      filter: drop-shadow(0 0 18px rgba(217, 56, 41, 0.55)) drop-shadow(0 0 34px rgba(232, 190, 108, 0.25));
     }
 
     /* Chronicle Vertical Scroll Timeline */

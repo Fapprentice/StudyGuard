@@ -83,13 +83,26 @@
           "extension/manifest.json",
           "extension/popup.html",
           "extension/popup.js",
-          "ui-modules/dragon-seal.png",
+          "ui-modules/dragon_seal.glb",
+          "ui-modules/dragon-seal-ceremony.mjs",
           "ui-modules/host3.css",
           "ui-modules/host3-app.js",
           "ui-modules/host3-v31.css",
           "ui-modules/host3-v31.mjs",
           "ui-modules/hud-app.js",
           "ui-modules/qrcode-svg.mjs"
+        ]
+      },
+      {
+        "from": "node_modules/three",
+        "to": "node_modules/three",
+        "filter": [
+          "build/three.module.js",
+          "build/three.core.js",
+          "examples/jsm/loaders/GLTFLoader.js",
+          "examples/jsm/environments/RoomEnvironment.js",
+          "examples/jsm/utils/BufferGeometryUtils.js",
+          "examples/jsm/utils/SkeletonUtils.js"
         ]
       }
     ],
@@ -121,5 +134,8 @@
     "electron": "45.4.1",
     "electron-builder": "^26.18.0",
     "eslint": "^10.16.0"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
   }
 }
