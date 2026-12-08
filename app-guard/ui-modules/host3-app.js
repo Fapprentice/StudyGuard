@@ -1118,16 +1118,29 @@
             hrDot.setAttribute('cy', hy);
             if (hrHalo) { hrHalo.setAttribute('cx', hx); hrHalo.setAttribute('cy', hy); }
           }
-          const astroWrap = document.querySelector('.astrolabe-wrap');
-          if (astroWrap) astroWrap.classList.toggle('in-flow', Boolean(runningSession) || (coh && coh.status === 'deep'));
+          const astroWrap = document.getElementById('astrolabeWrap');
+          const modeLabel = document.getElementById('astrolabeModeLabel');
+          if (astroWrap) {
+            astroWrap.classList.add('mode-auto');
+            astroWrap.classList.remove('mode-manual');
+            astroWrap.classList.toggle('in-flow', Boolean(runningSession) || (coh && coh.status === 'deep'));
+          }
+          if (modeLabel) modeLabel.textContent = (coh && coh.status === 'deep') ? '心流' : '无感';
           if (apPct) apPct.textContent = `${ap.progressPct || 0}%`;
           if (apSub) apSub.textContent = ap.progressPct > 0 ? `距自动结算 ${ap.remainingMin} 分` : `满 ${ap.blockMin} 分自动入账`;
         } else {
+          const astroWrap = document.getElementById('astrolabeWrap');
+          const modeLabel = document.getElementById('astrolabeModeLabel');
+          if (astroWrap) {
+            astroWrap.classList.remove('mode-auto', 'in-flow');
+            astroWrap.classList.add('mode-manual');
+          }
+          if (modeLabel) modeLabel.textContent = '定盘';
           apEl.className = 'pill';
           apEl.textContent = '手动托管模式（点击开启无感托管）';
           if (apArc) apArc.setAttribute('stroke-dashoffset', '201.1');
           if (apPct) apPct.textContent = '手动';
-          if (apSub) apSub.textContent = '当前为手动模式';
+          if (apSub) apSub.textContent = '当前为手动定盘模式';
         }
       }
       const cp = document.getElementById('chronoPill');
@@ -3294,14 +3307,38 @@
       if (e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); window.toggleZenMode(); }
     });
 
+    function playAstrolabeMorph(toAuto) {
+      const wrap = document.getElementById('astrolabeWrap');
+      if (!wrap) return;
+      wrap.classList.toggle('mode-auto', toAuto);
+      wrap.classList.toggle('mode-manual', !toAuto);
+      const modeLabel = document.getElementById('astrolabeModeLabel');
+      const pctEl = document.getElementById('autopilotRingPct');
+      if (modeLabel) modeLabel.textContent = toAuto ? '无感' : '定盘';
+      if (pctEl && !toAuto) pctEl.textContent = '手动';
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const svg = wrap.querySelector('.astrolabe-svg');
+      if (!reduced && svg && typeof svg.animate === 'function') {
+        const dir = toAuto ? 1 : -1;
+        svg.animate([
+          { transform: 'rotate(0deg) scale(1)' },
+          { transform: `rotate(${dir * 28}deg) scale(0.92)` },
+          { transform: `rotate(${dir * 90}deg) scale(1.04)` },
+          { transform: 'rotate(0deg) scale(1)' },
+        ], { duration: 460, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+      }
+      pulseElement(wrap, toAuto ? 'rgba(217, 179, 108, 0.55)' : 'rgba(139, 138, 146, 0.35)');
+    }
+
     document.getElementById('autopilotPill').onclick = async () => {
       const curOn = !(STATE && STATE.profile && STATE.profile.rules && STATE.profile.rules.autopilot === false);
       const next = !curOn;
+      playAstrolabeMorph(next);
       await api('/api/growth/profile', {
         method: 'POST',
         body: JSON.stringify({ rules: { ...(STATE && STATE.profile && STATE.profile.rules || {}), autopilot: next } }),
       });
-      showToast(next ? '已开启全自动无感托管：专注满轮自动结算 EXP 与预算' : '已切换为手动托管模式');
+      showToast(next ? '心流仪已切换「自动星盘」：专注满轮自动结算' : '心流仪已切换「手动定盘」：由你掌控节奏');
       await refresh();
     };
 

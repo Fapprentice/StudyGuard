@@ -120,13 +120,31 @@
     }
     .shell { position: relative; z-index: 1; }
 
-    /* Living Astrolabe 3-ring Instrument */
+    /* Living Astrolabe 3-ring Instrument: Auto (浑天星盘) vs Manual (精密定盘) Morph */
     .astrolabe-wrap {
       position: relative; width: 84px; height: 84px; flex: 0 0 84px; cursor: pointer;
       display: grid; place-items: center;
       transition: transform .3s var(--ease-out);
     }
     .astrolabe-wrap:hover { transform: scale(1.04); }
+    .astrolabe-svg { transform-origin: center; }
+    .astrolabe-auto-rings, .astrolabe-manual-dial, .astrolabe-hour-el, .astrolabe-poles {
+      transform-origin: 44px 44px;
+      transition: opacity .36s var(--ease-out), transform .44s var(--ease-out);
+    }
+    /* 自动形态：星环展开自转，手动定盘收起 */
+    .astrolabe-wrap.mode-auto .astrolabe-auto-rings { opacity: 1; transform: scale(1) rotate(0deg); }
+    .astrolabe-wrap.mode-auto .astrolabe-manual-dial { opacity: 0; transform: scale(0.58) rotate(-45deg); }
+    .astrolabe-wrap.mode-auto .astrolabe-hour-el { opacity: 1; }
+    /* 手动形态：八角定盘与十字准星展开锁定，星环静默退隐 */
+    .astrolabe-wrap.mode-manual .astrolabe-auto-rings { opacity: 0; transform: scale(1.18) rotate(36deg); }
+    .astrolabe-wrap.mode-manual .astrolabe-manual-dial { opacity: 1; transform: scale(1) rotate(0deg); }
+    .astrolabe-wrap.mode-manual .astrolabe-hour-el { opacity: 0.25; }
+    .astrolabe-wrap.mode-manual .astrolabe-orbit,
+    .astrolabe-wrap.mode-manual .astrolabe-orbit-rev { animation-play-state: paused; }
+    .astrolabe-wrap.mode-manual .astrolabe-poles { stroke: var(--ink-2); transform: rotate(45deg); }
+    .astrolabe-wrap.mode-manual .astrolabe-core span { font-size: 13px; color: var(--ink-2); }
+
     .astrolabe-orbit {
       transform-origin: 44px 44px; will-change: transform;
       animation: sgAstrolabeSpin 42s linear infinite;
