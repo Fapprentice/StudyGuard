@@ -1148,7 +1148,7 @@
             return `
               <div style="display:flex; flex-direction:column; align-items:center; gap:5px; padding:8px 4px; border:1px solid ${s.isCurrent ? 'var(--ink)' : 'var(--line)'}; border-radius:8px; background:${isGold ? 'var(--surface-2)' : 'transparent'};" title="${esc(s.label)} ${esc(s.id)}：${s.count} 条成果">
                 <div style="height:60px; display:flex; align-items:flex-end; width:100%; justify-content:center;">
-                  <div style="width:22px; height:${h}px; border-radius:4px 4px 2px 2px; background:${bg}; transition:height .25s;"></div>
+                  <div class="chrono-bar" style="height:${h}px; background:${bg};"></div>
                 </div>
                 <div style="font-size:11.5px; font-weight:${s.isCurrent || isGold ? 600 : 400}; color:var(--ink);">${esc(s.label)}</div>
                 <div style="font-size:10.5px; color:var(--muted);">${esc(s.id)}</div>
@@ -3392,7 +3392,16 @@
             Notification.requestPermission().catch(() => {});
           }
           es = new EventSource('/api/growth/stream');
-          es.onopen = () => { retryMs = 2000; };
+          es.onopen = () => {
+            const wasOffline = document.getElementById('connPill')?.classList.contains('on');
+            document.getElementById('connPill')?.classList.remove('on');
+            retryMs = 2000;
+            if (wasOffline) {
+              showToast('✦ 守护连接已恢复');
+              refresh();
+              window.refreshProactiveState();
+            }
+          };
           es.addEventListener('pulse', (ev) => {
             retryMs = 2000;
             try {
@@ -3429,6 +3438,7 @@
             } catch (err) { console.warn('[host3]', err); }
           });
           es.onerror = () => {
+            document.getElementById('connPill')?.classList.add('on');
             if (es) { try { es.close(); } catch (err) { console.warn('[host3]', err); } es = null; }
             clearTimeout(retryTimer);
             retryTimer = setTimeout(openStream, retryMs);
@@ -3900,6 +3910,16 @@
       const tag = (ev.target && ev.target.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || (ev.target && ev.target.isContentEditable)) return;
       if (document.querySelector('dialog[open]')) return;
+      // 若 FSRS-6 四级回忆评分面板已展开，按 1/2/3/4 直接评分（Anki 级流式体验）
+      const fsrsGrid = document.querySelector('#recallActions .fsrs-grid');
+      if (fsrsGrid && (ev.key === '1' || ev.key === '2' || ev.key === '3' || ev.key === '4')) {
+        const targetBtn = fsrsGrid.querySelector(`.fsrs-btn.r${ev.key}`);
+        if (targetBtn) {
+          ev.preventDefault();
+          targetBtn.click();
+          return;
+        }
+      }
       if (ev.key === '1') window.switchView('today');
       else if (ev.key === '2') window.switchView('growth');
       else if (ev.key === '3') window.switchView('kb');

@@ -564,6 +564,32 @@
     }
     .zen-exit-pill:hover { border-color: var(--gold); color: var(--ink); transform: translateY(-1px); }
     body.zen-mode .zen-exit-pill { display: inline-flex; }
+
+    /* Graceful SSE Reconnect Status Pill */
+    .conn-pill {
+      position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%) translateY(10px); z-index: 9500;
+      display: none; align-items: center; gap: 8px;
+      padding: 7px 14px; border-radius: 999px; font-size: 12px; font-weight: 500;
+      background: rgba(24, 24, 27, 0.94); color: #f6f5f0;
+      border: 1px solid rgba(251, 146, 60, 0.55); box-shadow: var(--shadow-lg);
+      backdrop-filter: blur(8px); opacity: 0;
+      transition: opacity .2s ease, transform .3s var(--spring-snappy), display .2s allow-discrete;
+    }
+    .conn-pill.on { display: inline-flex; opacity: 1; transform: translateX(-50%) translateY(0); }
+    @starting-style {
+      .conn-pill.on { opacity: 0; transform: translateX(-50%) translateY(10px); }
+    }
+    .conn-dot { width: 7px; height: 7px; border-radius: 50%; background: #fb923c; animation: sbPulse 1.2s ease-in-out infinite; }
+
+    /* Spring progress ring & chronobiology bar rise */
+    #autopilotRingArc { transition: stroke-dashoffset .7s var(--spring-gentle), stroke .25s ease; }
+    .chrono-bar {
+      width: 22px; border-radius: 4px 4px 2px 2px;
+      transform-origin: bottom; animation: sgBarRise .48s var(--spring-gentle) both;
+      transition: height .35s var(--spring-gentle), filter .15s ease;
+    }
+    .chrono-bar:hover { filter: brightness(1.15); }
+    @keyframes sgBarRise { from { opacity: 0; transform: scaleY(0.15); } to { opacity: 1; transform: scaleY(1); } }
     @media (max-width: 860px) { body.zen-mode .sidebar { display: flex; } }
 
     .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
