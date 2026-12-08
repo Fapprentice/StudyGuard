@@ -155,7 +155,12 @@
     }
     .astrolabe-wrap:hover .astrolabe-orbit { animation-duration: 14s; }
     .astrolabe-wrap:hover .astrolabe-orbit-rev { animation-duration: 22s; }
+    .astrolabe-wrap:hover .astrolabe-poles { stroke-opacity: 1; }
+    .astrolabe-wrap #astrolabeHourHalo { transform-box: fill-box; transform-origin: center; transition: transform .28s var(--ease-out), fill-opacity .28s ease; }
+    .astrolabe-wrap:hover #astrolabeHourHalo { transform: scale(1.45); fill-opacity: 0.36; }
     .astrolabe-wrap.in-flow .astrolabe-core small { color: var(--ok); }
+    .briefing .pill { transition: transform .18s var(--ease-out), border-color .18s ease, background .18s ease; }
+    .briefing .pill:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--gold) 55%, var(--hairline-strong)); }
     @keyframes sgAstrolabeSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     .astrolabe-core {
       position: absolute; inset: 0; display: flex; flex-direction: column;
@@ -455,18 +460,22 @@
       font-family: var(--mono);
     }
     .side-copilot-cmd {
+      position: relative;
       display: flex;
       align-items: center;
       gap: 5px;
       margin-top: 8px;
-      padding: 5px 2px 3px;
+      padding: 5px 2px 4px;
       border-bottom: 1px solid var(--hairline);
-      transition: border-color .15s ease;
       flex: 0 0 auto;
     }
-    .side-copilot-cmd:focus-within {
-      border-bottom-color: var(--gold);
+    .side-copilot-cmd::after {
+      content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1.5px;
+      background: var(--gold); transform-origin: center; transform: scaleX(0);
+      transition: transform .26s var(--ease-out);
     }
+    .side-copilot-cmd:focus-within::after { transform: scaleX(1); }
+    .side-copilot-cmd:focus-within button#copilotSendBtn { color: var(--gold); }
     .side-copilot-cmd .prompt-glyph {
       font-family: var(--mono);
       font-size: 12px;
@@ -590,10 +599,52 @@
     button.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
     button.ghost:hover { background: rgba(24,24,27,0.05); color: var(--ink); border-color: transparent; }
     button.budget-pill {
+      position: relative; overflow: hidden;
       font-family: var(--mono); font-variant-numeric: tabular-nums;
       font-size: 13px; font-weight: 600; padding: 7px 12px;
       background: var(--surface); border: 1px solid var(--hairline-strong);
       display: inline-flex; align-items: center; gap: 6px;
+    }
+    #budgetBox::after {
+      content: ""; position: absolute; left: 0; bottom: 0; height: 2px;
+      width: var(--level, 0%); background: var(--gold);
+      transition: width .45s var(--ease-out), background .25s ease;
+    }
+    #budgetBox.low::after { background: var(--warn); }
+    #budgetBox.empty::after { background: #c53030; width: 100%; }
+
+    /* Tactile Center Seal Stamp Overlay (按需一次性落印动画) */
+    .seal-overlay-stamp {
+      position: fixed; left: 50%; top: 42%; z-index: 9995; pointer-events: none;
+      font-family: "Songti SC", "STSong", "SimSun", Georgia, serif;
+      font-size: 28px; font-weight: 700; letter-spacing: 0.16em; line-height: 1;
+      padding: 12px 18px 12px 22px; border-radius: 6px;
+      color: #a63228; border: 2.5px solid rgba(166, 50, 40, 0.85);
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      box-shadow: inset 0 0 0 2px rgba(166, 50, 40, 0.22), var(--shadow-md);
+      backdrop-filter: blur(4px);
+    }
+    body.dark-theme .seal-overlay-stamp { color: #e07a68; border-color: rgba(224, 122, 104, 0.85); }
+    .seal-overlay-stamp.gold { color: var(--gold); border-color: var(--gold); box-shadow: inset 0 0 0 2px var(--gold-soft), var(--shadow-md); }
+
+    /* Chronicle Vertical Scroll Timeline */
+    .chronicle-timeline { position: relative; padding-left: 18px; }
+    .chronicle-timeline::before {
+      content: ""; position: absolute; left: 5px; top: 8px; bottom: 8px; width: 1.5px;
+      background: linear-gradient(180deg, var(--gold), var(--hairline-strong));
+    }
+    .chronicle-item {
+      position: relative; padding: 8px 0 10px; border-bottom: 1px solid var(--hairline);
+      font-size: 13px; line-height: 1.5;
+    }
+    .chronicle-item:last-child { border-bottom: none; padding-bottom: 0; }
+    .chronicle-dot {
+      position: absolute; left: -16px; top: 14px; width: 7px; height: 7px; border-radius: 50%;
+      background: var(--surface); border: 1.5px solid var(--gold);
+    }
+    .chronicle-item.milestone .chronicle-dot {
+      width: 8px; height: 8px; border-radius: 1.5px; transform: rotate(45deg);
+      background: var(--gold); border-color: var(--gold);
     }
     .icon-btn {
       padding: 5px 9px; font-size: 12px; border: 1px solid var(--hairline);

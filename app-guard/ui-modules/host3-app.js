@@ -391,6 +391,26 @@
       }, { passive: true });
     })();
 
+    // On-demand Tactile Seal Stamp Overlay (零常驻开销，一次性朱砂/鎏金落印仪式)
+    function showSealStampOverlay(label = '已证', gold = false) {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const el = document.createElement('div');
+      el.className = `seal-overlay-stamp${gold ? ' gold' : ''}`;
+      el.textContent = label;
+      document.body.appendChild(el);
+      if (typeof el.animate === 'function') {
+        const anim = el.animate([
+          { opacity: 0, transform: 'translate(-50%, -50%) scale(1.65) rotate(-14deg)' },
+          { opacity: 0.96, transform: 'translate(-50%, -50%) scale(0.98) rotate(-5deg)', offset: 0.24 },
+          { opacity: 0.94, transform: 'translate(-50%, -50%) scale(1) rotate(-5deg)', offset: 0.72 },
+          { opacity: 0, transform: 'translate(-50%, -56%) scale(0.96) rotate(-4deg)' },
+        ], { duration: 820, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+        anim.onfinish = () => el.remove();
+      } else {
+        setTimeout(() => el.remove(), 700);
+      }
+    }
+
     // Web Animations API (WAAPI) micro-celebration spring pulse (respects prefers-reduced-motion)
     function pulseElement(el, accent = 'rgba(217, 179, 108, 0.55)') {
       if (!el || typeof el.animate !== 'function') return;
@@ -787,11 +807,19 @@
       document.getElementById('vitalPillText').textContent = `${v.label || '未接入体征'}${v.reason ? ' · ' + v.reason : ''}`;
       vitalEl.className = 'pill ' + (v.code === 'optimal' ? 'ok' : (v.code === 'low-energy' || v.code === 'high-stress' ? 'warn' : ''));
 
+      const budgetEl = document.getElementById('budgetBox');
       tweenNumberText(
-        document.getElementById('budgetBox'),
+        budgetEl,
         q.remainMin != null ? Number(q.remainMin) : NaN,
         (v) => `余量 ${v} 分${q.paused ? '（暂停）' : ''}`
       );
+      if (budgetEl && q.remainMin != null) {
+        const cap = Math.max(60, Number(q.monthlyMinutes || q.softCapMin || 180));
+        const ratio = Math.max(0, Math.min(1, Number(q.remainMin) / cap));
+        budgetEl.style.setProperty('--level', `${Math.round(ratio * 100)}%`);
+        budgetEl.classList.toggle('empty', Number(q.remainMin) <= 0);
+        budgetEl.classList.toggle('low', Number(q.remainMin) > 0 && ratio <= 0.2);
+      }
       const coinsVal = Number(STATE.coins) || 0;
       tweenNumberText(document.getElementById('coinsBox'), coinsVal, (v) => `◈ ${v} 币`);
       updateMijiaPill(STATE.mijia);
@@ -1521,15 +1549,20 @@
         </div>`;
       }).join('') || '<div class="muted">暂无进行中的阶段试炼，点右上角「立下试炼」挑战中长期硬骨头。</div>';
 
-      // Chronicle Timeline
+      // Chronicle Timeline (宣纸纵轴时间线)
       const chrs = STATE.chronicle || [];
-      document.getElementById('chronicleList').innerHTML = chrs.map((c) => `
-        <div class="feed-item">
-          <span class="ts">${esc(c.date)}</span>
-          <strong>${esc(c.title)}</strong>
-          ${c.detail ? `<div class="muted">${esc(c.detail)}</div>` : ''}
-        </div>
-      `).join('') || '<div class="muted">完成属性突破或通关阶段试炼后，这里将铭刻你的成长编年史。</div>';
+      document.getElementById('chronicleList').innerHTML = chrs.length
+        ? `<div class="chronicle-timeline">${chrs.map((c) => {
+            const isMile = /突破|通关|进化|铭刻|里程碑/.test(String(c.title || ''));
+            return `
+            <div class="chronicle-item ${isMile ? 'milestone' : ''}">
+              <span class="chronicle-dot" aria-hidden="true"></span>
+              <span class="ts">${esc(c.date)}</span>
+              <strong>${esc(c.title)}</strong>
+              ${c.detail ? `<div class="muted">${esc(c.detail)}</div>` : ''}
+            </div>`;
+          }).join('')}</div>`
+        : '<div class="muted">完成属性突破或通关阶段试炼后，这里将铭刻你的成长编年史。</div>';
 
       // Artifacts
       document.getElementById('artifactList').innerHTML = (STATE.recentArtifacts || []).slice(0, 5).map((a) => {
@@ -2364,6 +2397,7 @@
         const stabText = Number.isFinite(stab) && stab > 0 ? ` · 记忆稳定性 ${stab.toFixed(1)} 天` : '';
         pulseElement(document.getElementById('coinsBox'));
         pulseElement(document.getElementById('budgetBox'));
+        showSealStampOverlay(rating >= 4 ? '破壁' : '已证', rating >= 4);
         showToast(`✦ FSRS-6 已巩固：+${r.rewardExp || 0} EXP${stabText}`);
       }
       await refresh();
@@ -3152,6 +3186,7 @@
       const r = await api('/api/growth/protocols/hit', { method: 'POST', body: JSON.stringify({ id }) });
       if (r && r.ok && !r.alreadyHitToday) {
         playSystemChime();
+        showSealStampOverlay('契成', true);
         showToast(`契约已践行（累计 ${r.protocol.hits} 次）· +${r.rewardExp} 专注力 EXP`);
       }
       await refresh();
