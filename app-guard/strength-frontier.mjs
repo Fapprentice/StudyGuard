@@ -24,6 +24,14 @@ function buildBaselineState(nowMs = Date.now(), ttlDays = 30) {
   };
 }
 
+function parseAiJsonPayload(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  const text = String(raw || '').trim();
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : text;
+  return JSON.parse(candidate);
+}
+
 export function validateFrontierDirections(raw, eraYear) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new TypeError('frontier directions must be a plain object');
@@ -127,7 +135,12 @@ export function createStrengthFrontierStore({ dataDir, aiCall = null, ttlDays = 
     ].filter(Boolean).join('\n');
 
     const aiRaw = await aiCall(prompt);
-    const jsonObj = typeof aiRaw === 'string' ? JSON.parse(aiRaw) : aiRaw;
+    if (aiRaw === null || aiRaw === undefined) {
+      const next = buildBaselineState(nowMs, ttlDays);
+      writePersisted(next);
+      return { ok: true, refreshed: false, reason: 'ai-not-configured', state: getState(nowMs) };
+    }
+    const jsonObj = parseAiJsonPayload(aiRaw);
     const validated = validateFrontierDirections(jsonObj, year);
 
     const base = buildBaselineState(nowMs, ttlDays);

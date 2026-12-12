@@ -190,6 +190,25 @@ test('strength-frontier: fail-fast validation, TTL staleness, AI refresh & malfo
     });
     await assert.rejects(() => badStore.refresh({ nowMs: t0 + 35 * 86_400_000, force: true }), TypeError);
     assert.match(badStore.getState(t0).directions.create.direction, /2027/);
+
+    // Markdown-fenced AI JSON is parsed cleanly; null aiCall falls back to baseline cleanly
+    const fencedStore = createStrengthFrontierStore({
+      dataDir: tmpDir,
+      ttlDays: 30,
+      aiCall: async () => '```json\n{"logic":{"direction":"2027 系统验证与问题定义","why":"验证能力成为核心壁垒"}}\n```',
+    });
+    const fencedRes = await fencedStore.refresh({ nowMs: t0 + 40 * 86_400_000, force: true });
+    assert.equal(fencedRes.refreshed, true);
+    assert.match(fencedRes.state.directions.logic.direction, /2027/);
+
+    const offlineStore = createStrengthFrontierStore({
+      dataDir: tmpDir,
+      ttlDays: 30,
+      aiCall: async () => null,
+    });
+    const offlineRes = await offlineStore.refresh({ nowMs: t0 + 41 * 86_400_000, force: true });
+    assert.equal(offlineRes.ok, true);
+    assert.equal(offlineRes.reason, 'ai-not-configured');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -501,6 +501,23 @@ const PROACTIVE = createProactiveEngine({
 const STRENGTH_FRONTIER = createStrengthFrontierStore({
   dataDir: DATA_DIR,
   ttlDays: 30,
+  aiCall: async (prompt) => {
+    const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
+    if (!mcfg || (!mcfg.local && !mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      return null;
+    }
+    return chatText(mcfg, [
+      {
+        role: 'system',
+        content: '你是面向全年龄用户的时代前沿发展顾问。请严格返回 JSON 对象，不要包含额外解释。',
+      },
+      { role: 'user', content: prompt },
+    ], {
+      maxTokens: 700,
+      temperature: 0.4,
+      timeoutMs: 12000,
+    });
+  },
 });
 const LEARNING_PATH = createLearningPath(DATA_DIR);
 
@@ -5903,6 +5920,13 @@ function startUi(port) {
         recentArtifacts: (dash && dash.recentArtifacts) || [],
         force: Boolean(body && body.force),
       });
+      if (result && result.ok && result.refreshed) {
+        emitSystemPulse({
+          kind: 'frontier-updated',
+          title: '时代前沿方向已更新',
+          body: `已结合 ${result.state.eraYear} 年趋势与你的近期成果完成前沿校准`,
+        });
+      }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(result));
     }
