@@ -245,6 +245,24 @@ export function getStrengthStageIndex(count) {
   return 0;
 }
 
+export function getAutonomyMode(count = 0) {
+  const n = Math.max(0, Number(count) || 0);
+  if (n >= 6) {
+    return {
+      mode: 'autonomous',
+      label: '自主超越',
+      showMicroSteps: false,
+      allowSelfAuthored: true,
+    };
+  }
+  return {
+    mode: 'scaffold',
+    label: '领航助力',
+    showMicroSteps: true,
+    allowSelfAuthored: false,
+  };
+}
+
 export function detectStagePromotion(prevCount, nextCount) {
   const prevBeyond = prevCount >= 20;
   const nextBeyond = nextCount >= 20;
@@ -587,6 +605,8 @@ export function initSimpleMode() {
   let breakTotalSec = 0;
   let lastDashboard = null;
   let lastProactive = null;
+  let dismissedProactiveKind = '';
+  let justFinishedRound = null; // { title, rewardMin } — consent-first break offer
   let autoSettlingQuestId = null;
   let lastAutoArtCount = -1;
   let pollTimer = null;
@@ -973,7 +993,7 @@ export function initSimpleMode() {
         const timerEl = root.querySelector('#simpleCountdown');
         const arcEl = root.querySelector('#simpleFocusArc');
         if (!live || !timerEl) return;
-        // Autonomous auto-settle when countdown reaches 00:00 — zero manual completion click!
+        // Autonomous auto-settle when countdown reaches 00:00 — zero accounting friction, consent-first break!
         if (live.remainSec <= 0 && autoSettlingQuestId !== live.questId) {
           autoSettlingQuestId = live.questId;
           const all = ((lastDashboard && lastDashboard.quests && lastDashboard.quests.main) || [])
@@ -983,7 +1003,8 @@ export function initSimpleMode() {
             .then(() => completeTask(q))
             .then(() => {
               autoSettlingQuestId = null;
-              startBreakTimer(5);
+              justFinishedRound = { title: q.title, rewardMin: Number(q.rewardMin || 15) };
+              render();
             })
             .catch((err) => {
               console.warn('[SimpleMode] auto-settle failed:', err.message);
@@ -1166,13 +1187,25 @@ export function initSimpleMode() {
     }
     const strength = getCurrentStrength();
     const curCount = strength ? (strengthProfile.counts[strength.id] || 0) : 0;
-    const proactiveDecision = computeProactiveDecision(dash, lastProactive, strength, curCount, strengthProfile.highlights);
+    const autonomy = getAutonomyMode(curCount);
+    const rawProactive = computeProactiveDecision(dash, lastProactive, strength, curCount, strengthProfile.highlights);
+    const proactiveDecision = (dismissedProactiveKind && rawProactive.kind === dismissedProactiveKind)
+      ? {
+          kind: 'ready',
+          badge: '✦ 此刻专注',
+          reason: strength
+            ? `已按你的节奏就绪，继续推进「${strength.name}」。`
+            : '一次只做一件事，随时开始。',
+          recommendedDuration: rawProactive.recommendedDuration,
+          autopilotPct: rawProactive.autopilotPct,
+        }
+      : rawProactive;
     if (!userPickedDuration) {
       selectedMinutes = proactiveDecision.recommendedDuration;
     }
     const effectiveMinutes = selectedMinutes || proactiveDecision.recommendedDuration || 25;
     const hasSpeechRec = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-    if (activeSess && !activeFocusSteps.length) {
+    if (activeSess && autonomy.showMicroSteps && !activeFocusSteps.length) {
       prepareActiveFocusSteps(strength);
     }
 
@@ -1240,7 +1273,7 @@ export function initSimpleMode() {
               <span class="simple-ring-sub">沉浸专注</span>
             </div>
           </div>
-          ${activeFocusSteps.length ? `
+          ${autonomy.showMicroSteps && activeFocusSteps.length ? `
             <div class="simple-micro-box simple-focus-steps">
               ${activeFocusSteps.map((st, idx) => `
                 <button type="button" class="simple-micro-step ${st.done ? 'done' : ''}" data-focus-step="${idx}">
@@ -1252,6 +1285,17 @@ export function initSimpleMode() {
           <div class="simple-hero-actions">
             <button type="button" class="simple-btn-primary" data-simple-act="finish-active">✓ 完成本轮</button>
             <button type="button" class="simple-btn-soft" data-simple-act="stop-active">暂停</button>
+          </div>
+        </div>`;
+    } else if (justFinishedRound) {
+      heroHtml = `
+        <div class="simple-hero is-break">
+          <div class="simple-status-badge running">✓ 本轮已自动结算 · +${justFinishedRound.rewardMin} 分钟自由时间</div>
+          <h2 class="simple-hero-title">已完成「${escText(justFinishedRound.title)}」</h2>
+          <p class="simple-hero-tip">建议休息 5 分钟恢复专注力；如果状态正好，也可以直接继续。</p>
+          <div class="simple-hero-actions">
+            <button type="button" class="simple-btn-primary" data-simple-act="start-break-5">🌿 休息 5 分钟</button>
+            <button type="button" class="simple-btn-soft" data-simple-act="dismiss-finished">▶ 趁热再推一轮</button>
           </div>
         </div>`;
     } else {
@@ -1266,13 +1310,17 @@ export function initSimpleMode() {
       const primaryLabel = proactiveDecision.kind === 'suggest-break'
         ? '🌿 立刻休息 5 分钟'
         : (primaryTask ? `▶ 开始专注 ${effectiveMinutes} 分钟` : `▶ 开始优势练习 ${effectiveMinutes} 分钟`);
+      const canDismissCue = proactiveDecision.kind === 'suggest-break' || proactiveDecision.kind === 'resume';
       const autoBarHtml = proactiveDecision.autopilotPct > 0 ? `
         <div class="simple-autopilot-bar" title="后台无感专注正在自动累计，满 100% 将自动入账">
           <div class="simple-autopilot-fill" style="width:${proactiveDecision.autopilotPct}%"></div>
         </div>` : '';
       heroHtml = `
         <div class="simple-hero ${proactiveDecision.kind === 'suggest-break' ? 'is-break' : ''}">
-          <div class="simple-status-badge ${proactiveDecision.kind === 'autopilot-live' || proactiveDecision.kind === 'suggest-break' ? 'running' : ''}">${escText(proactiveDecision.badge)}</div>
+          <div class="simple-badge-row">
+            <div class="simple-status-badge ${proactiveDecision.kind === 'autopilot-live' || proactiveDecision.kind === 'suggest-break' ? 'running' : ''}">${escText(proactiveDecision.badge)}</div>
+            ${canDismissCue ? `<button type="button" class="simple-link-btn" data-dismiss-cue="${proactiveDecision.kind}">暂不需要</button>` : ''}
+          </div>
           <h2 class="simple-hero-title">${escText(heroTitle)}</h2>
           <p class="simple-hero-tip">${escText(heroTip)}</p>
           ${autoBarHtml}
@@ -1334,7 +1382,7 @@ export function initSimpleMode() {
             <div class="simple-strength-active-head">
               ${renderStrengthIconSvg(strength.id, true)}
               <div>
-                <h3>核心优势：${escText(strength.name)}${challenge.isBeyond ? ' <span class="simple-auto-tag">★ 突破边界</span>' : ''}</h3>
+                <h3>核心优势：${escText(strength.name)} <span class="simple-mode-pill">${escText(autonomy.label)}</span>${challenge.isBeyond ? ' <span class="simple-auto-tag">★ 突破边界</span>' : ''}</h3>
                 <p class="simple-card-sub">已累计专注 ${count} 轮 · 当前处于「${escText(challenge.stageLabel)}」阶段</p>
               </div>
             </div>
@@ -1351,13 +1399,23 @@ export function initSimpleMode() {
               </div>
             `).join('')}
           </div>
-          <div class="simple-challenge-box">
-            <div class="simple-challenge-text">
-              <span class="simple-challenge-tag">下一阶段进阶练习</span>
-              <strong>${escText(challenge.goal)}</strong>
-            </div>
-            <button type="button" class="simple-btn-accent" data-simple-act="accept-challenge">开始练习</button>
-          </div>
+          ${autonomy.allowSelfAuthored ? `
+            <div class="simple-challenge-box is-autonomous">
+              <div class="simple-challenge-text">
+                <span class="simple-challenge-tag">自主超越 · 由你立下本轮突破命题</span>
+                <div class="simple-input-row" style="margin-top:6px;">
+                  <input type="text" id="simpleSelfPropInput" class="simple-input" placeholder="${escText(challenge.goal)}" maxlength="80" />
+                  <button type="button" class="simple-btn-accent" data-simple-act="start-self-prop">立题开练</button>
+                </div>
+              </div>
+            </div>` : `
+            <div class="simple-challenge-box">
+              <div class="simple-challenge-text">
+                <span class="simple-challenge-tag">下一阶段进阶练习</span>
+                <strong>${escText(challenge.goal)}</strong>
+              </div>
+              <button type="button" class="simple-btn-accent" data-simple-act="accept-challenge">开始练习</button>
+            </div>`}
           ${hiddenSpark ? `<div class="simple-hidden-spark">补充发现：近期记录显示你在「${escText(hiddenSpark.name)}」同样具备潜力，可随时切换探索。</div>` : ''}
         </div>`;
     }
@@ -1467,6 +1525,13 @@ export function initSimpleMode() {
     const hlTag = target.getAttribute('data-hl-tag');
     if (hlTag) {
       recordHighlightTag(hlTag);
+      return;
+    }
+
+    const dismissCue = target.getAttribute('data-dismiss-cue');
+    if (dismissCue) {
+      dismissedProactiveKind = dismissCue;
+      render();
       return;
     }
 
@@ -1614,7 +1679,31 @@ export function initSimpleMode() {
       pickingStrength = false;
       render();
     } else if (act === 'start-break-5') {
+      justFinishedRound = null;
       startBreakTimer(5);
+    } else if (act === 'dismiss-finished') {
+      justFinishedRound = null;
+      render();
+    } else if (act === 'start-self-prop') {
+      const s = getCurrentStrength();
+      const inp = root.querySelector('#simpleSelfPropInput');
+      const customGoal = inp && inp.value.trim() ? inp.value.trim() : '';
+      if (customGoal && s) {
+        const created = await apiJson('/api/growth/quests', {
+          method: 'POST',
+          body: JSON.stringify({
+            kind: 'main',
+            title: `【${s.name}·自命题】${customGoal}`,
+            estMin: selectedMinutes || 25,
+            rewardMin: 15,
+            rewardExp: 45,
+          }),
+        });
+        const q = created && created.quest;
+        if (q && q.id) await startFocusTask(q, selectedMinutes || 25);
+      } else if (s) {
+        await acceptStrengthChallenge(s);
+      }
     } else if (act === 'stop-break') {
       stopBreakTimer();
     } else if (act === 'export-archive-card') {

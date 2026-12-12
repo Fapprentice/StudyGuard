@@ -7,6 +7,7 @@ import {
   getMicroStepsForStrength,
   buildTranscendenceChallenge,
   detectStagePromotion,
+  getAutonomyMode,
   snapFocusDuration,
   computeProactiveDecision,
 } from './ui-modules/simple-mode.mjs';
@@ -81,4 +82,16 @@ test('simple-mode: computeProactiveDecision autonomously adapts to fatigue, retu
   assert.equal(passive.kind, 'autopilot-live');
   assert.equal(passive.autopilotPct, 68);
   assert.equal(passive.recommendedDuration, 45);
+});
+
+test('simple-mode: getAutonomyMode fades scaffolding as user reaches mastery stages', () => {
+  const early = getAutonomyMode(2);
+  assert.equal(early.mode, 'scaffold');
+  assert.equal(early.showMicroSteps, true);
+  assert.equal(early.allowSelfAuthored, false);
+
+  const master = getAutonomyMode(6);
+  assert.equal(master.mode, 'autonomous');
+  assert.equal(master.showMicroSteps, false);
+  assert.equal(master.allowSelfAuthored, true);
 });

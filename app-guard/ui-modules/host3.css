@@ -1201,6 +1201,18 @@
       height: 100%; border-radius: 999px; background: #2e9e62;
       transition: width .5s ease;
     }
+    .simple-badge-row {
+      display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;
+    }
+    .simple-mode-pill {
+      display: inline-block; vertical-align: middle; margin-left: 4px;
+      padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: var(--bg); border: 1px solid var(--hairline-strong); color: var(--muted);
+    }
+    .simple-challenge-box.is-autonomous {
+      display: block;
+    }
+    .simple-challenge-box.is-autonomous .simple-challenge-text { width: 100%; }
 
     /* Chronicle Vertical Scroll Timeline */
     .chronicle-timeline { position: relative; padding-left: 18px; }
