@@ -36,6 +36,8 @@ import {
   computeAttrLevel,
   fsrsRetention,
   fsrsNextState,
+  fsrs7Retention,
+  evaluateFsrsShadow,
   cosineSimilarity,
   fuseHybridRanking,
   CIRCADIAN_SLOTS,
@@ -223,6 +225,7 @@ export function createGrowthEngine({
         settledSessionIds: Array.isArray(raw.settledSessionIds) ? raw.settledSessionIds.slice(-200) : [],
         verifiedFeynmanPasses: Array.isArray(raw.verifiedFeynmanPasses) ? raw.verifiedFeynmanPasses.slice(-50) : [],
         frictionTags: Array.isArray(raw.frictionTags) ? raw.frictionTags.slice(-200) : [],
+        recallReviewLogs: Array.isArray(raw.recallReviewLogs) ? raw.recallReviewLogs.slice(-1000) : [],
         lastRecallDate: String(raw.lastRecallDate || ''),
         lastNeuralResetDate: String(raw.lastNeuralResetDate || ''),
         autoSettledDate: String(raw.autoSettledDate || today),
@@ -1548,6 +1551,10 @@ export function createGrowthEngine({
     const refMs = Date.parse(art.lastRecalledAt || art.ts || '') || now.getTime();
     const elapsedDays = Math.max(0, (now.getTime() - refMs) / 86400_000);
     const effectiveRating = rating != null ? Number(rating) : (remembered ? 3 : 1);
+    const sameDayCount = elapsedDays < 1 ? (Number(art.sameDayRecallCount) || 0) : 0;
+    const fsrs6Prob = Math.max(0.001, Math.min(0.999, Number(fsrsRetention(elapsedDays, prevS).toFixed(6))));
+    const memoryType = art.projectId ? 'project_practice' : (art.attrId === 'craft' ? 'coding_skill' : (art.attrId === 'logic' ? 'reasoning' : 'concept'));
+    const fsrs7Prob = fsrs7Retention(elapsedDays, prevS, { sameDayCount, memoryType });
     const nextFsrs = fsrsNextState({
       stability: prevS,
       difficulty: prevD,
@@ -1555,6 +1562,21 @@ export function createGrowthEngine({
       rating: effectiveRating,
       sameDay: elapsedDays < 1 && (Number(art.recallCount) || 0) > 0,
     });
+    if (!Array.isArray(q.recallReviewLogs)) q.recallReviewLogs = [];
+    q.recallReviewLogs.push({
+      artifactId: art.id,
+      memoryType,
+      elapsedDays: Math.round(elapsedDays * 1000) / 1000,
+      sameDayCount,
+      stabilityDays: prevS,
+      fsrs6Prob,
+      fsrs7Prob,
+      rating: effectiveRating,
+      actual: effectiveRating >= 2 ? 1 : 0,
+      reviewedAt: now.toISOString(),
+    });
+    if (q.recallReviewLogs.length > 1000) q.recallReviewLogs = q.recallReviewLogs.slice(-1000);
+    art.sameDayRecallCount = art.lastRecalledDate === today ? (Number(art.sameDayRecallCount) || 0) + 1 : 1;
     art.memoryStability = Math.min(180, Math.round(nextFsrs.stability * 10) / 10);
     art.memoryDifficulty = nextFsrs.difficulty;
     art.nextRecallAt = new Date(now.getTime() + nextFsrs.intervalDays * 86400_000).toISOString();
@@ -1814,6 +1836,11 @@ export function createGrowthEngine({
     });
     saveQuests(q);
     return { ok: true, artifact: art, capabilityProof: art.capabilityProof };
+  }
+
+  function getFsrsShadowReport({ minSamples = 20 } = {}) {
+    const q = loadQuests();
+    return evaluateFsrsShadow(Array.isArray(q.recallReviewLogs) ? q.recallReviewLogs : [], { minSamples });
   }
 
   function getCapabilitySummary({ days = 30 } = {}) {
@@ -4041,6 +4068,7 @@ export function createGrowthEngine({
     getGrowthQualitySummary,
     recordDelayedCapabilityCheck,
     getCapabilitySummary,
+    getFsrsShadowReport,
     completeNeuralReset,
     settleAmbientBlock,
     settleGitCommit,

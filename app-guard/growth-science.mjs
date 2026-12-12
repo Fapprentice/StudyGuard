@@ -168,6 +168,124 @@ export function fsrsNextState({
   return { stability: nextStability, difficulty: nextDifficulty, retrievability: Number(r.toFixed(4)), intervalDays };
 }
 
+// StudyGuard 4.8 · FSRS-7 Shadow 并行预测器（11 参数小数时间间隔 + 同日短间隔巩固 + 记忆类型衰减修正）
+export const MEMORY_TYPES = Object.freeze(['concept', 'coding_skill', 'reasoning', 'expression', 'project_practice']);
+const MEMORY_TYPE_DECAY = Object.freeze({
+  concept: 1.0,
+  coding_skill: 0.86,
+  reasoning: 0.9,
+  expression: 0.94,
+  project_practice: 0.82,
+});
+export const FSRS7_DEFAULT_PARAMS = Object.freeze([
+  0.212, 1.293, 2.306, 8.295, 6.413, 0.833, 3.019, 0.001, 1.872, 0.166, 0.796,
+]);
+
+export function fsrs7Retention(
+  daysElapsed,
+  stabilityDays,
+  { sameDayCount = 0, memoryType = 'concept', params = FSRS7_DEFAULT_PARAMS } = {},
+) {
+  if (typeof daysElapsed !== 'number' || !Number.isFinite(daysElapsed) || daysElapsed < 0) {
+    throw new RangeError('daysElapsed must be a non-negative finite number');
+  }
+  if (typeof stabilityDays !== 'number' || !Number.isFinite(stabilityDays) || stabilityDays <= 0) {
+    throw new RangeError('stabilityDays must be a positive finite number');
+  }
+  if (!MEMORY_TYPES.includes(memoryType)) {
+    throw new TypeError(`memoryType must be one of ${MEMORY_TYPES.join(', ')}`);
+  }
+  if (!Array.isArray(params) || params.length < 11) {
+    throw new TypeError('FSRS-7 params must be an array of 11 finite numbers');
+  }
+  const decayBase = Math.max(0.1, Math.min(0.85, Number(params[0]) * MEMORY_TYPE_DECAY[memoryType]));
+  const subDayBoost = daysElapsed < 1 && sameDayCount > 0
+    ? 1 + Math.min(0.45, sameDayCount * Number(params[9]) * 0.65)
+    : 1;
+  const effStability = Math.max(0.25, stabilityDays * subDayBoost);
+  const factor = Math.pow(0.9, -1 / decayBase) - 1;
+  const raw = Math.pow(1 + factor * (daysElapsed / effStability), -decayBase);
+  return Math.max(0.001, Math.min(0.999, Number(raw.toFixed(6))));
+}
+
+// SRS Benchmark 校准指标：Log Loss + RMSE-Bins
+export function computeCalibrationMetrics(samples, { bins = 10 } = {}) {
+  if (!Array.isArray(samples)) throw new TypeError('samples must be an array');
+  if (!Number.isInteger(bins) || bins < 2 || bins > 50) {
+    throw new RangeError('bins must be an integer between 2 and 50');
+  }
+  if (samples.length === 0) return { count: 0, logLoss: null, rmseBins: null };
+  const eps = 1e-6;
+  let logLossSum = 0;
+  const buckets = Array.from({ length: bins }, () => ({ n: 0, pSum: 0, ySum: 0 }));
+
+  for (const s of samples) {
+    if (!s || typeof s !== 'object') throw new TypeError('each sample must be an object');
+    const p = Number(s.prob);
+    const y = Number(s.actual);
+    if (!Number.isFinite(p) || p < 0 || p > 1) throw new RangeError('sample.prob must be in [0, 1]');
+    if (y !== 0 && y !== 1) throw new RangeError('sample.actual must be 0 or 1');
+    const pc = Math.max(eps, Math.min(1 - eps, p));
+    logLossSum += -(y * Math.log(pc) + (1 - y) * Math.log(1 - pc));
+    const bIdx = Math.min(bins - 1, Math.floor(p * bins));
+    buckets[bIdx].n += 1;
+    buckets[bIdx].pSum += p;
+    buckets[bIdx].ySum += y;
+  }
+
+  let weightedSqErr = 0;
+  for (const b of buckets) {
+    if (b.n === 0) continue;
+    const meanP = b.pSum / b.n;
+    const meanY = b.ySum / b.n;
+    weightedSqErr += (b.n / samples.length) * Math.pow(meanP - meanY, 2);
+  }
+  return {
+    count: samples.length,
+    logLoss: Math.round((logLossSum / samples.length) * 10000) / 10000,
+    rmseBins: Math.round(Math.sqrt(weightedSqErr) * 10000) / 10000,
+  };
+}
+
+export function evaluateFsrsShadow(reviewLogs = [], { minSamples = 20 } = {}) {
+  if (!Array.isArray(reviewLogs)) throw new TypeError('reviewLogs must be an array');
+  if (!Number.isInteger(minSamples) || minSamples < 1) {
+    throw new RangeError('minSamples must be a positive integer');
+  }
+  const valid = reviewLogs.filter((r) => r && Number.isFinite(Number(r.fsrs6Prob)) && Number.isFinite(Number(r.fsrs7Prob)) && (r.actual === 0 || r.actual === 1));
+  const fsrs6 = computeCalibrationMetrics(valid.map((r) => ({ prob: Number(r.fsrs6Prob), actual: r.actual })));
+  const fsrs7 = computeCalibrationMetrics(valid.map((r) => ({ prob: Number(r.fsrs7Prob), actual: r.actual })));
+  if (valid.length < minSamples) {
+    return {
+      ok: true,
+      sampleCount: valid.length,
+      minSamples,
+      fsrs6,
+      fsrs7,
+      deltaLogLoss: null,
+      winner: 'insufficient_data',
+      recommendSwitch: false,
+      verdict: `样本不足（已有 ${valid.length} 条真实复习记录，需至少 ${minSamples} 条后再决定是否切换 FSRS-7）`,
+    };
+  }
+  const deltaLogLoss = Math.round((fsrs7.logLoss - fsrs6.logLoss) * 10000) / 10000;
+  const recommendSwitch = deltaLogLoss <= -0.005;
+  const winner = recommendSwitch ? 'fsrs7' : (deltaLogLoss >= 0.005 ? 'fsrs6' : 'tie');
+  return {
+    ok: true,
+    sampleCount: valid.length,
+    minSamples,
+    fsrs6,
+    fsrs7,
+    deltaLogLoss,
+    winner,
+    recommendSwitch,
+    verdict: recommendSwitch
+      ? `FSRS-7 在个人历史数据上 Log Loss 降低 ${Math.abs(deltaLogLoss)}，建议切换`
+      : `FSRS-6 与 FSRS-7 误差接近或 FSRS-6 更优（ΔLogLoss=${deltaLogLoss}），暂保持 FSRS-6`,
+  };
+}
+
 export function cosineSimilarity(vecA, vecB) {
   if (!Array.isArray(vecA) || !Array.isArray(vecB) || vecA.length === 0 || vecA.length !== vecB.length) {
     throw new TypeError('cosineSimilarity requires two non-empty numeric arrays of equal length');

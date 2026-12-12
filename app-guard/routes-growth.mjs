@@ -1,6 +1,7 @@
 ﻿// StudyGuard 4.0 · 成长核心路由模块（从 guard.mjs 拆出）
 import { sendJson } from './http-utils.mjs';
 import { computeAutonomyMetrics } from './autonomy-metrics.mjs';
+import { buildDigitalTwinSnapshot } from './digital-twin.mjs';
 
 let lastCameraCarePulseAt = 0;
 const todayStr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -97,6 +98,21 @@ export async function handleGrowthRoutes(req, res, {
   quotaAudit,
   log,
 }) {
+
+    if (url === '/api/twin/state' && req.method === 'GET') {
+      return sendJson(res, 200, buildDigitalTwinSnapshot({
+        GROWTH,
+        MEMORY_STORE,
+        PROJECTS,
+        WATCH,
+        EVOLUTION,
+        PROACTIVE,
+      }), cors);
+    }
+
+    if (url === '/api/growth/fsrs-shadow' && req.method === 'GET') {
+      return sendJson(res, 200, GROWTH.getFsrsShadowReport(), cors);
+    }
 
     if (url.startsWith('/api/eval/') && EVAL_ENGINE) {
       if (url === '/api/eval/summary' && req.method === 'GET') {
