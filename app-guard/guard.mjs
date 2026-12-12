@@ -975,7 +975,7 @@ setInterval(() => {
       const mainTop = dash.quests && dash.quests.main && dash.quests.main[0];
       if (!dash.activeSession && mainTop && validSec >= 300 && coh.switches30m === 0 && coh.cleanMin >= 5 && nowMs - lastAutoFocusAt >= 60 * 60_000) {
         lastAutoFocusAt = nowMs;
-        const st = GROWTH.startSession(mainTop.id, { validSec });
+        const st = GROWTH.startSession(mainTop.id, { validSec, source: 'automatic' });
         if (st && st.ok) {
           MOBILE.publishQuota().catch(() => {});
           emitSystemPulse('auto_focus', `⚡ 检测到已连续专注 ${coh.cleanMin} 分钟，自动启动主线「${mainTop.title}」倒计时`);

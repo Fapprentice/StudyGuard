@@ -183,6 +183,7 @@ export function createProjectStore({ dataDir, stateDb = null, nowFn = () => new 
     return {
       projectId: active.id,
       title: active.title,
+      milestoneId: activeMs ? activeMs.id : '',
       milestoneTitle: activeMs ? activeMs.title : '',
       milestoneProgress: `${doneMs}/${(active.milestones || []).length}`,
       lastProgress: active.contextCheckpoint.lastProgress || '',

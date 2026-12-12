@@ -215,6 +215,7 @@ export function createGrowthEngine({
         chronicle: Array.isArray(raw.chronicle) ? raw.chronicle.slice(0, 100) : [],
         evolutions: Array.isArray(raw.evolutions) ? raw.evolutions.slice(0, 40) : [],
         protocols: Array.isArray(raw.protocols) ? raw.protocols : defaultQuests(today).protocols,
+        sessionStarts: raw.sessionStarts === undefined ? [] : raw.sessionStarts,
         activeSession: raw.activeSession && typeof raw.activeSession === 'object' ? raw.activeSession : null,
         settledSessionIds: Array.isArray(raw.settledSessionIds) ? raw.settledSessionIds.slice(-200) : [],
         verifiedFeynmanPasses: Array.isArray(raw.verifiedFeynmanPasses) ? raw.verifiedFeynmanPasses.slice(-50) : [],
@@ -685,6 +686,10 @@ export function createGrowthEngine({
     const item = buildQuestItem(input);
     if (typeof input.projectId === 'string' && input.projectId.trim()) {
       item.projectId = input.projectId.trim();
+      if (input.milestoneId !== undefined) {
+        if (typeof input.milestoneId !== 'string') throw new TypeError('milestoneId must be a string');
+        item.milestoneId = input.milestoneId;
+      }
     }
     if (item.kind === 'main') q.main.unshift(item);
     else if (item.kind === 'daily') q.daily.push(item);
@@ -783,7 +788,8 @@ export function createGrowthEngine({
     return true;
   }
 
-  function startSession(questId, { validSec = 0, durationMin } = {}) {
+  function startSession(questId, { validSec = 0, durationMin, source = 'user' } = {}) {
+    if (source !== 'user' && source !== 'automatic') throw new TypeError('invalid session source');
     const q = loadQuests();
     const hit = findQuest(q, questId);
     if (!hit) return { ok: false, error: 'quest not found' };
@@ -806,6 +812,9 @@ export function createGrowthEngine({
       startResumeTarget: String(item.resumeTarget || '').trim(),
       startFileMtimeMs: latestMtimeOfTarget(item.resumeTarget),
     };
+    const cutoff = now.getTime() - 14 * 86_400_000;
+    q.sessionStarts = q.sessionStarts.filter((entry) => Date.parse(entry.startedAt) >= cutoff);
+    q.sessionStarts.push({ sessionId: session.sessionId, startedAt: session.startedAt, source });
     q.activeSession = session;
     saveQuests(q);
     return { ok: true, session };
@@ -1060,6 +1069,8 @@ export function createGrowthEngine({
       questId: item.id,
       questTitle: item.title,
       projectId: item.projectId || '',
+      milestoneId: item.milestoneId || '',
+      sessionId: activeSess ? activeSess.sessionId : '',
       kind: item.kind,
       attrId: item.attrId,
       evidenceType,
@@ -1560,7 +1571,14 @@ export function createGrowthEngine({
       return art.receipt;
     }
     const isPurePassive = Boolean(art && (art.autoSettled || art.evidenceType === 'ambient_auto'));
-    const durationMin = Math.max(0, Number((art && (art.estMin || art.durationMin)) || 0));
+    for (const key of ['validSec', 'durationMin', 'estMin']) {
+      if (art[key] !== undefined && (!Number.isFinite(art[key]) || art[key] < 0)) {
+        throw new RangeError('invalid legacy artifact ' + key);
+      }
+    }
+    // 只有无感结算的 estMin 是已测满的时间块，普通任务的预计时长不算投入。
+    const measuredBlock = art.evidenceType === 'ambient_auto' && art.validSec === undefined && art.estMin !== undefined ? art.estMin : 0;
+    const durationMin = art.durationMin === undefined ? measuredBlock : art.durationMin;
     const hasSubstantiveOutput = !isPurePassive && Boolean(
       art && (
         art.trustTier === 'mastery'
@@ -1573,7 +1591,7 @@ export function createGrowthEngine({
     const receipt = {
       version: 2,
       input: {
-        validSec: Math.max(0, Number((art && art.validSec) || (durationMin * 60))),
+        validSec: art.validSec === undefined ? measuredBlock * 60 : art.validSec,
         durationMin,
       },
       output: {

@@ -170,14 +170,12 @@ export async function handleGrowthRoutes(req, res, {
         const age = nowMs - (Date.parse(a.ts || '') || 0);
         return age > 7 * 86_400_000 && age <= 14 * 86_400_000;
       });
-      const recent14 = verified.filter((a) => nowMs - (Date.parse(a.ts || '') || 0) <= 14 * 86_400_000);
-      const selfInitiated = recent14.filter((a) => !a.autoSettled && a.evidenceType !== 'ambient_auto' && a.sessionSource !== 'auto_started').length;
-      const unforcedCompletions = recent14.filter((a) => {
-        if (a.coerced || a.fromIntervention || a.trustTier === 'self_report') return false;
-        const tier = a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier;
-        if (tier) return tier === 'output' || tier === 'mastery' || tier === 'transfer';
-        return !a.autoSettled && a.evidenceType !== 'ambient_auto';
-      }).length;
+      const starts = (q.sessionStarts === undefined ? [] : q.sessionStarts).filter((entry) => {
+        const age = nowMs - Date.parse(entry.startedAt);
+        return age >= 0 && age <= 14 * 86_400_000;
+      });
+      const voluntary = starts.filter((entry) => entry.source === 'user');
+      const completed = new Set(verified.filter((a) => a.sessionId && a.trustTier !== 'self_report').map((a) => a.sessionId));
       const quietStats = PROACTIVE && typeof PROACTIVE.getQuietStats === 'function' ? PROACTIVE.getQuietStats() : null;
       const evSnap = EVOLUTION && typeof EVOLUTION.getSnapshot === 'function' ? EVOLUTION.getSnapshot() : null;
       const expList = (evSnap && Array.isArray(evSnap.experienceFeedback)) ? evSnap.experienceFeedback : [];
@@ -191,9 +189,9 @@ export async function handleGrowthRoutes(req, res, {
       );
       const prevStageId = (quietStats && quietStats.lastAutonomyStageId) || '';
       const autonomy = computeAutonomyMetrics({
-        totalSessions: recent14.length,
-        selfInitiatedSessions: selfInitiated,
-        unforcedCompletions,
+        totalSessions: starts.length,
+        selfInitiatedSessions: voluntary.length,
+        unforcedCompletions: voluntary.filter((entry) => completed.has(entry.sessionId)).length,
         totalInterventions,
         declinedInterventions: Math.min(declined, totalInterventions),
         recentOutputCount: recent7.filter((a) => {
@@ -209,7 +207,7 @@ export async function handleGrowthRoutes(req, res, {
       if (PROACTIVE && typeof PROACTIVE.setLastAutonomyStageId === 'function' && autonomy.stage && autonomy.stage.id) {
         PROACTIVE.setLastAutonomyStageId(autonomy.stage.id);
       }
-      return sendJson(res, 200, { ok: true, ...autonomy }, cors);
+      return sendJson(res, 200, { ok: true, ...autonomy, restDayActive: quietStats?.restDayDate === todayStr() }, cors);
     }
 
     if (url === '/api/proactive/rest-day' && req.method === 'POST') {
@@ -257,8 +255,8 @@ export async function handleGrowthRoutes(req, res, {
       if (url === '/api/projects' && req.method === 'GET') {
         return sendJson(res, 200, { ...PROJECTS.listProjects(), activeResume: PROJECTS.getActiveResumeContext() }, cors);
       }
-      if (url.startsWith('/api/projects/export') && req.method === 'GET') {
-        const parsed = new URL(url, 'http://127.0.0.1');
+      if (url.split('?')[0] === '/api/projects/export' && req.method === 'GET') {
+        const parsed = new URL(req.url, 'http://127.0.0.1');
         const pid = String(parsed.searchParams.get('id') || '').trim();
         if (!pid) return sendJson(res, 400, { ok: false, error: 'id is required' }, cors);
         const q = GROWTH.loadQuests();
@@ -273,6 +271,18 @@ export async function handleGrowthRoutes(req, res, {
       const body = await readBody(req);
       if (url === '/api/projects' && req.method === 'POST') {
         return sendJson(res, 200, PROJECTS.createProject(body || {}), cors);
+      }
+      if (url === '/api/projects/resume-task' && req.method === 'POST') {
+        const active = PROJECTS.getActiveResumeContext();
+        if (!active || !active.nextConcreteStep || active.projectId !== body?.projectId
+          || active.milestoneId !== body.milestoneId || active.nextConcreteStep !== body.nextConcreteStep) {
+          return sendJson(res, 409, { ok: false, error: '项目进度已变更，请刷新后重试' }, cors);
+        }
+        const { projectId, milestoneId, nextConcreteStep: title } = active;
+        const existing = GROWTH.loadQuests().main.find((task) => task.status === 'active'
+          && task.projectId === projectId && (task.milestoneId || '') === milestoneId && task.title === title);
+        const item = existing || GROWTH.createQuest({ kind: 'main', title, projectId, milestoneId, estMin: body.estMin });
+        return sendJson(res, 200, { ok: true, item }, cors);
       }
       if (url === '/api/projects/checkpoint' && req.method === 'POST') {
         return sendJson(res, 200, PROJECTS.updateCheckpoint(body?.projectId, body || {}), cors);

@@ -173,6 +173,11 @@ async function apiJson(url, opts = {}) {
   return res.json();
 }
 
+export function selectArchiveStrength(discovery, current, corrections) {
+  return [current, discovery.topDiscovered, ...STRENGTH_CATALOG]
+    .find((s) => s && corrections[s.id]?.action !== 'not_my_strength');
+}
+
 export function snapFocusDuration(recommendedMin) {
   const m = Number(recommendedMin);
   if (!Number.isFinite(m) || m <= 0) return 25;
@@ -449,6 +454,7 @@ export function initSimpleMode() {
   let onboardStep = (localStorage.getItem(STORAGE_ONBOARD_KEY) === '1' || strengthProfile.primaryId) ? 0 : 1;
   let qrModal = null; // { loading, uri, configured, copied }
   let archiveModalOpen = false;
+  let archiveSelection = null;
   let menuOpen = false;
   let activeFocusSteps = []; // auto-shown 3 micro-steps during active focus
   let breakUntilMs = 0;
@@ -606,7 +612,7 @@ export function initSimpleMode() {
     if (!lastUndo || lastUndo.tagged) return;
     const list = Array.isArray(strengthProfile.highlights) ? strengthProfile.highlights : [];
     list.unshift({
-      strengthId: lastUndo.strengthId || strengthProfile.primaryId || 'create',
+      strengthId: lastUndo.strengthId || strengthProfile.primaryId,
       title: lastUndo.title || '专注完成',
       tag,
       at: new Date().toISOString(),
@@ -724,7 +730,7 @@ export function initSimpleMode() {
   }
 
   function getCurrentStrength() {
-    if (!strengthProfile.primaryId) return null;
+    if (!strengthProfile.primaryId || strengthCorrections[strengthProfile.primaryId]?.action === 'not_my_strength') return null;
     return STRENGTH_CATALOG.find((s) => s.id === strengthProfile.primaryId) || null;
   }
 
@@ -1066,7 +1072,9 @@ export function initSimpleMode() {
     if (!archiveModalOpen) return '';
     const maxScore = Math.max(1, ...STRENGTH_CATALOG.map((s) => discovery.scores[s.id] || 0));
     const highlights = Array.isArray(strengthProfile.highlights) ? strengthProfile.highlights.slice(0, 6) : [];
-    const primary = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
+    const primary = selectArchiveStrength(discovery, getCurrentStrength(), strengthCorrections);
+    archiveSelection = primary ? { primary, discovery } : null;
+    if (!primary) return '<div class="simple-modal-backdrop"><div class="simple-modal-card" role="dialog">暂无可推荐的优势。可在优势假设中重新确认方向。<button type="button" data-simple-act="close-archive">关闭</button></div></div>';
     const pCount = strengthProfile.counts[primary.id] || 0;
     const frontierDirs = frontierState && frontierState.directions ? frontierState.directions : null;
     const pFrontier = resolveStrengthFrontier(primary, frontierDirs);
@@ -1327,7 +1335,7 @@ export function initSimpleMode() {
           </div>
           <div class="simple-hero-actions">
             <button type="button" class="simple-btn-primary" data-simple-act="${primaryAct}">${escText(primaryLabel)}</button>
-            ${primaryTask && !isBreakCue ? '<button type="button" class="simple-btn-soft" data-simple-act="done-hero">✓ 标记已完成</button>' : ''}
+            ${(primaryTask || activeResumeNow?.nextConcreteStep) && !isBreakCue ? '<button type="button" class="simple-btn-soft" data-simple-act="done-hero">✓ 标记已完成</button>' : ''}
           </div>
         </div>`;
     }
@@ -1558,6 +1566,7 @@ export function initSimpleMode() {
                 <span class="simple-tag-pill is-muted">${doneMs}/${(p.milestones || []).length}</span>
                 <div class="simple-card-sub">${escText((p.contextCheckpoint && p.contextCheckpoint.nextConcreteStep) || (activeMs ? activeMs.title : '已完成全部里程碑'))}</div>
               </div>
+              <button type="button" class="simple-link-btn" data-export-project="${escText(p.id)}">导出作品集</button>
               ${activeMs ? `<button type="button" class="simple-btn-soft" data-proj-ms-pid="${escText(p.id)}" data-proj-ms-mid="${escText(activeMs.id)}">完成当前阶段</button>` : '<span class="simple-tag-pill">已交付</span>'}
             </div>`;
         }).join('') : '<p class="simple-card-sub">还没有长期项目，先立一个你想真正做出来的现实项目吧。</p>'}
@@ -1826,6 +1835,17 @@ export function initSimpleMode() {
       return;
     }
 
+    const exportId = target.getAttribute('data-export-project');
+    if (exportId) {
+      const result = await apiJson('/api/projects/export?id=' + encodeURIComponent(exportId));
+      if (!result.ok) return window.alert(result.error);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([result.markdown], { type: 'text/markdown;charset=utf-8' }));
+      link.download = result.filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      return;
+    }
     const projPid = target.getAttribute('data-proj-ms-pid');
     const projMid = target.getAttribute('data-proj-ms-mid');
     if (projPid && projMid) {
@@ -2024,50 +2044,24 @@ export function initSimpleMode() {
     } else if (act === 'toggle-theme') {
       const btn = document.getElementById('themeBtn');
       if (btn) btn.click();
-    } else if (act === 'start-hero') {
-      const activeResumeNow = projectsState && projectsState.activeResume;
-      const tasksNow = pickTopTasks(lastDashboard);
-      let heroTask = tasksNow[0] || null;
-      if (activeResumeNow && activeResumeNow.nextConcreteStep) {
-        const matched = tasksNow.find((t) => (t.projectId && t.projectId === activeResumeNow.projectId) || t.title === activeResumeNow.nextConcreteStep);
-        if (matched) {
-          heroTask = matched;
-        } else {
-          const created = await apiJson('/api/growth/quests', {
-            method: 'POST',
-            body: JSON.stringify({
-              kind: 'main',
-              title: activeResumeNow.nextConcreteStep,
-              projectId: activeResumeNow.projectId,
-              estMin: selectedMinutes || 25,
-            }),
-          });
-          if (created && created.ok && created.item) heroTask = created.item;
+    } else if (act === 'start-hero' || act === 'done-hero') {
+      const resume = projectsState.activeResume;
+      let heroTask = pickTopTasks(lastDashboard)[0];
+      if (resume && resume.nextConcreteStep) {
+        const { projectId, milestoneId, nextConcreteStep } = resume;
+        const result = await apiJson('/api/projects/resume-task', {
+          method: 'POST',
+          body: JSON.stringify({ projectId, milestoneId, nextConcreteStep, estMin: selectedMinutes }),
+        });
+        if (!result.ok) {
+          window.alert(result.error);
+          await loadAndRender();
+          return;
         }
+        heroTask = result.item;
       }
-      await startFocusTask(heroTask, selectedMinutes || 25);
-    } else if (act === 'done-hero') {
-      const activeResumeNow = projectsState && projectsState.activeResume;
-      const tasksNow = pickTopTasks(lastDashboard);
-      let heroTask = tasksNow[0] || null;
-      if (activeResumeNow && activeResumeNow.nextConcreteStep) {
-        const matched = tasksNow.find((t) => (t.projectId && t.projectId === activeResumeNow.projectId) || t.title === activeResumeNow.nextConcreteStep);
-        if (matched) {
-          heroTask = matched;
-        } else {
-          const created = await apiJson('/api/growth/quests', {
-            method: 'POST',
-            body: JSON.stringify({
-              kind: 'main',
-              title: activeResumeNow.nextConcreteStep,
-              projectId: activeResumeNow.projectId,
-              estMin: selectedMinutes || 25,
-            }),
-          });
-          if (created && created.ok && created.item) heroTask = created.item;
-        }
-      }
-      if (heroTask) await completeTask(heroTask);
+      if (act === 'start-hero') await startFocusTask(heroTask, selectedMinutes || 25);
+      else if (heroTask) await completeTask(heroTask);
     } else if (act === 'finish-active') {
       const activeSess = getActiveSessionInfo(lastDashboard);
       if (activeSess) {
@@ -2150,9 +2144,7 @@ export function initSimpleMode() {
         render();
       }
     } else if (act === 'export-archive-card') {
-      const discovery = analyzeRealStrengths(lastDashboard, strengthProfile);
-      const primary = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
-      exportStrengthCardPng(primary, discovery, strengthProfile);
+      if (archiveSelection) exportStrengthCardPng(archiveSelection.primary, archiveSelection.discovery, strengthProfile);
     } else if (act === 'open-archive') {
       archiveModalOpen = true;
       render();
@@ -2160,10 +2152,8 @@ export function initSimpleMode() {
       archiveModalOpen = false;
       render();
     } else if (act === 'archive-challenge') {
-      const discovery = analyzeRealStrengths(lastDashboard, strengthProfile);
-      const s = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
       archiveModalOpen = false;
-      if (s) await acceptStrengthChallenge(s);
+      if (archiveSelection) await acceptStrengthChallenge(archiveSelection.primary);
     } else if (act === 'accept-challenge') {
       const s = getCurrentStrength();
       if (s) await acceptStrengthChallenge(s);
@@ -2206,11 +2196,12 @@ export function initSimpleMode() {
         await loadAndRender();
       }
     } else if (act === 'toggle-rest-day') {
-      restDayActive = !restDayActive;
-      await apiJson('/api/proactive/rest-day', {
+      const result = await apiJson('/api/proactive/rest-day', {
         method: 'POST',
-        body: JSON.stringify({ enabled: restDayActive }),
+        body: JSON.stringify({ enabled: !restDayActive }),
       });
+      if (!result.ok) return window.alert(result.error);
+      restDayActive = Boolean(result.restDayDate);
       render();
     } else if (act === 'add-project') {
       const inp = root.querySelector('#simpleNewProjectInput');
@@ -2339,11 +2330,18 @@ export function initSimpleMode() {
         }),
       ]);
       if (qs && qs.ok) qualitySummary = qs;
-      if (au && au.ok) autonomyState = au;
+      if (au && au.ok) {
+        autonomyState = au;
+        restDayActive = au.restDayActive;
+      }
       if (pj && pj.ok) projectsState = { projects: pj.projects || [], activeResume: pj.activeResume || null };
       if (mm && mm.ok) memoryState = { items: mm.items || [], neverRecordTopics: mm.neverRecordTopics || [] };
       if (ch && ch.ok && Array.isArray(ch.history)) companionChat = ch.history;
       if (sp && sp.ok && sp.profile) {
+        if (sp.profile.corrections) {
+          strengthCorrections = { ...strengthCorrections, ...sp.profile.corrections };
+          localStorage.setItem(STORAGE_CORRECTIONS_KEY, JSON.stringify(strengthCorrections));
+        }
         if (sp.profile.primaryId) {
           strengthProfile = {
             ...strengthProfile,
@@ -2352,9 +2350,6 @@ export function initSimpleMode() {
             highlights: Array.isArray(sp.profile.highlights) && sp.profile.highlights.length ? sp.profile.highlights : strengthProfile.highlights,
             countedSessionIds: [...new Set([...(strengthProfile.countedSessionIds || []), ...(sp.profile.countedSessionIds || [])])].slice(-200),
           };
-          if (sp.profile.corrections && Object.keys(sp.profile.corrections).length) {
-            strengthCorrections = { ...strengthCorrections, ...sp.profile.corrections };
-          }
           localStorage.setItem(STORAGE_STRENGTH_KEY, JSON.stringify(strengthProfile));
         } else if (!syncedProfileOnce && (strengthProfile.primaryId || Object.keys(strengthProfile.counts || {}).length)) {
           syncedProfileOnce = true;

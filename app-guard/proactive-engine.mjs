@@ -8,6 +8,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { AUTONOMY_STAGES } from './autonomy-metrics.mjs';
 
 const VALID_FEEDBACK_ACTIONS = new Set(['engaged', 'accepted', 'dismissed', 'ignored', 'snoozed']);
 const USER_INITIATED_KINDS = new Set([
@@ -19,7 +20,7 @@ const USER_INITIATED_KINDS = new Set([
   'learning_feedback',
   'task_created',
 ]);
-const DEFAULT_HOURLY_BUDGET = 4;
+
 const MAX_DEFERRED = 20;
 
 function localDateStr(ms) {
@@ -110,7 +111,15 @@ export function createProactiveEngine({
   }
 
   // 1) 可打断性评分（Interruptibility Prediction）+ 注意力预算
+  function currentStage() {
+    if (state.lastAutonomyStageId === '') return AUTONOMY_STAGES[0];
+    const stage = AUTONOMY_STAGES.find((item) => item.id === state.lastAutonomyStageId);
+    if (!stage) throw new RangeError('invalid autonomy stage');
+    return stage;
+  }
+
   function evaluateInterruptibility({
+    autonomyStage = currentStage(),
     kind = 'generic',
     priority = 'normal',
     contextKey = '',
@@ -121,7 +130,7 @@ export function createProactiveEngine({
   } = {}) {
     const hourCutoff = nowMs - 3600_000;
     const recentCount = (state.recentPulseTimes || []).filter((t) => t >= hourCutoff).length;
-    const budgetRemaining = Math.max(0, DEFAULT_HOURLY_BUDGET - recentCount);
+    const budgetRemaining = Math.max(0, autonomyStage.hourlyBudget - recentCount);
 
     let score = 0.72;
     const reasons = [];
@@ -194,8 +203,8 @@ export function createProactiveEngine({
     }
 
     if (arb.decision === 'deliver') {
-      state.recentPulseTimes.push(nowMs);
       if (!userInitiated) {
+        state.recentPulseTimes.push(nowMs);
         state.deliveredInterventions = (Number(state.deliveredInterventions) || 0) + 1;
       }
       saveState();
@@ -282,10 +291,12 @@ export function createProactiveEngine({
     if (Number(state.silenceCooldownUntilMs) > nowMs) {
       return { decision: 'silent', reason: 'consecutive_decline_cooldown' };
     }
-    if (context.autonomyStage && context.autonomyStage.defaultSilent && priority !== 'high') {
+    const autonomyStage = context.autonomyStage === undefined ? currentStage() : context.autonomyStage;
+    if (autonomyStage.defaultSilent && priority !== 'high') {
       return { decision: 'defer', reason: 'advisor_stage_quiet_default' };
     }
     const evalRes = evaluateInterruptibility({
+      autonomyStage,
       kind: candidate.kind,
       priority,
       contextKey: String(context.contextKey || ''),
@@ -576,7 +587,7 @@ export function createProactiveEngine({
       ok: true,
       deferredCount: (state.deferredInbox || []).length,
       deferredInbox: (state.deferredInbox || []).slice(-10),
-      hourlyBudget: DEFAULT_HOURLY_BUDGET,
+      hourlyBudget: currentStage().hourlyBudget,
       recentPulsesInHour: (state.recentPulseTimes || []).filter((t) => t >= nowFn().getTime() - 3600_000).length,
       kindArms: state.kindArms,
       semanticMemory: state.semanticMemory,
@@ -611,7 +622,8 @@ export function createProactiveEngine({
 
   function setLastAutonomyStageId(stageId) {
     const clean = typeof stageId === 'string' ? stageId.trim() : '';
-    if (clean !== (state.lastAutonomyStageId || '')) {
+    if (!AUTONOMY_STAGES.some((stage) => stage.id === clean)) throw new RangeError('invalid autonomy stage');
+    if (clean !== state.lastAutonomyStageId) {
       state.lastAutonomyStageId = clean;
       saveState();
     }

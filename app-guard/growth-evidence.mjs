@@ -285,6 +285,7 @@ export function defaultQuests(today) {
         lastHitDate: '',
       },
     ],
+    sessionStarts: [],
     activeSession: null,
     artifacts: [],
     feed: [],

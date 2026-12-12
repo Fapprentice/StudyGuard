@@ -86,6 +86,7 @@ export function createEvolutionEngine({
       bandits: {}, // { [contextKey]: { [armId]: { alpha, beta, pulls, rewards } } }
       pendingEpisodes: [], // [{ id, contextKey, armId, startedAtMs, baselineStudySec, evaluateAfterMs }]
       settledEpisodes: [],
+      claimedArtifactIds: [],
       delayedEvaluations: [], // 4.2 延迟真实成长评价队列（产出/掌握/迁移）
       experienceFeedback: [],
       lifeContexts: [], // [{ id, label, mode: 'gentle_override'|'sprint'|'note', expiresAtMs, createdAt }]
@@ -365,8 +366,8 @@ export function createEvolutionEngine({
         contextKey: ep.contextKey,
         armId: ep.armId,
         shortTermReward: reward,
-        startedAtMs: ep.startedAtMs || nowMs,
-        evaluateAfterMs: nowMs + 6 * 3600_000,
+        startedAtMs: ep.startedAtMs,
+        evaluateAfterMs: ep.startedAtMs + 6 * 3600_000,
       });
       state.delayedEvaluations = state.delayedEvaluations.slice(-120);
       settled++;
@@ -385,19 +386,19 @@ export function createEvolutionEngine({
       else remain.push(item);
     }
     if (!due.length) return { ok: true, evaluated: 0, rewarded: 0 };
-    state.delayedEvaluations = remain;
-
-    const claimedArtifactIds = new Set();
+    if (hasRealGrowth !== null && typeof hasRealGrowth !== 'function') throw new TypeError('hasRealGrowth must be a function');
+    const claimedArtifactIds = new Set(state.claimedArtifactIds);
+    const artifacts = !hasRealGrowth && GROWTH ? GROWTH.loadQuests().artifacts : [];
+    if (!Array.isArray(artifacts)) throw new TypeError('growth artifacts must be an array');
     const defaultCheck = (entry) => {
-      if (!GROWTH || typeof GROWTH.loadQuests !== 'function') return false;
-      const q = GROWTH.loadQuests();
-      const startMs = Number(entry.startedAtMs || 0);
-      const endMs = Number(entry.evaluateAfterMs || (startMs + 6 * 3600_000));
-      const matched = (q.artifacts || []).find((a) => {
-        if (!a || a.status !== 'verified') return false;
-        if (claimedArtifactIds.has(a.id)) return false;
+      const startMs = entry.startedAtMs;
+      const endMs = startMs + 6 * 3600_000;
+      const matched = artifacts.find((a) => {
+        if (!a || !a.id || a.status !== 'verified' || claimedArtifactIds.has(a.id)) return false;
         const ts = Date.parse(a.ts || '');
         if (!Number.isFinite(ts) || ts < startMs || ts > endMs) return false;
+        // 较近的干预尚未到期时，为它保留窗口重叠的成果。
+        if (remain.some((later) => later.startedAtMs > startMs && later.startedAtMs <= ts)) return false;
         const tier = a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier;
         return tier === 'output' || tier === 'mastery' || tier === 'transfer' || a.trustTier === 'mastery';
       });
@@ -427,6 +428,11 @@ export function createEvolutionEngine({
           : `延迟成长复核未见真实产出 · 温和校准策略 ${entry.armId}`,
         after: { episodeId: entry.episodeId, armId: entry.armId, achieved },
       });
+    }
+    state.delayedEvaluations = remain;
+    // 仅保留仍在成果库中的归因，跨巡检和重启去重。
+    if (!hasRealGrowth && GROWTH) {
+      state.claimedArtifactIds = artifacts.filter((a) => a && claimedArtifactIds.has(a.id)).map((a) => a.id);
     }
     saveState();
     return { ok: true, evaluated: due.length, rewarded };

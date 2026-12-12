@@ -1,3 +1,4 @@
+import { selectArchiveStrength } from './ui-modules/simple-mode.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -301,7 +302,7 @@ test('4.5: autonomy four-stage progression, hysteresis, unified silence gate (fo
       },
     );
     assert.equal(restRes.out.status, 200);
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = JSON.parse(restRes.out.body).restDayDate;
     assert.equal(
       proactive.arbitrateIntervention({ kind: 'nudge' }, { nowMs: Date.parse(`${todayIso}T12:00:00Z`) }).reason,
       'rest_day_respected',
@@ -798,7 +799,7 @@ test('4.5.1 cross-module closure: quiet gatePulse, passive-only growth=0%, delay
       req.headers = { 'content-type': 'application/json' };
       const res = makeMockRes();
       await handleGrowthRoutes(req, res, {
-        url,
+        url: req.url.split('?')[0],
         port: 39100,
         cors: {},
         originOk: () => true,
@@ -818,6 +819,21 @@ test('4.5.1 cross-module closure: quiet gatePulse, passive-only growth=0%, delay
       });
       return { status: res.out.status, body: JSON.parse(res.out.body) };
     };
+
+    const resume = projects.getActiveResumeContext();
+    const resumeTask = (patch = {}) => invokeRoute('POST', '/api/projects/resume-task', { ...resume, estMin: 20, ...patch });
+    assert.equal((await resumeTask({ milestoneId: m0 })).status, 409);
+    assert.equal((await resumeTask({ projectId: 'other' })).status, 409);
+    assert.equal((await resumeTask({ nextConcreteStep: 'obsolete' })).status, 409);
+    growth.createQuest({ title: resume.nextConcreteStep, projectId: pid, milestoneId: m0 });
+    growth.createQuest({ title: resume.nextConcreteStep, projectId: 'other' });
+    assert.throws(() => growth.createQuest({ title: 'bad', projectId: pid, milestoneId: 1 }), TypeError);
+    const resolved = (await resumeTask()).body.item;
+    assert.equal(resolved.projectId, pid);
+    assert.equal(resolved.milestoneId, resume.milestoneId);
+    for (let i = 0; i < 5; i++) growth.createQuest({ title: 'other ' + i });
+    assert.equal((await resumeTask()).body.item.id, resolved.id);
+    assert.equal((await invokeRoute('GET', '/api/projects/export')).status, 400);
 
     // Project-linked quest completion auto-archives into PROJECTS and exports Markdown
     const qProj = growth.createQuest({ kind: 'main', title: '完成个人工具原型核心模块', projectId: pid, estMin: 25 });
@@ -839,6 +855,18 @@ test('4.5.1 cross-module closure: quiet gatePulse, passive-only growth=0%, delay
     assert.ok(autoRes.body.metrics.unforcedCompletionRate < 1);
     assert.equal(proactive.getQuietStats().lastAutonomyStageId, autoRes.body.stage.id);
 
+    assert.equal(autoRes.body.metrics.totalSessions, 0);
+    nowMs = Date.now() - 60_000;
+    assert.throws(() => growth.startSession(qOther.id, { source: 'invalid' }), TypeError);
+    growth.startSession(qOther.id, { source: 'automatic' });
+    growth.clearSession();
+    growth.startSession(qOther.id);
+    growth.completeQuest(qOther.id, { sessionValidSec: 1200, note: '完成了整个章节的错题整理并通过独立测试' });
+    const metrics = (await invokeRoute('GET', '/api/growth/autonomy')).body.metrics;
+    assert.equal(metrics.totalSessions, 2);
+    assert.equal(metrics.selfInitiatedRate, 0.5);
+    assert.equal(metrics.unforcedCompletionRate, 0.5);
+
     // P2-1: Rejected strength is excluded from analyzeRealStrengths top recommendation
     const dashMock = { recentArtifacts: [{ title: '编写自动化代码工具', durationMin: 40 }, { title: '阅读心理学论文', durationMin: 30 }] };
     const rejAnalysis = analyzeRealStrengths(dashMock, { counts: { create: 5, explore: 2 }, highlights: [] }, nowMs, {
@@ -846,6 +874,11 @@ test('4.5.1 cross-module closure: quiet gatePulse, passive-only growth=0%, delay
     });
     assert.equal(rejAnalysis.topDiscovered && rejAnalysis.topDiscovered.id, 'explore');
     assert.notEqual(rejAnalysis.secondary && rejAnalysis.secondary.id, 'create');
+    assert.notEqual(rejAnalysis.secondDiscovered?.id, 'create');
+    const rejected = { id: 'create' };
+    const corrections = { create: { action: 'not_my_strength' } };
+    assert.equal(selectArchiveStrength(rejAnalysis, rejected, corrections).id, 'explore');
+    assert.notEqual(selectArchiveStrength({ topDiscovered: null }, null, corrections).id, 'create');
 
     // Standards: memory-store searchMemories rejects invalid limit with RangeError
     assert.throws(() => memory.searchMemories('test', { limit: 0 }), RangeError);
@@ -855,4 +888,58 @@ test('4.5.1 cross-module closure: quiet gatePulse, passive-only growth=0%, delay
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('one output can reward only one overlapping intervention across separate ticks and restart', (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sg-reward-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const start = Date.now();
+  const hour = 3600_000;
+  const artifact = { id: 'one', ts: new Date(start + 2 * hour).toISOString(), status: 'verified', trustTier: 'mastery' };
+  const open = () => createEvolutionEngine({ dataDir, GROWTH: { loadQuests: () => ({ artifacts: [artifact] }) }, getStudySecToday: () => 0 });
+  const evo = open();
+  for (const nowMs of [start, start + hour]) {
+    evo.selectAction({ nowMs });
+    evo.settlePendingEpisodes(nowMs + 660_000);
+  }
+  const first = evo.settleDelayedGrowthEvaluations({ nowMs: start + 6.5 * hour });
+  const second = open().settleDelayedGrowthEvaluations({ nowMs: start + 7.5 * hour });
+  assert.equal(first.evaluated + second.evaluated, 2);
+  assert.equal(first.rewarded + second.rewarded, 1);
+  assert.equal(second.rewarded, 1);
+  const replay = open();
+  replay.selectAction({ nowMs: start + 1.5 * hour });
+  replay.settlePendingEpisodes(start + 2 * hour);
+  assert.equal(replay.settleDelayedGrowthEvaluations({ nowMs: start + 8 * hour }).rewarded, 0);
+  assert.throws(() => replay.settleDelayedGrowthEvaluations({ nowMs: NaN }), TypeError);
+});
+
+test('saved advisor stage applies to ordinary gatePulse without UI context', (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sg-stage-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const p = createProactiveEngine({ dataDir });
+  assert.throws(() => p.setLastAutonomyStageId('unknown'), RangeError);
+  p.setLastAutonomyStageId('advisor');
+  const restored = createProactiveEngine({ dataDir });
+  assert.equal(restored.snapshot().hourlyBudget, 1);
+  assert.equal(restored.gatePulse('nudge', 'test').reason, 'advisor_stage_quiet_default');
+  assert.equal(restored.gatePulse('session_settled', 'done').delivered, true);
+  assert.equal(restored.evaluateInterruptibility().budgetRemaining, 1);
+});
+
+test('legacy receipt keeps zero valid time and refuses invalid durations', (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sg-legacy-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const g = createGrowthEngine({ dataDir });
+  const q = g.loadQuests();
+  const summary = (patch) => {
+    q.artifacts = [{ id: 'old', status: 'verified', ts: new Date().toISOString(), estMin: 25, ...patch }];
+    writeFileSync(path.join(dataDir, 'quests.json'), JSON.stringify(q));
+    return g.getGrowthQualitySummary();
+  };
+  assert.equal(summary({ validSec: 0 }).counts.unverified, 1);
+  assert.equal(summary({}).counts.unverified, 1);
+  assert.equal(summary({ autoSettled: true }).counts.unverified, 1);
+  assert.equal(summary({ evidenceType: 'ambient_auto' }).counts.input_only, 1);
+  for (const key of ['estMin', 'validSec', 'durationMin']) assert.throws(() => summary({ [key]: -1 }), RangeError);
 });
