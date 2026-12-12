@@ -84,6 +84,7 @@
           "extension/popup.html",
           "extension/popup.js",
           "ui-modules/astrolabe-ceremony.mjs",
+          "ui-modules/simple-mode.mjs",
           "ui-modules/host3.css",
           "ui-modules/host3-app.js",
           "ui-modules/host3-v31.css",
