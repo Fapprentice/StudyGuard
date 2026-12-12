@@ -1,6 +1,10 @@
+import { renderQrSvg } from '/assets/qrcode-svg.mjs';
+
 const STORAGE_MODE_KEY = 'sg_ui_mode_v4';
 const STORAGE_STRENGTH_KEY = 'sg_strength_profile_v1';
 const STORAGE_VOICE_KEY = 'sg_simple_voice_v1';
+const STORAGE_ONBOARD_KEY = 'sg_simple_onboard_v1';
+const STORAGE_DURATION_KEY = 'sg_simple_duration_v1';
 
 const STRENGTH_KEYWORDS = Object.freeze({
   create: ['代码', '程序', '开发', '制作', '手工', '积木', '作品', '搭建', '设计', '工程', '项目', '修', '造', 'craft', 'build'],
@@ -14,74 +18,74 @@ const STRENGTH_KEYWORDS = Object.freeze({
 export const STRENGTH_CATALOG = Object.freeze([
   {
     id: 'create',
-    name: '动手创造',
-    tagline: '喜欢做小东西、搭积木、写程序或亲手做出作品',
-    quickIdeas: ['亲手做完一个小作品', '给作品加一个新点子'],
+    name: '创造与构建',
+    tagline: '动手制作、搭建模型、写代码或亲手完成作品',
+    quickIdeas: ['完成一个小型作品雏形', '为现有作品优化一个细节'],
     ladder: [
-      { stage: '萌芽', goal: '安静动手 15 分钟，完成一个小作品雏形' },
-      { stage: '拿手', goal: '在作品里加入 1 个完全属于自己的小创意' },
-      { stage: '出众', goal: '把做法讲给别人听，或整理成步骤清单' },
-      { stage: '超越', goal: '独立挑战一个比平时难一点的完整作品' },
+      { stage: '萌芽', goal: '专注投入一轮，完成一个小作品的基础雏形' },
+      { stage: '拿手', goal: '在作品里加入 1 处完全原创的设计或改动' },
+      { stage: '出众', goal: '梳理完整步骤，让别人也能照着复现' },
+      { stage: '超越', goal: '独立挑战一个高于当前难度的完整作品' },
     ],
   },
   {
     id: 'logic',
-    name: '动脑解谜',
-    tagline: '喜欢算数、推理、找规律、把难题一步步拆开',
-    quickIdeas: ['独立解开一道难题', '把易错规律整理出来'],
+    name: '思考与解题',
+    tagline: '数学、推理、找规律，把复杂问题一步步拆开',
+    quickIdeas: ['独立攻克一道核心难题', '整理今日错题与规律'],
     ladder: [
-      { stage: '萌芽', goal: '专注 15 分钟，独立想通 1 道卡住的题' },
-      { stage: '拿手', goal: '用第二种不同的方法再解一遍同一道题' },
-      { stage: '出众', goal: '用自己的话写出 3 句解题小口诀' },
-      { stage: '超越', goal: '自己设计一道类似的新题目去考别人' },
+      { stage: '萌芽', goal: '专注一轮，独立想通 1 个卡住的关键问题' },
+      { stage: '拿手', goal: '尝试用第二种不同思路重新验证同一问题' },
+      { stage: '出众', goal: '把解题规律浓缩成 3 句清晰的方法要点' },
+      { stage: '超越', goal: '自己设计一道变式题或新案例来检验掌握度' },
     ],
   },
   {
     id: 'visual',
-    name: '画画设计',
-    tagline: '喜欢涂鸦、配色、排版、用画面表达心里的想法',
-    quickIdeas: ['画一幅今天最想画的图', '尝试一种新的配色搭配'],
+    name: '视觉与设计',
+    tagline: '绘画、配色、排版、摄影，用画面准确表达想法',
+    quickIdeas: ['完成一幅主题视觉练习', '打磨一组配色或构图'],
     ladder: [
-      { stage: '萌芽', goal: '专注 15 分钟，完整画完一张喜欢的小画' },
-      { stage: '拿手', goal: '刻意练习一个细节（光影、线条或配色）' },
-      { stage: '出众', goal: '围绕同一个主题连续创作第 2 张系列作品' },
-      { stage: '超越', goal: '挑出最满意的画，做成一张展示封面' },
+      { stage: '萌芽', goal: '专注一轮，完整画完或排好一份基础作品' },
+      { stage: '拿手', goal: '刻意打磨一个细节（光影、比例或层次）' },
+      { stage: '出众', goal: '围绕同一风格完成第 2 件系列化作品' },
+      { stage: '超越', goal: '挑出代表作，整理成一份可展示的作品集' },
     ],
   },
   {
     id: 'express',
-    name: '表达写作',
-    tagline: '喜欢讲故事、写日记、聊天分享、把想法说清楚',
-    quickIdeas: ['写下今天最有趣的一件事', '用 3 句话讲清一个道理'],
+    name: '表达与写作',
+    tagline: '写作、讲故事、复盘或演讲，把观点讲得清晰动人',
+    quickIdeas: ['用 3 句话写清今天的核心收获', '完成一段清晰的结构化表达'],
     ladder: [
-      { stage: '萌芽', goal: '用 3 句大白话写下今天最有意思的发现' },
-      { stage: '拿手', goal: '给这段文字加上 1 个生动的例子或比喻' },
-      { stage: '出众', goal: '大声流畅地讲一遍，让听的人一听就懂' },
-      { stage: '超越', goal: '写一篇可以帮到别人的清晰小指南' },
+      { stage: '萌芽', goal: '用 3 句简洁的话记录今天最有价值的发现' },
+      { stage: '拿手', goal: '为这段表达补充 1 个具体例子或类比' },
+      { stage: '出众', goal: '流畅复述或改写，让陌生人一眼看懂' },
+      { stage: '超越', goal: '沉淀出一篇可以真正帮到他人的清晰指南' },
     ],
   },
   {
     id: 'explore',
-    name: '阅读探索',
-    tagline: '喜欢看书、问为什么、查资料、发现世界的新秘密',
-    quickIdeas: ['安静看书 15 分钟', '弄懂一个好奇的问题'],
+    name: '阅读与探索',
+    tagline: '阅读、查资料、研究新领域，持续发现底层规律',
+    quickIdeas: ['专注阅读 15 分钟并记下要点', '查清一个一直好奇的问题'],
     ladder: [
-      { stage: '萌芽', goal: '安静阅读 15 分钟，记住 1 个最棒的新知识' },
-      { stage: '拿手', goal: '针对刚看的内容，提出 1 个「为什么」并查出答案' },
-      { stage: '出众', goal: '把学到的知识画成一张简单的关系小图' },
-      { stage: '超越', goal: '把新知识和生活联系起来，写出自己的新看法' },
+      { stage: '萌芽', goal: '安静阅读一轮，提炼出 1 个最核心的新认知' },
+      { stage: '拿手', goal: '针对刚读的内容追问 1 个「为什么」并求证' },
+      { stage: '出众', goal: '把零散知识整理成一张简明的结构导图' },
+      { stage: '超越', goal: '结合现实场景，提出属于自己的独立见解' },
     ],
   },
   {
     id: 'body',
-    name: '运动活力',
-    tagline: '喜欢奔跑、跳绳、打球、享受身体越来越有力量',
-    quickIdeas: ['快乐运动 15 分钟', '练习一个新动作'],
+    name: '体能与活力',
+    tagline: '跑步、球类、力量训练与规律作息，保持充沛状态',
+    quickIdeas: ['专注运动 15 分钟激活状态', '按时休整并保证规律睡眠'],
     ladder: [
-      { stage: '萌芽', goal: '开开心心运动 15 分钟，让身体微微出汗' },
-      { stage: '拿手', goal: '比上一次多坚持 2 分钟，或多做 5 个' },
-      { stage: '出众', goal: '专注打磨 1 个标准动作，做到又稳又轻松' },
-      { stage: '超越', goal: '刷新一次属于自己的最好成绩记录' },
+      { stage: '萌芽', goal: '专注运动一轮，让身体充分热身与激活' },
+      { stage: '拿手', goal: '在动作标准的前提下，比上次略微提升一点' },
+      { stage: '出众', goal: '刻意打磨 1 个核心动作的节奏与稳定性' },
+      { stage: '超越', goal: '稳定保持节奏，刷新一次个人最佳记录' },
     ],
   },
 ]);
@@ -133,26 +137,26 @@ function playGentleChime() {
   }
 }
 
+function speakNotice(text) {
+  if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(String(text || ''));
+    utter.lang = 'zh-CN';
+    utter.rate = 1.0;
+    utter.pitch = 1.0;
+    window.speechSynthesis.speak(utter);
+  } catch (err) {
+    console.warn('[SimpleMode] speech skipped:', err.message);
+  }
+}
+
 async function apiJson(url, opts = {}) {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
     ...opts,
   });
   return res.json();
-}
-
-function speakEncouragement(text) {
-  if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
-  try {
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(String(text || ''));
-    utter.lang = 'zh-CN';
-    utter.rate = 1.02;
-    utter.pitch = 1.06;
-    window.speechSynthesis.speak(utter);
-  } catch (err) {
-    console.warn('[SimpleMode] speech skipped:', err.message);
-  }
 }
 
 function analyzeRealStrengths(dash, strengthProfile) {
@@ -220,7 +224,12 @@ export function initSimpleMode() {
   let activeRecognizer = null;
   let strengthProfile = readStrengthProfile();
   let pickingStrength = false;
-  let selectedMinutes = 15;
+  let selectedMinutes = Number(localStorage.getItem(STORAGE_DURATION_KEY)) || 25;
+  if (![15, 25, 45].includes(selectedMinutes)) selectedMinutes = 25;
+
+  // 3-step welcome guide (only shown on first run if no strength chosen yet, or manually opened)
+  let onboardStep = (localStorage.getItem(STORAGE_ONBOARD_KEY) === '1' || strengthProfile.primaryId) ? 0 : 1;
+  let qrModal = null; // { loading, uri, configured, copied }
   let lastDashboard = null;
   let tickTimer = null;
   let undoTimer = null;
@@ -229,18 +238,17 @@ export function initSimpleMode() {
   const root = document.createElement('section');
   root.id = 'simpleModeRoot';
   root.className = 'simple-shell';
-  root.setAttribute('aria-label', '极简成长主界面');
+  root.setAttribute('aria-label', '极简专注与优势界面');
   document.body.insertBefore(root, document.body.firstChild);
 
-  // Add a clean "返回简单模式" button inside Pro Mode topbar
   const proTopRight = document.querySelector('.topbar-right');
   if (proTopRight && !document.getElementById('enterSimpleModeBtn')) {
     const backBtn = document.createElement('button');
     backBtn.id = 'enterSimpleModeBtn';
     backBtn.type = 'button';
     backBtn.className = 'ghost';
-    backBtn.textContent = '✦ 简单模式';
-    backBtn.title = '切换回零门槛极简界面';
+    backBtn.textContent = '✦ 简洁模式';
+    backBtn.title = '切换回简洁主界面';
     backBtn.addEventListener('click', () => setMode('simple'));
     proTopRight.insertBefore(backBtn, proTopRight.firstChild);
   }
@@ -265,14 +273,27 @@ export function initSimpleMode() {
   function triggerCelebration(label, subtitle, spokenText) {
     playGentleChime();
     if (voiceOn && spokenText) {
-      speakEncouragement(spokenText);
+      speakNotice(spokenText);
     }
     if (window.StudyGuardAstrolabeCeremony && typeof window.StudyGuardAstrolabeCeremony.play === 'function') {
       window.StudyGuardAstrolabeCeremony.play({ label, subtitle });
     }
   }
 
-  function startVoiceTaskCapture() {
+  function showUndoNotice(message, artifactId) {
+    if (undoTimer) {
+      clearTimeout(undoTimer);
+      undoTimer = null;
+    }
+    lastUndo = { message, artifactId };
+    render();
+    undoTimer = setTimeout(() => {
+      lastUndo = null;
+      render();
+    }, 6000);
+  }
+
+  function startVoiceTaskCapture(onText) {
     const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Rec) return;
     if (listening && activeRecognizer) {
@@ -295,7 +316,8 @@ export function initSimpleMode() {
         listening = false;
         activeRecognizer = null;
         if (transcript && transcript.trim()) {
-          await addSimpleTask(transcript.trim());
+          if (onText) await onText(transcript.trim());
+          else await addSimpleTask(transcript.trim());
         } else {
           render();
         }
@@ -321,19 +343,6 @@ export function initSimpleMode() {
     }
   }
 
-  function showUndoNotice(message, artifactId) {
-    if (undoTimer) {
-      clearTimeout(undoTimer);
-      undoTimer = null;
-    }
-    lastUndo = { message, artifactId };
-    render();
-    undoTimer = setTimeout(() => {
-      lastUndo = null;
-      render();
-    }, 6000);
-  }
-
   function getActiveSessionInfo(dash) {
     const sess = dash && dash.activeSession;
     if (!sess || !sess.questId || !sess.startedAt) return null;
@@ -344,7 +353,7 @@ export function initSimpleMode() {
     const pct = Math.min(100, Math.round((elapsedSec / (durationMin * 60)) * 100));
     return {
       questId: sess.questId,
-      title: sess.title || '专注这一件事',
+      title: sess.title || '当前专注',
       durationMin,
       remainSec,
       pct,
@@ -362,8 +371,7 @@ export function initSimpleMode() {
     const daily = (dash && dash.quests && dash.quests.daily) || [];
     const activeMain = main.filter((q) => !q.doneToday);
     const activeDaily = daily.filter((q) => !q.doneToday);
-    const merged = [...activeMain, ...activeDaily];
-    return merged.slice(0, 4);
+    return [...activeMain, ...activeDaily].slice(0, 4);
   }
 
   function getCurrentStrength() {
@@ -378,7 +386,7 @@ export function initSimpleMode() {
         method: 'POST',
         body: JSON.stringify({
           kind: 'main',
-          title: '专注做好眼前这一件事',
+          title: '专注完成眼前这一件事',
           estMin: minutes,
           rewardMin: 15,
           rewardExp: 30,
@@ -411,13 +419,13 @@ export function initSimpleMode() {
       saveStrengthProfile(strengthProfile);
     }
     const rewardMin = Number(quest.rewardMin || 15);
-    const strengthNote = curStrength ? ` · 「${curStrength.name}」更强了` : '';
+    const strengthNote = curStrength ? ` · ${curStrength.name} +1` : '';
     const spoken = curStrength
-      ? `太棒了！你完成了${quest.title}，你的${curStrength.name}又变强了，奖励你${rewardMin}分钟自由时间！`
-      : `太棒了！你完成了${quest.title}，奖励你${rewardMin}分钟自由时间！`;
+      ? `已完成${quest.title}，${curStrength.name}再进一步，增加${rewardMin}分钟自由时间。`
+      : `已完成${quest.title}，增加${rewardMin}分钟自由时间。`;
     triggerCelebration('破壁', curStrength ? `${curStrength.name} · +1` : 'ORDER · ALIGNED', spoken);
     const artId = res && res.artifact && res.artifact.id ? res.artifact.id : null;
-    showUndoNotice(`太棒了！完成「${quest.title}」+${rewardMin} 分钟可玩时间${strengthNote}`, artId);
+    showUndoNotice(`已完成「${quest.title}」· +${rewardMin} 分钟自由时间${strengthNote}`, artId);
     await loadAndRender();
   }
 
@@ -479,6 +487,26 @@ export function initSimpleMode() {
     await loadAndRender();
   }
 
+  async function openQrSyncModal() {
+    qrModal = { loading: true, uri: '', configured: false, copied: false };
+    render();
+    try {
+      const pair = await apiJson('/api/growth/pairing');
+      const uri = (pair && pair.pairUri) ? String(pair.pairUri) : window.location.href;
+      qrModal = { loading: false, uri, configured: Boolean(pair && pair.configured), copied: false };
+    } catch (err) {
+      console.warn('[SimpleMode] pairing load failed:', err.message);
+      qrModal = { loading: false, uri: window.location.href, configured: false, copied: false };
+    }
+    render();
+  }
+
+  function finishOnboarding() {
+    onboardStep = 0;
+    localStorage.setItem(STORAGE_ONBOARD_KEY, '1');
+    render();
+  }
+
   function syncCountdownTimer() {
     if (tickTimer) {
       clearInterval(tickTimer);
@@ -502,6 +530,102 @@ export function initSimpleMode() {
     }
   }
 
+  function renderOnboarding(discovery, hasSpeechRec) {
+    const chosen = getCurrentStrength();
+    const stepDots = [1, 2, 3].map((n) => `<span class="simple-ob-dot ${onboardStep >= n ? 'on' : ''}"></span>`).join('');
+    let bodyHtml = '';
+
+    if (onboardStep === 1) {
+      const tip = discovery.topDiscovered
+        ? `根据近期记录，你在「${discovery.topDiscovered.name}」投入较多，已为你标出。`
+        : '选一个你最容易投入、最想持续精进的方向，随时可以更换。';
+      bodyHtml = `
+        <h2 class="simple-hero-title">哪一类事情，最容易让你进入状态？</h2>
+        <p class="simple-hero-tip">${escText(tip)}</p>
+        <div class="simple-strength-grid">
+          ${STRENGTH_CATALOG.map((s) => {
+            const isAutoTop = discovery.topDiscovered && discovery.topDiscovered.id === s.id;
+            return `
+            <button type="button" class="simple-strength-tile ${chosen && chosen.id === s.id ? 'selected' : ''} ${isAutoTop ? 'recommended' : ''}" data-ob-strength="${s.id}">
+              <div class="simple-strength-tile-top">
+                <strong>${escText(s.name)}</strong>
+                ${isAutoTop ? '<span class="simple-auto-tag">★ 发现潜力</span>' : ''}
+              </div>
+              <span>${escText(s.tagline)}</span>
+            </button>`;
+          }).join('')}
+        </div>`;
+    } else if (onboardStep === 2) {
+      const options = [
+        { min: 15, title: '15 分钟 · 轻量起步', desc: '快速进入状态，适合短时练习与轻松启动' },
+        { min: 25, title: '25 分钟 · 经典节奏', desc: '专注与休息平衡，适合绝大多数日常事项' },
+        { min: 45, title: '45 分钟 · 深度投入', desc: '适合复杂创作、解题与深度学习' },
+      ];
+      bodyHtml = `
+        <h2 class="simple-hero-title">选择你习惯的单轮专注时长</h2>
+        <p class="simple-hero-tip">之后在主界面随时可以一键切换。</p>
+        <div class="simple-ob-rhythm-list">
+          ${options.map((o) => `
+            <button type="button" class="simple-strength-tile ${selectedMinutes === o.min ? 'selected' : ''}" data-ob-dur="${o.min}">
+              <strong>${escText(o.title)}</strong>
+              <span>${escText(o.desc)}</span>
+            </button>
+          `).join('')}
+        </div>`;
+    } else {
+      const ideas = chosen ? chosen.quickIdeas : ['专注阅读 15 分钟', '推进今天最重要的一件事'];
+      bodyHtml = `
+        <h2 class="simple-hero-title">定下今天的第一件小事</h2>
+        <p class="simple-hero-tip">直接点选下方建议，或输入/说出你的目标即可开始。</p>
+        <div class="simple-chip-row" style="justify-content:center;">
+          ${ideas.map((idea) => `
+            <button type="button" class="simple-idea-chip" data-ob-idea="${escText(idea)}">▶ ${escText(idea)}</button>
+          `).join('')}
+        </div>
+        <div class="simple-input-row" style="width:min(460px, 100%);">
+          <input type="text" id="simpleObInput" class="simple-input" placeholder="输入第一件事，回车开始…" maxlength="60" />
+          ${hasSpeechRec ? `<button type="button" class="simple-btn-soft ${listening ? 'is-listening' : ''}" data-simple-act="ob-voice">${listening ? '正在听…' : '🎤 说话'}</button>` : ''}
+          <button type="button" class="simple-btn-primary" data-simple-act="ob-finish">开始</button>
+        </div>`;
+    }
+
+    return `
+      <div class="simple-card simple-onboard-card">
+        <div class="simple-ob-top">
+          <div class="simple-ob-steps">${stepDots}<span class="simple-ob-label">第 ${onboardStep} / 3 步</span></div>
+          <button type="button" class="simple-link-btn" data-simple-act="ob-skip">跳过引导</button>
+        </div>
+        <div class="simple-ob-body">${bodyHtml}</div>
+      </div>`;
+  }
+
+  function renderQrOverlay() {
+    if (!qrModal) return '';
+    const svgMarkup = qrModal.loading
+      ? '<div class="simple-empty">正在生成连接二维码…</div>'
+      : `<div class="simple-qr-frame">${renderQrSvg(qrModal.uri, { pixelSize: 204, fg: '#18181b', bg: '#ffffff' })}</div>`;
+    const note = qrModal.configured
+      ? '用手机端扫码即可同步专注进度与自由时间，无需手动填写端口或密钥。'
+      : '同一 Wi-Fi 下手机扫码可直接打开本页；若需跨网同步，可在专业版开启远程中继。';
+    return `
+      <div class="simple-modal-backdrop" data-simple-act="close-qr">
+        <div class="simple-modal-card" role="dialog" aria-modal="true" aria-label="连接手机">
+          <div class="simple-card-head">
+            <div>
+              <h3>连接手机</h3>
+              <p class="simple-card-sub">${escText(note)}</p>
+            </div>
+            <button type="button" class="simple-link-btn" data-simple-act="close-qr">关闭</button>
+          </div>
+          ${svgMarkup}
+          <div class="simple-hero-actions">
+            <button type="button" class="simple-btn-soft" data-simple-act="copy-qr">${qrModal.copied ? '已复制连接码' : '复制连接码'}</button>
+            <button type="button" class="simple-btn-primary" data-simple-act="close-qr">完成</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
   function render() {
     if (mode !== 'simple') return;
     const dash = lastDashboard || {};
@@ -513,39 +637,60 @@ export function initSimpleMode() {
     const discovery = analyzeRealStrengths(dash, strengthProfile);
     const hasSpeechRec = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 
+    if (onboardStep > 0) {
+      root.innerHTML = `
+        <header class="simple-topbar">
+          <div class="simple-brand">
+            <span class="simple-brand-dot"></span>
+            <strong>StudyGuard</strong>
+            <span class="simple-brand-sub">专注与优势</span>
+          </div>
+          <div class="simple-topbar-actions">
+            <button type="button" class="simple-icon-btn" data-simple-act="toggle-theme" title="切换明暗主题">☀/🌙</button>
+            <button type="button" class="simple-icon-btn" data-simple-act="open-pro" title="切换至专业版">专业版</button>
+          </div>
+        </header>
+        <main class="simple-main">
+          ${renderOnboarding(discovery, hasSpeechRec)}
+        </main>
+        ${renderQrOverlay()}
+      `;
+      return;
+    }
+
     let heroHtml = '';
     if (activeSess) {
       heroHtml = `
         <div class="simple-hero is-running">
-          <div class="simple-status-badge running">● 正在专注中</div>
+          <div class="simple-status-badge running">● 专注进行中</div>
           <h2 class="simple-hero-title">${escText(activeSess.title)}</h2>
           <div class="simple-countdown" id="simpleCountdown">${formatMMSS(activeSess.remainSec)}</div>
           <div class="simple-progress-track">
             <div class="simple-progress-fill" id="simpleProgressFill" style="width:${activeSess.pct}%"></div>
           </div>
           <div class="simple-hero-actions">
-            <button type="button" class="simple-btn-primary" data-simple-act="finish-active">✓ 我做完了</button>
-            <button type="button" class="simple-btn-soft" data-simple-act="stop-active">先休息一下</button>
+            <button type="button" class="simple-btn-primary" data-simple-act="finish-active">✓ 完成本轮</button>
+            <button type="button" class="simple-btn-soft" data-simple-act="stop-active">暂停</button>
           </div>
         </div>`;
     } else {
-      const heroTitle = primaryTask ? primaryTask.title : '挑一件你喜欢的事，专注做一会儿吧';
+      const heroTitle = primaryTask ? primaryTask.title : '选一件重要的事，开始专注';
       const heroTip = strength
-        ? `现在状态不错，先用 ${selectedMinutes} 分钟把你的「${strength.name}」再练强一点！`
-        : `不用想太多，点下面大按钮，先专心做 ${selectedMinutes} 分钟就好。`;
+        ? `当前优势方向「${strength.name}」，先专注 ${selectedMinutes} 分钟推进关键一步。`
+        : `一次只做一件事，点击下方按钮开始 ${selectedMinutes} 分钟专注。`;
       heroHtml = `
         <div class="simple-hero">
-          <div class="simple-status-badge">✦ 现在只做这一件事</div>
+          <div class="simple-status-badge">✦ 此刻专注</div>
           <h2 class="simple-hero-title">${escText(heroTitle)}</h2>
           <p class="simple-hero-tip">${escText(heroTip)}</p>
-          <div class="simple-duration-row" role="group" aria-label="选择专注分钟数">
-            ${[10, 15, 25].map((m) => `
+          <div class="simple-duration-row" role="group" aria-label="选择专注时长">
+            ${[15, 25, 45].map((m) => `
               <button type="button" class="simple-dur-pill ${selectedMinutes === m ? 'active' : ''}" data-simple-dur="${m}">${m} 分钟</button>
             `).join('')}
           </div>
           <div class="simple-hero-actions">
             <button type="button" class="simple-btn-primary" data-simple-act="start-hero">▶ 开始专注 ${selectedMinutes} 分钟</button>
-            ${primaryTask ? '<button type="button" class="simple-btn-soft" data-simple-act="done-hero">✓ 我已经做完了</button>' : ''}
+            ${primaryTask ? '<button type="button" class="simple-btn-soft" data-simple-act="done-hero">✓ 标记已完成</button>' : ''}
           </div>
         </div>`;
     }
@@ -553,13 +698,13 @@ export function initSimpleMode() {
     let strengthHtml = '';
     if (!strength || pickingStrength) {
       const autoTip = discovery.topDiscovered
-        ? `💡 我从你最近的记录里悄悄发现：你在「${discovery.topDiscovered.name}」上特别投入，推荐先点它试试！`
-        : '点一个你做起来最开心、最容易忘记时间的方向，我来陪你把它练到超厉害';
+        ? `从近期记录中发现你在「${discovery.topDiscovered.name}」投入突出，建议优先放大这一优势。`
+        : '选一个你最容易投入的方向，系统会循序渐进引导你把优势发挥到极致。';
       strengthHtml = `
         <div class="simple-card simple-strength-card">
           <div class="simple-card-head">
             <div>
-              <h3>✨ 发现你的闪光点</h3>
+              <h3>✨ 发掘你的优势</h3>
               <p class="simple-card-sub">${escText(autoTip)}</p>
             </div>
             ${strength ? '<button type="button" class="simple-link-btn" data-simple-act="cancel-pick">返回</button>' : ''}
@@ -589,10 +734,10 @@ export function initSimpleMode() {
         <div class="simple-card simple-strength-card">
           <div class="simple-card-head">
             <div>
-              <h3>✨ 你的闪光点：${escText(strength.name)}</h3>
-              <p class="simple-card-sub">已累计练习 ${count} 次 · 当前处于「${escText(step.stage)}」阶段</p>
+              <h3>✨ 核心优势：${escText(strength.name)}</h3>
+              <p class="simple-card-sub">已累计专注 ${count} 轮 · 当前处于「${escText(step.stage)}」阶段</p>
             </div>
-            <button type="button" class="simple-link-btn" data-simple-act="repick-strength">换一个方向</button>
+            <button type="button" class="simple-link-btn" data-simple-act="repick-strength">切换方向</button>
           </div>
           <div class="simple-ladder">
             ${strength.ladder.map((lv, idx) => `
@@ -604,32 +749,33 @@ export function initSimpleMode() {
           </div>
           <div class="simple-challenge-box">
             <div class="simple-challenge-text">
-              <span class="simple-challenge-tag">下一步进阶小挑战</span>
+              <span class="simple-challenge-tag">下一阶段进阶练习</span>
               <strong>${escText(step.goal)}</strong>
             </div>
-            <button type="button" class="simple-btn-accent" data-simple-act="accept-challenge">接受挑战</button>
+            <button type="button" class="simple-btn-accent" data-simple-act="accept-challenge">开始练习</button>
           </div>
-          ${hiddenSpark ? `<div class="simple-hidden-spark">💡 另外发现：你最近在「${escText(hiddenSpark.name)}」上也很有天赋，随时可以点右上角切换探索。</div>` : ''}
+          ${hiddenSpark ? `<div class="simple-hidden-spark">补充发现：近期记录显示你在「${escText(hiddenSpark.name)}」同样具备潜力，可随时切换探索。</div>` : ''}
         </div>`;
     }
 
     const undoHtml = lastUndo ? `
       <div class="simple-undo-bar" role="status">
         <span>${escText(lastUndo.message)}</span>
-        ${lastUndo.artifactId ? '<button type="button" class="simple-undo-btn" data-simple-act="undo-last">点错了，撤回</button>' : ''}
+        ${lastUndo.artifactId ? '<button type="button" class="simple-undo-btn" data-simple-act="undo-last">撤销</button>' : ''}
       </div>` : '';
 
     const quickChips = strength
       ? strength.quickIdeas
-      : ['安静看书 15 分钟', '完成今天最重要的作业', '快乐运动 15 分钟'];
+      : ['专注阅读 15 分钟', '完成今天最关键的一件事', '专注运动 15 分钟'];
 
     const tasksHtml = `
       <div class="simple-card">
         <div class="simple-card-head">
           <div>
-            <h3>今天要做</h3>
-            <p class="simple-card-sub">做完点一下左边圆圈，立刻领可玩时间</p>
+            <h3>今日清单</h3>
+            <p class="simple-card-sub">点击左侧圆圈即可完成，自动累积自由时间</p>
           </div>
+          <button type="button" class="simple-link-btn" data-simple-act="reopen-ob">重新引导</button>
         </div>
         <div class="simple-task-list">
           ${tasks.length ? tasks.map((q) => `
@@ -637,11 +783,11 @@ export function initSimpleMode() {
               <button type="button" class="simple-check-btn" data-simple-done="${escText(q.id)}" aria-label="完成：${escText(q.title)}">✓</button>
               <div class="simple-task-body">
                 <strong>${escText(q.title)}</strong>
-                <span>完成后奖励 +${Number(q.rewardMin || 15)} 分钟可玩时间</span>
+                <span>完成后 +${Number(q.rewardMin || 15)} 分钟自由时间</span>
               </div>
-              <button type="button" class="simple-task-go" data-simple-go="${escText(q.id)}">去专注</button>
+              <button type="button" class="simple-task-go" data-simple-go="${escText(q.id)}">专注</button>
             </div>
-          `).join('') : '<div class="simple-empty">今天安排的事情都完成啦！可以安心玩一会儿，或者接受上面的进阶挑战。</div>'}
+          `).join('') : '<div class="simple-empty">今日安排已全部完成。可以放心休息，或接受上方的进阶练习。</div>'}
         </div>
         <div class="simple-quick-add">
           <div class="simple-chip-row">
@@ -650,7 +796,7 @@ export function initSimpleMode() {
             `).join('')}
           </div>
           <div class="simple-input-row">
-            <input type="text" id="simpleNewTaskInput" class="simple-input" placeholder="或者写一句想做的事，回车添加…" maxlength="60" />
+            <input type="text" id="simpleNewTaskInput" class="simple-input" placeholder="输入想做的事，回车添加…" maxlength="60" />
             ${hasSpeechRec ? `<button type="button" class="simple-btn-soft ${listening ? 'is-listening' : ''}" data-simple-act="voice-add">${listening ? '正在听…' : '🎤 说话'}</button>` : ''}
             <button type="button" class="simple-btn-soft" data-simple-act="add-task">添加</button>
           </div>
@@ -662,12 +808,13 @@ export function initSimpleMode() {
         <div class="simple-brand">
           <span class="simple-brand-dot"></span>
           <strong>StudyGuard</strong>
-          <span class="simple-brand-sub">成长小伙伴</span>
+          <span class="simple-brand-sub">专注与优势</span>
         </div>
         <div class="simple-topbar-actions">
-          <span class="simple-play-pill" title="完成专注就能攒更多自由娱乐时间">可玩时间 <strong>${remainMin}</strong> 分钟</span>
-          <button type="button" class="simple-icon-btn ${voiceOn ? 'active' : ''}" data-simple-act="toggle-voice" title="完成任务时播放温柔语音鼓励">${voiceOn ? '🔊 鼓励开' : '🔇 鼓励关'}</button>
-          <button type="button" class="simple-icon-btn" data-simple-act="toggle-theme" title="切换护眼亮暗色">☀/🌙</button>
+          <span class="simple-play-pill" title="完成专注即可持续累积自由时间">自由时间 <strong>${remainMin}</strong> 分钟</span>
+          <button type="button" class="simple-icon-btn" data-simple-act="open-qr" title="手机扫码一键连接">连手机</button>
+          <button type="button" class="simple-icon-btn ${voiceOn ? 'active' : ''}" data-simple-act="toggle-voice" title="完成事项时语音播报反馈">${voiceOn ? '🔊 语音开' : '🔇 语音关'}</button>
+          <button type="button" class="simple-icon-btn" data-simple-act="toggle-theme" title="切换明暗护眼主题">☀/🌙</button>
           <button type="button" class="simple-icon-btn" data-simple-act="open-pro" title="展开全部高级数据与工具">专业版</button>
         </div>
       </header>
@@ -677,18 +824,51 @@ export function initSimpleMode() {
         ${strengthHtml}
         ${tasksHtml}
       </main>
+      ${renderQrOverlay()}
     `;
 
     syncCountdownTimer();
   }
 
   root.addEventListener('click', async (e) => {
+    // Clicking backdrop closes QR modal
+    if (e.target && e.target.classList && e.target.classList.contains('simple-modal-backdrop')) {
+      qrModal = null;
+      render();
+      return;
+    }
     const target = e.target.closest('button');
     if (!target) return;
 
+    const obStrength = target.getAttribute('data-ob-strength');
+    if (obStrength) {
+      strengthProfile.primaryId = obStrength;
+      saveStrengthProfile(strengthProfile);
+      onboardStep = 2;
+      render();
+      return;
+    }
+
+    const obDur = target.getAttribute('data-ob-dur');
+    if (obDur) {
+      selectedMinutes = Number(obDur) || 25;
+      localStorage.setItem(STORAGE_DURATION_KEY, String(selectedMinutes));
+      onboardStep = 3;
+      render();
+      return;
+    }
+
+    const obIdea = target.getAttribute('data-ob-idea');
+    if (obIdea) {
+      await addSimpleTask(obIdea);
+      finishOnboarding();
+      return;
+    }
+
     const dur = target.getAttribute('data-simple-dur');
     if (dur) {
-      selectedMinutes = Number(dur) || 15;
+      selectedMinutes = Number(dur) || 25;
+      localStorage.setItem(STORAGE_DURATION_KEY, String(selectedMinutes));
       render();
       return;
     }
@@ -725,10 +905,39 @@ export function initSimpleMode() {
     const act = target.getAttribute('data-simple-act');
     if (act === 'open-pro') {
       setMode('pro');
+    } else if (act === 'open-qr') {
+      await openQrSyncModal();
+    } else if (act === 'close-qr') {
+      qrModal = null;
+      render();
+    } else if (act === 'copy-qr' && qrModal && qrModal.uri) {
+      try {
+        if (navigator.clipboard) await navigator.clipboard.writeText(qrModal.uri);
+        qrModal.copied = true;
+        render();
+      } catch (err) {
+        console.warn('[SimpleMode] clipboard copy failed:', err.message);
+      }
+    } else if (act === 'ob-skip') {
+      finishOnboarding();
+    } else if (act === 'reopen-ob') {
+      onboardStep = 1;
+      render();
+    } else if (act === 'ob-voice') {
+      startVoiceTaskCapture(async (text) => {
+        await addSimpleTask(text);
+        finishOnboarding();
+      });
+    } else if (act === 'ob-finish') {
+      const inp = root.querySelector('#simpleObInput');
+      if (inp && inp.value.trim()) {
+        await addSimpleTask(inp.value.trim());
+      }
+      finishOnboarding();
     } else if (act === 'toggle-voice') {
       voiceOn = !voiceOn;
       localStorage.setItem(STORAGE_VOICE_KEY, voiceOn ? '1' : '0');
-      if (voiceOn) speakEncouragement('语音鼓励已开启，每完成一件事我都会为你加油！');
+      if (voiceOn) speakNotice('语音播报已开启。');
       render();
     } else if (act === 'voice-add') {
       startVoiceTaskCapture();
@@ -772,11 +981,18 @@ export function initSimpleMode() {
   });
 
   root.addEventListener('keydown', async (e) => {
-    if (e.key === 'Enter' && e.target && e.target.id === 'simpleNewTaskInput') {
-      e.preventDefault();
-      if (e.target.value.trim()) {
+    if (e.key === 'Enter' && e.target) {
+      if (e.target.id === 'simpleNewTaskInput' && e.target.value.trim()) {
+        e.preventDefault();
         await addSimpleTask(e.target.value.trim());
+      } else if (e.target.id === 'simpleObInput') {
+        e.preventDefault();
+        if (e.target.value.trim()) await addSimpleTask(e.target.value.trim());
+        finishOnboarding();
       }
+    } else if (e.key === 'Escape' && qrModal) {
+      qrModal = null;
+      render();
     }
   });
 
@@ -800,6 +1016,8 @@ export function initSimpleMode() {
   const controller = {
     getMode: () => mode,
     setMode,
+    openOnboarding: () => { onboardStep = 1; render(); },
+    openQrSync: openQrSyncModal,
     refresh: loadAndRender,
   };
   window.StudyGuardSimpleMode = controller;

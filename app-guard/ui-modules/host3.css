@@ -913,6 +913,45 @@
       .simple-challenge-box { flex-direction: column; align-items: stretch; }
       .simple-ladder { grid-template-columns: repeat(2, 1fr); }
     }
+    .simple-onboard-card {
+      padding: 26px 24px; gap: 18px;
+    }
+    .simple-ob-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .simple-ob-steps {
+      display: flex; align-items: center; gap: 6px;
+    }
+    .simple-ob-dot {
+      width: 22px; height: 4px; border-radius: 999px;
+      background: var(--hairline-strong);
+    }
+    .simple-ob-dot.on { background: var(--gold); }
+    .simple-ob-label { font-size: 12px; color: var(--muted); margin-left: 4px; }
+    .simple-ob-body {
+      display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center;
+    }
+    .simple-ob-body .simple-strength-grid { width: 100%; }
+    .simple-ob-rhythm-list {
+      width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px;
+    }
+    .simple-modal-backdrop {
+      position: fixed; inset: 0; z-index: 9990;
+      display: grid; place-items: center; padding: 20px;
+      background: color-mix(in srgb, var(--bg) 72%, rgba(0, 0, 0, 0.55));
+      backdrop-filter: blur(4px);
+    }
+    .simple-modal-card {
+      width: min(400px, 94vw); padding: 22px 24px; border-radius: 22px;
+      background: var(--surface); border: 1px solid var(--hairline-strong);
+      box-shadow: 0 20px 54px rgba(0, 0, 0, 0.28);
+      display: flex; flex-direction: column; gap: 16px;
+    }
+    .simple-qr-frame {
+      margin: 0 auto; padding: 14px; border-radius: 16px;
+      background: #ffffff; border: 1px solid var(--hairline-strong);
+      display: grid; place-items: center;
+    }
 
     /* Chronicle Vertical Scroll Timeline */
     .chronicle-timeline { position: relative; padding-left: 18px; }

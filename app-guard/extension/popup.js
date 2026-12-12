@@ -79,8 +79,8 @@ async function loadHost3Mini() {
     const d = await res.json();
     if (!d || !d.ok) return;
     $('hostBar').style.display = 'block';
-    $('extHost').textContent = `${(d.profile && d.profile.hostName) || '成长小伙伴'} · Lv.${d.hostLevel || 1}`;
-    $('extBudget').textContent = `可玩时间 ${d.quota ? d.quota.remainMin : '--'} 分`;
+    $('extHost').textContent = `${(d.profile && d.profile.hostName) || 'StudyGuard'} · Lv.${d.hostLevel || 1}`;
+    $('extBudget').textContent = `自由时间 ${d.quota ? d.quota.remainMin : '--'} 分`;
     if (d.activeSession && d.activeSession.endAt) {
       const diff = Math.round((Date.parse(d.activeSession.endAt) - Date.now()) / 1000);
       const clock = diff >= 0

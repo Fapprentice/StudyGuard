@@ -36,9 +36,9 @@ function render() {
   } else {
     const rem = STATE.quota && STATE.quota.remainMin != null ? Math.round(STATE.quota.remainMin) : '--';
     num.textContent = String(rem);
-    unit.textContent = '可玩';
+    unit.textContent = '自由';
     const mainTop = STATE.quests && STATE.quests.main && STATE.quests.main[0];
-    title.textContent = mainTop ? mainTop.title : `${(STATE.profile && STATE.profile.hostName) || '小伙伴'} · Lv.${STATE.hostLevel || 1}`;
+    title.textContent = mainTop ? mainTop.title : `${(STATE.profile && STATE.profile.hostName) || 'StudyGuard'} · Lv.${STATE.hostLevel || 1}`;
     startBtn.style.display = mainTop ? 'inline-flex' : 'none';
     if (arc) {
       const pct = (STATE.autopilot && STATE.autopilot.enabled) ? Number(STATE.autopilot.progressPct || 0) : 0;
@@ -59,20 +59,20 @@ function render() {
       : (shielded ? 'rgba(74, 222, 128, 0.55)' : 'rgba(217, 179, 108, 0.52)');
   }
   if (PROACTIVE && PROACTIVE.deferredCount > 0) {
-    parts.push(`有 ${PROACTIVE.deferredCount} 条小提醒`);
+    parts.push(`${PROACTIVE.deferredCount} 条待看提醒`);
   } else if (PROACTIVE && PROACTIVE.interruptibility && PROACTIVE.interruptibility.allowImmediate === false) {
-    parts.push('专注中·免打扰');
+    parts.push('专注免打扰');
   }
   if (rel && rel.level !== 'calm') {
-    parts.push('注意别分心啦');
+    parts.push('专注度下降');
   } else if (STATE.autopilot && STATE.autopilot.enabled && !sess) {
     parts.push(`自动计时 ${STATE.autopilot.progressPct}%`);
   }
-  if (ch && ch.ultradianAlert) parts.push('该起来休息一下啦');
-  else if (fl && fl.label && parts.length < 2) parts.push('状态很好');
+  if (ch && ch.ultradianAlert) parts.push('建议休息 5 分钟');
+  else if (fl && fl.label && parts.length < 2) parts.push('状态平稳');
 
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  sub.innerHTML = parts.length ? parts.slice(0, 2).map((x, i) => (i === 0 ? `<b>${esc(x)}</b>` : esc(x))).join(' · ') : '安静陪伴中';
+  sub.innerHTML = parts.length ? parts.slice(0, 2).map((x, i) => (i === 0 ? `<b>${esc(x)}</b>` : esc(x))).join(' · ') : '运行正常';
 }
 
 async function load() {
