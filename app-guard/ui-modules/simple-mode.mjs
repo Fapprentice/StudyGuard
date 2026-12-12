@@ -1,5 +1,15 @@
 const STORAGE_MODE_KEY = 'sg_ui_mode_v4';
 const STORAGE_STRENGTH_KEY = 'sg_strength_profile_v1';
+const STORAGE_VOICE_KEY = 'sg_simple_voice_v1';
+
+const STRENGTH_KEYWORDS = Object.freeze({
+  create: ['代码', '程序', '开发', '制作', '手工', '积木', '作品', '搭建', '设计', '工程', '项目', '修', '造', 'craft', 'build'],
+  logic: ['数学', '算法', '错题', '逻辑', '推理', '物理', '化学', '解题', '计算', '题', '公式', '分析', 'logic', 'math'],
+  visual: ['画', '图', '色彩', '配色', '视觉', '界面', 'UI', '剪辑', '摄影', '排版', '美', 'art', 'design'],
+  express: ['写', '写作', '故事', '日记', '复盘', '总结', '演讲', '表达', '英语', '背', '读后感', '文章', '笔记', 'write'],
+  explore: ['看书', '阅读', '书', '查资料', '学习', '研究', '课程', '概念', '百科', '探索', '知', 'read', 'study'],
+  body: ['运动', '跑步', '跳绳', '健身', '休整', '睡眠', '散步', '球', '锻炼', '体能', '休息', 'health', 'body'],
+});
 
 export const STRENGTH_CATALOG = Object.freeze([
   {
@@ -131,6 +141,61 @@ async function apiJson(url, opts = {}) {
   return res.json();
 }
 
+function speakEncouragement(text) {
+  if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(String(text || ''));
+    utter.lang = 'zh-CN';
+    utter.rate = 1.02;
+    utter.pitch = 1.06;
+    window.speechSynthesis.speak(utter);
+  } catch (err) {
+    console.warn('[SimpleMode] speech skipped:', err.message);
+  }
+}
+
+function analyzeRealStrengths(dash, strengthProfile) {
+  const scores = {};
+  for (const s of STRENGTH_CATALOG) {
+    scores[s.id] = Number((strengthProfile && strengthProfile.counts && strengthProfile.counts[s.id]) || 0) * 2;
+  }
+  const texts = [];
+  const arts = (dash && dash.recentArtifacts) || [];
+  for (const a of arts) {
+    if (a && a.title) texts.push(String(a.title));
+    if (a && a.note) texts.push(String(a.note));
+  }
+  const doneDaily = ((dash && dash.quests && dash.quests.daily) || []).filter((q) => q && q.doneToday);
+  const mainQuests = (dash && dash.quests && dash.quests.main) || [];
+  for (const q of [...doneDaily, ...mainQuests]) {
+    if (q && q.title) texts.push(String(q.title));
+  }
+
+  for (const text of texts) {
+    const lower = text.toLowerCase();
+    for (const [id, words] of Object.entries(STRENGTH_KEYWORDS)) {
+      for (const w of words) {
+        if (lower.includes(w.toLowerCase())) {
+          scores[id] += 1;
+          break;
+        }
+      }
+    }
+  }
+
+  const ranked = STRENGTH_CATALOG
+    .map((s) => ({ item: s, score: scores[s.id] || 0 }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  return {
+    scores,
+    topDiscovered: ranked[0] ? ranked[0].item : null,
+    secondDiscovered: ranked[1] ? ranked[1].item : null,
+  };
+}
+
 function getStrengthStageIndex(count) {
   if (count >= 12) return 3;
   if (count >= 6) return 2;
@@ -150,6 +215,9 @@ export function initSimpleMode() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return null;
 
   let mode = localStorage.getItem(STORAGE_MODE_KEY) || 'simple';
+  let voiceOn = localStorage.getItem(STORAGE_VOICE_KEY) === '1';
+  let listening = false;
+  let activeRecognizer = null;
   let strengthProfile = readStrengthProfile();
   let pickingStrength = false;
   let selectedMinutes = 15;
@@ -194,10 +262,62 @@ export function initSimpleMode() {
     }
   }
 
-  function triggerCelebration(label, subtitle) {
+  function triggerCelebration(label, subtitle, spokenText) {
     playGentleChime();
+    if (voiceOn && spokenText) {
+      speakEncouragement(spokenText);
+    }
     if (window.StudyGuardAstrolabeCeremony && typeof window.StudyGuardAstrolabeCeremony.play === 'function') {
       window.StudyGuardAstrolabeCeremony.play({ label, subtitle });
+    }
+  }
+
+  function startVoiceTaskCapture() {
+    const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Rec) return;
+    if (listening && activeRecognizer) {
+      activeRecognizer.stop();
+      listening = false;
+      activeRecognizer = null;
+      render();
+      return;
+    }
+    try {
+      const rec = new Rec();
+      rec.lang = 'zh-CN';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      activeRecognizer = rec;
+      listening = true;
+      render();
+      rec.onresult = async (ev) => {
+        const transcript = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : '';
+        listening = false;
+        activeRecognizer = null;
+        if (transcript && transcript.trim()) {
+          await addSimpleTask(transcript.trim());
+        } else {
+          render();
+        }
+      };
+      rec.onerror = () => {
+        listening = false;
+        activeRecognizer = null;
+        render();
+      };
+      rec.onend = () => {
+        if (listening) {
+          listening = false;
+          activeRecognizer = null;
+          render();
+        }
+      };
+      rec.start();
+    } catch (err) {
+      console.warn('[SimpleMode] voice capture failed:', err.message);
+      listening = false;
+      activeRecognizer = null;
+      render();
     }
   }
 
@@ -292,7 +412,10 @@ export function initSimpleMode() {
     }
     const rewardMin = Number(quest.rewardMin || 15);
     const strengthNote = curStrength ? ` · 「${curStrength.name}」更强了` : '';
-    triggerCelebration('破壁', curStrength ? `${curStrength.name} · +1` : 'ORDER · ALIGNED');
+    const spoken = curStrength
+      ? `太棒了！你完成了${quest.title}，你的${curStrength.name}又变强了，奖励你${rewardMin}分钟自由时间！`
+      : `太棒了！你完成了${quest.title}，奖励你${rewardMin}分钟自由时间！`;
+    triggerCelebration('破壁', curStrength ? `${curStrength.name} · +1` : 'ORDER · ALIGNED', spoken);
     const artId = res && res.artifact && res.artifact.id ? res.artifact.id : null;
     showUndoNotice(`太棒了！完成「${quest.title}」+${rewardMin} 分钟可玩时间${strengthNote}`, artId);
     await loadAndRender();
@@ -387,6 +510,8 @@ export function initSimpleMode() {
     const tasks = pickTopTasks(dash);
     const primaryTask = tasks[0] || null;
     const strength = getCurrentStrength();
+    const discovery = analyzeRealStrengths(dash, strengthProfile);
+    const hasSpeechRec = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 
     let heroHtml = '';
     if (activeSess) {
@@ -427,28 +552,39 @@ export function initSimpleMode() {
 
     let strengthHtml = '';
     if (!strength || pickingStrength) {
+      const autoTip = discovery.topDiscovered
+        ? `💡 我从你最近的记录里悄悄发现：你在「${discovery.topDiscovered.name}」上特别投入，推荐先点它试试！`
+        : '点一个你做起来最开心、最容易忘记时间的方向，我来陪你把它练到超厉害';
       strengthHtml = `
         <div class="simple-card simple-strength-card">
           <div class="simple-card-head">
             <div>
               <h3>✨ 发现你的闪光点</h3>
-              <p class="simple-card-sub">点一个你做起来最开心、最容易忘记时间的方向，我来陪你把它练到超厉害</p>
+              <p class="simple-card-sub">${escText(autoTip)}</p>
             </div>
             ${strength ? '<button type="button" class="simple-link-btn" data-simple-act="cancel-pick">返回</button>' : ''}
           </div>
           <div class="simple-strength-grid">
-            ${STRENGTH_CATALOG.map((s) => `
-              <button type="button" class="simple-strength-tile ${strength && strength.id === s.id ? 'selected' : ''}" data-simple-strength="${s.id}">
-                <strong>${escText(s.name)}</strong>
+            ${STRENGTH_CATALOG.map((s) => {
+              const isAutoTop = discovery.topDiscovered && discovery.topDiscovered.id === s.id;
+              return `
+              <button type="button" class="simple-strength-tile ${strength && strength.id === s.id ? 'selected' : ''} ${isAutoTop ? 'recommended' : ''}" data-simple-strength="${s.id}">
+                <div class="simple-strength-tile-top">
+                  <strong>${escText(s.name)}</strong>
+                  ${isAutoTop ? '<span class="simple-auto-tag">★ 发现潜力</span>' : ''}
+                </div>
                 <span>${escText(s.tagline)}</span>
-              </button>
-            `).join('')}
+              </button>`;
+            }).join('')}
           </div>
         </div>`;
     } else {
       const count = strengthProfile.counts[strength.id] || 0;
       const stageIdx = getStrengthStageIndex(count);
       const step = strength.ladder[stageIdx] || strength.ladder[0];
+      const hiddenSpark = discovery.topDiscovered && discovery.topDiscovered.id !== strength.id
+        ? discovery.topDiscovered
+        : (discovery.secondDiscovered && discovery.secondDiscovered.id !== strength.id ? discovery.secondDiscovered : null);
       strengthHtml = `
         <div class="simple-card simple-strength-card">
           <div class="simple-card-head">
@@ -473,6 +609,7 @@ export function initSimpleMode() {
             </div>
             <button type="button" class="simple-btn-accent" data-simple-act="accept-challenge">接受挑战</button>
           </div>
+          ${hiddenSpark ? `<div class="simple-hidden-spark">💡 另外发现：你最近在「${escText(hiddenSpark.name)}」上也很有天赋，随时可以点右上角切换探索。</div>` : ''}
         </div>`;
     }
 
@@ -514,6 +651,7 @@ export function initSimpleMode() {
           </div>
           <div class="simple-input-row">
             <input type="text" id="simpleNewTaskInput" class="simple-input" placeholder="或者写一句想做的事，回车添加…" maxlength="60" />
+            ${hasSpeechRec ? `<button type="button" class="simple-btn-soft ${listening ? 'is-listening' : ''}" data-simple-act="voice-add">${listening ? '正在听…' : '🎤 说话'}</button>` : ''}
             <button type="button" class="simple-btn-soft" data-simple-act="add-task">添加</button>
           </div>
         </div>
@@ -528,6 +666,7 @@ export function initSimpleMode() {
         </div>
         <div class="simple-topbar-actions">
           <span class="simple-play-pill" title="完成专注就能攒更多自由娱乐时间">可玩时间 <strong>${remainMin}</strong> 分钟</span>
+          <button type="button" class="simple-icon-btn ${voiceOn ? 'active' : ''}" data-simple-act="toggle-voice" title="完成任务时播放温柔语音鼓励">${voiceOn ? '🔊 鼓励开' : '🔇 鼓励关'}</button>
           <button type="button" class="simple-icon-btn" data-simple-act="toggle-theme" title="切换护眼亮暗色">☀/🌙</button>
           <button type="button" class="simple-icon-btn" data-simple-act="open-pro" title="展开全部高级数据与工具">专业版</button>
         </div>
@@ -586,6 +725,13 @@ export function initSimpleMode() {
     const act = target.getAttribute('data-simple-act');
     if (act === 'open-pro') {
       setMode('pro');
+    } else if (act === 'toggle-voice') {
+      voiceOn = !voiceOn;
+      localStorage.setItem(STORAGE_VOICE_KEY, voiceOn ? '1' : '0');
+      if (voiceOn) speakEncouragement('语音鼓励已开启，每完成一件事我都会为你加油！');
+      render();
+    } else if (act === 'voice-add') {
+      startVoiceTaskCapture();
     } else if (act === 'toggle-theme') {
       const btn = document.getElementById('themeBtn');
       if (btn) btn.click();

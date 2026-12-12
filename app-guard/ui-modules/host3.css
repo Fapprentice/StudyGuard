@@ -724,7 +724,8 @@
       background: transparent; border: 1px solid var(--hairline-strong); color: var(--muted);
       transition: border-color .18s ease, color .18s ease;
     }
-    .simple-icon-btn:hover { border-color: var(--gold); color: var(--ink); }
+    .simple-icon-btn:hover, .simple-icon-btn.active { border-color: var(--gold); color: var(--ink); }
+    .simple-icon-btn.active { background: var(--gold-soft); color: var(--gold); }
     .simple-main {
       max-width: 720px; margin: 0 auto; padding: 12px 20px;
       display: flex; flex-direction: column; gap: 18px;
@@ -829,8 +830,22 @@
       display: flex; flex-direction: column; gap: 5px;
       transition: border-color .18s ease, transform .18s ease;
     }
-    .simple-strength-tile:hover, .simple-strength-tile.selected {
+    .simple-strength-tile:hover, .simple-strength-tile.selected, .simple-strength-tile.recommended {
       border-color: var(--gold); transform: translateY(-1px);
+    }
+    .simple-strength-tile-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    }
+    .simple-auto-tag {
+      font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+      background: var(--gold-soft); color: var(--gold);
+    }
+    .simple-hidden-spark {
+      font-size: 12.5px; color: var(--muted); padding: 8px 12px; border-radius: 10px;
+      background: var(--bg); border: 1px dashed var(--hairline-strong);
+    }
+    .simple-btn-soft.is-listening {
+      border-color: var(--gold); background: var(--gold-soft); color: var(--gold);
     }
     .simple-strength-tile strong { font-size: 15px; color: var(--ink); }
     .simple-strength-tile span { font-size: 12.5px; color: var(--muted); line-height: 1.45; }

@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const NAMES = { study: '学习', neutral: '中性', entertain: '娱乐' };
+const NAMES = { study: '学习', neutral: '普通', entertain: '娱乐' };
 let cur = null;
 let isUser = false;
 
@@ -79,24 +79,21 @@ async function loadHost3Mini() {
     const d = await res.json();
     if (!d || !d.ok) return;
     $('hostBar').style.display = 'block';
-    const title = d.hostTitle ? d.hostTitle.name : '';
-    $('extHost').textContent = `${(d.profile && d.profile.hostName) || '宿主'} · Lv.${d.hostLevel || 1}${title ? ' ' + title : ''}`;
-    $('extBudget').textContent = `余量 ${d.quota ? d.quota.remainMin : '--'} 分`;
+    $('extHost').textContent = `${(d.profile && d.profile.hostName) || '成长小伙伴'} · Lv.${d.hostLevel || 1}`;
+    $('extBudget').textContent = `可玩时间 ${d.quota ? d.quota.remainMin : '--'} 分`;
     if (d.activeSession && d.activeSession.endAt) {
       const diff = Math.round((Date.parse(d.activeSession.endAt) - Date.now()) / 1000);
       const clock = diff >= 0
         ? `${String(Math.floor(diff / 60)).padStart(2, '0')}:${String(diff % 60).padStart(2, '0')}`
         : `+${String(Math.floor(-diff / 60)).padStart(2, '0')}:${String(-diff % 60).padStart(2, '0')}`;
-      $('extSession').textContent = `▶ 推进中 ${clock} · ${d.activeSession.title}`;
+      $('extSession').textContent = `▶ 正在专注 ${clock} · ${d.activeSession.title}`;
     } else {
       const ins = d.insights || {};
-      const fl = d.flowChannel ? d.flowChannel.label : '';
-      const coh = d.attentionCoherence ? d.attentionCoherence.label : '';
-      $('extSession').textContent = `连击 ${ins.streak || 0} 天 · ${fl || '心流就绪'}${coh ? ' · ' + coh : ''}`;
+      $('extSession').textContent = `已坚持 ${ins.streak || 0} 天 · 随时可以开始专注`;
     }
     if (d.nextBestAction && d.nextBestAction.title) {
       $('extOracle').style.display = 'block';
-      $('extOracle').textContent = `⚡ 首推：${d.nextBestAction.title}`;
+      $('extOracle').textContent = `✨ 接下来做：${d.nextBestAction.title}`;
     }
   } catch (err) { console.warn('[sg-ext]', err); }
 }
