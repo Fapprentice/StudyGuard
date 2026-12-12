@@ -953,6 +953,134 @@
       display: grid; place-items: center;
     }
 
+    /* 6 Representative Strength Micro-Animations (纯矢量低开销，悬停更灵动) */
+    .simple-strength-tile-head {
+      display: flex; align-items: flex-start; gap: 11px;
+    }
+    .simple-strength-tile-meta {
+      flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px;
+    }
+    .simple-strength-active-head {
+      display: flex; align-items: center; gap: 12px;
+    }
+    .simple-str-icon {
+      width: 40px; height: 40px; flex-shrink: 0;
+      padding: 4px; border-radius: 11px;
+      background: var(--surface); border: 1px solid var(--hairline-strong);
+      color: var(--ink); overflow: visible;
+      transition: border-color .2s ease, transform .2s ease, box-shadow .2s ease;
+    }
+    .simple-str-icon.compact { width: 38px; height: 38px; }
+    .simple-strength-tile:hover .simple-str-icon,
+    .simple-strength-tile.recommended .simple-str-icon,
+    .simple-strength-tile.selected .simple-str-icon {
+      border-color: color-mix(in srgb, var(--gold) 65%, var(--hairline-strong));
+      box-shadow: 0 4px 12px color-mix(in srgb, var(--gold) 16%, transparent);
+    }
+
+    /* 1) 创造与构建：模块精准落位 + 咬合微光 */
+    @keyframes strCreateDrop {
+      0%, 100% { transform: translateY(-2.4px); }
+      45%, 65% { transform: translateY(1.6px); }
+    }
+    @keyframes strCreateSpark {
+      0%, 38%, 82%, 100% { opacity: 0; transform: scale(0.4); }
+      52% { opacity: 1; transform: scale(1.15); }
+    }
+    .str-create-top { animation: strCreateDrop 3.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+    .str-create-spark {
+      transform-box: fill-box; transform-origin: center;
+      animation: strCreateSpark 3.4s ease-in-out infinite;
+    }
+
+    /* 2) 思考与解题：逻辑连线脉冲 → 点亮核心解法 */
+    @keyframes strLogicTrace {
+      0% { stroke-dashoffset: 48; opacity: 0.35; }
+      55% { stroke-dashoffset: 0; opacity: 1; }
+      85% { stroke-dashoffset: 0; opacity: 1; }
+      100% { stroke-dashoffset: -48; opacity: 0.35; }
+    }
+    @keyframes strLogicGoal {
+      0%, 42%, 100% { opacity: 0.45; transform: scale(0.82); }
+      62%, 78% { opacity: 1; transform: scale(1.18); }
+    }
+    .str-logic-path { animation: strLogicTrace 3.6s ease-in-out infinite; }
+    .str-logic-goal {
+      transform-box: fill-box; transform-origin: center;
+      animation: strLogicGoal 3.6s ease-in-out infinite;
+    }
+
+    /* 3) 视觉与设计：贝塞尔曲线绘制 + 构图锚点律动 */
+    @keyframes strVisualDraw {
+      0% { stroke-dashoffset: 52; }
+      55%, 80% { stroke-dashoffset: 0; }
+      100% { stroke-dashoffset: -52; }
+    }
+    @keyframes strVisualTilt {
+      0%, 100% { transform: rotate(-6deg); }
+      50% { transform: rotate(6deg); }
+    }
+    .str-visual-curve { animation: strVisualDraw 3.8s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+    .str-visual-handle {
+      transform-box: fill-box; transform-origin: center;
+      animation: strVisualTilt 3.8s ease-in-out infinite;
+    }
+
+    /* 4) 表达与写作：三行文字依次浮现 + 声波微澜 */
+    @keyframes strExpLine {
+      0%, 10% { stroke-dashoffset: 24; opacity: 0.3; }
+      45%, 82% { stroke-dashoffset: 0; opacity: 1; }
+      100% { stroke-dashoffset: 24; opacity: 0.3; }
+    }
+    @keyframes strExpWave {
+      0%, 30%, 100% { opacity: 0.2; transform: translateX(-1px); }
+      60% { opacity: 0.95; transform: translateX(1.5px); }
+    }
+    .str-exp-l1 { animation: strExpLine 3.6s ease-in-out infinite; }
+    .str-exp-l2 { animation: strExpLine 3.6s ease-in-out 0.25s infinite; }
+    .str-exp-l3 { animation: strExpLine 3.6s ease-in-out 0.5s infinite; }
+    .str-exp-wave1 { animation: strExpWave 3.6s ease-in-out 0.3s infinite; }
+    .str-exp-wave2 { animation: strExpWave 3.6s ease-in-out 0.55s infinite; }
+
+    /* 5) 阅读与探索：书页轻翻 + 上方星芒闪烁 */
+    @keyframes strExploreFlip {
+      0%, 100% { transform: scaleX(1); opacity: 0.9; }
+      48% { transform: scaleX(0.32); opacity: 0.55; }
+      52% { transform: scaleX(0.32); opacity: 0.55; }
+    }
+    @keyframes strExploreStar {
+      0%, 100% { transform: scale(0.84) rotate(0deg); opacity: 0.72; }
+      50% { transform: scale(1.16) rotate(45deg); opacity: 1; }
+    }
+    .str-explore-page {
+      transform-box: fill-box; transform-origin: left center;
+      animation: strExploreFlip 4.0s ease-in-out infinite;
+    }
+    .str-explore-star {
+      transform-box: fill-box; transform-origin: center;
+      animation: strExploreStar 4.0s ease-in-out infinite;
+    }
+
+    /* 6) 体能与活力：律动生命波形 + 呼吸圆环 */
+    @keyframes strBodyPulse {
+      0% { stroke-dashoffset: 48; }
+      60%, 82% { stroke-dashoffset: 0; }
+      100% { stroke-dashoffset: -48; }
+    }
+    @keyframes strBodyRing {
+      0%, 100% { transform: scale(0.95); opacity: 0.34; }
+      50% { transform: scale(1.05); opacity: 0.72; }
+    }
+    .str-body-pulse { animation: strBodyPulse 2.8s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+    .str-body-ring {
+      transform-box: fill-box; transform-origin: center;
+      animation: strBodyRing 2.8s ease-in-out infinite;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .simple-str-icon * { animation: none !important; }
+    }
+
     /* Chronicle Vertical Scroll Timeline */
     .chronicle-timeline { position: relative; padding-left: 18px; }
     .chronicle-timeline::before {

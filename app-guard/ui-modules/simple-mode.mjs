@@ -215,6 +215,78 @@ function escText(str) {
     .replace(/"/g, '&quot;');
 }
 
+function renderStrengthIconSvg(id, compact = false) {
+  const cls = `simple-str-icon icon-${id}${compact ? ' compact' : ''}`;
+  if (id === 'create') {
+    return `<svg class="${cls}" viewBox="0 0 44 44" aria-hidden="true">
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <polygon class="str-base" points="22,26 34,20 34,31 22,37 10,31 10,20" stroke="currentColor" stroke-width="1.5"/>
+        <polyline class="str-base" points="10,20 22,26 34,20" stroke="currentColor" stroke-width="1.3" opacity="0.65"/>
+        <line class="str-base" x1="22" y1="26" x2="22" y2="37" stroke="currentColor" stroke-width="1.3" opacity="0.65"/>
+        <g class="str-create-top">
+          <polygon points="22,8 32,13 22,18 12,13" stroke="var(--gold)" stroke-width="1.6" fill="var(--gold-soft)"/>
+          <polyline points="12,13 12,18 22,23 32,18 32,13" stroke="var(--gold)" stroke-width="1.5"/>
+        </g>
+        <circle class="str-create-spark" cx="35" cy="11" r="2" fill="var(--gold)"/>
+      </g>
+    </svg>`;
+  }
+  if (id === 'logic') {
+    return `<svg class="${cls}" viewBox="0 0 44 44" aria-hidden="true">
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path class="str-logic-path" d="M10,30 L18,16 L28,26 L35,12" stroke="var(--gold)" stroke-width="1.7" stroke-dasharray="48"/>
+        <line x1="10" y1="30" x2="28" y2="26" stroke="currentColor" stroke-width="1.1" opacity="0.35"/>
+        <line x1="18" y1="16" x2="35" y2="12" stroke="currentColor" stroke-width="1.1" opacity="0.35"/>
+        <circle cx="10" cy="30" r="2.6" fill="var(--bg)" stroke="currentColor" stroke-width="1.5"/>
+        <circle cx="18" cy="16" r="2.6" fill="var(--bg)" stroke="currentColor" stroke-width="1.5"/>
+        <circle cx="28" cy="26" r="2.6" fill="var(--bg)" stroke="currentColor" stroke-width="1.5"/>
+        <polygon class="str-logic-goal" points="35,8.5 38.5,12 35,15.5 31.5,12" fill="var(--gold)"/>
+      </g>
+    </svg>`;
+  }
+  if (id === 'visual') {
+    return `<svg class="${cls}" viewBox="0 0 44 44" aria-hidden="true">
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path class="str-visual-curve" d="M9,31 C13,11 31,33 35,13" stroke="var(--gold)" stroke-width="1.8" stroke-dasharray="52"/>
+        <g class="str-visual-handle">
+          <line x1="13" y1="11" x2="31" y2="11" stroke="currentColor" stroke-width="1.1" opacity="0.55"/>
+          <circle cx="13" cy="11" r="2.1" fill="var(--gold)"/>
+          <circle cx="31" cy="11" r="2.1" fill="var(--bg)" stroke="var(--gold)" stroke-width="1.4"/>
+        </g>
+        <rect x="7" y="29" width="4.4" height="4.4" rx="1" fill="var(--bg)" stroke="currentColor" stroke-width="1.4"/>
+        <rect x="32.6" y="10.8" width="4.4" height="4.4" rx="1" fill="var(--bg)" stroke="currentColor" stroke-width="1.4"/>
+      </g>
+    </svg>`;
+  }
+  if (id === 'express') {
+    return `<svg class="${cls}" viewBox="0 0 44 44" aria-hidden="true">
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <line class="str-exp-l1" x1="9" y1="15" x2="27" y2="15" stroke="currentColor" stroke-width="1.6" stroke-dasharray="20"/>
+        <line class="str-exp-l2" x1="9" y1="22" x2="31" y2="22" stroke="var(--gold)" stroke-width="1.7" stroke-dasharray="24"/>
+        <line class="str-exp-l3" x1="9" y1="29" x2="23" y2="29" stroke="currentColor" stroke-width="1.6" stroke-dasharray="16" opacity="0.72"/>
+        <path class="str-exp-wave1" d="M32,16 A6,6 0 0 1 32,28" stroke="var(--gold)" stroke-width="1.4"/>
+        <path class="str-exp-wave2" d="M35.5,12.5 A10.5,10.5 0 0 1 35.5,31.5" stroke="var(--gold)" stroke-width="1.2" opacity="0.65"/>
+      </g>
+    </svg>`;
+  }
+  if (id === 'explore') {
+    return `<svg class="${cls}" viewBox="0 0 44 44" aria-hidden="true">
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22,33 C18,30.5 13,30 8.5,31 L8.5,17 C13,16 18,16.5 22,19" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M22,33 C26,30.5 31,30 35.5,31 L35.5,17 C31,16 26,16.5 22,19" stroke="currentColor" stroke-width="1.5"/>
+        <path class="str-explore-page" d="M22,19 C25.5,15 30,14.5 33.5,15.5 L33.5,28.5 C29.5,27.5 25.5,28.5 22,33 Z" stroke="var(--gold)" stroke-width="1.5" fill="var(--gold-soft)"/>
+        <path class="str-explore-star" d="M22,6 L23.4,10.2 L27.6,11.6 L23.4,13 L22,17.2 L20.6,13 L16.4,11.6 L20.6,10.2 Z" fill="var(--gold)"/>
+      </g>
+    </svg>`;
+  }
+  return `<svg class="${cls}" viewBox="0 0 44 44" aria-hidden="true">
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <circle class="str-body-ring" cx="22" cy="22" r="14.5" stroke="currentColor" stroke-width="1.3" opacity="0.38"/>
+      <polyline class="str-body-pulse" points="8.5,22 14.5,22 17.5,14 21.5,30 25.5,17.5 28.5,22 35.5,22" stroke="var(--gold)" stroke-width="1.9" stroke-dasharray="48"/>
+    </g>
+  </svg>`;
+}
+
 export function initSimpleMode() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return null;
 
@@ -547,11 +619,16 @@ export function initSimpleMode() {
             const isAutoTop = discovery.topDiscovered && discovery.topDiscovered.id === s.id;
             return `
             <button type="button" class="simple-strength-tile ${chosen && chosen.id === s.id ? 'selected' : ''} ${isAutoTop ? 'recommended' : ''}" data-ob-strength="${s.id}">
-              <div class="simple-strength-tile-top">
-                <strong>${escText(s.name)}</strong>
-                ${isAutoTop ? '<span class="simple-auto-tag">★ 发现潜力</span>' : ''}
+              <div class="simple-strength-tile-head">
+                ${renderStrengthIconSvg(s.id)}
+                <div class="simple-strength-tile-meta">
+                  <div class="simple-strength-tile-top">
+                    <strong>${escText(s.name)}</strong>
+                    ${isAutoTop ? '<span class="simple-auto-tag">★ 发现潜力</span>' : ''}
+                  </div>
+                  <span>${escText(s.tagline)}</span>
+                </div>
               </div>
-              <span>${escText(s.tagline)}</span>
             </button>`;
           }).join('')}
         </div>`;
@@ -714,11 +791,16 @@ export function initSimpleMode() {
               const isAutoTop = discovery.topDiscovered && discovery.topDiscovered.id === s.id;
               return `
               <button type="button" class="simple-strength-tile ${strength && strength.id === s.id ? 'selected' : ''} ${isAutoTop ? 'recommended' : ''}" data-simple-strength="${s.id}">
-                <div class="simple-strength-tile-top">
-                  <strong>${escText(s.name)}</strong>
-                  ${isAutoTop ? '<span class="simple-auto-tag">★ 发现潜力</span>' : ''}
+                <div class="simple-strength-tile-head">
+                  ${renderStrengthIconSvg(s.id)}
+                  <div class="simple-strength-tile-meta">
+                    <div class="simple-strength-tile-top">
+                      <strong>${escText(s.name)}</strong>
+                      ${isAutoTop ? '<span class="simple-auto-tag">★ 发现潜力</span>' : ''}
+                    </div>
+                    <span>${escText(s.tagline)}</span>
+                  </div>
                 </div>
-                <span>${escText(s.tagline)}</span>
               </button>`;
             }).join('')}
           </div>
@@ -733,9 +815,12 @@ export function initSimpleMode() {
       strengthHtml = `
         <div class="simple-card simple-strength-card">
           <div class="simple-card-head">
-            <div>
-              <h3>✨ 核心优势：${escText(strength.name)}</h3>
-              <p class="simple-card-sub">已累计专注 ${count} 轮 · 当前处于「${escText(step.stage)}」阶段</p>
+            <div class="simple-strength-active-head">
+              ${renderStrengthIconSvg(strength.id, true)}
+              <div>
+                <h3>核心优势：${escText(strength.name)}</h3>
+                <p class="simple-card-sub">已累计专注 ${count} 轮 · 当前处于「${escText(step.stage)}」阶段</p>
+              </div>
             </div>
             <button type="button" class="simple-link-btn" data-simple-act="repick-strength">切换方向</button>
           </div>
