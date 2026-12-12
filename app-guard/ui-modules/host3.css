@@ -613,26 +613,79 @@
     #budgetBox.low::after { background: var(--warn); }
     #budgetBox.empty::after { background: #c53030; width: 100%; }
 
-    /* Hybrid Real-Time 3D Gilded Crystal Dragon Seal Ceremony (局部渲染舞台 + 朱红 SVG 方印，播完即毁零开销) */
-    .seal-3d-stage-backdrop {
+    /* Astrolabe Alignment Ceremony (星盘归位 · 精密黄铜星轨锁定，纯矢量零依赖，播完即毁) */
+    .astrolabe-ceremony-backdrop {
       position: fixed; inset: 0; z-index: 9997; pointer-events: none;
       display: grid; place-items: center;
-      background: radial-gradient(circle at 50% 52%, rgba(16, 13, 10, 0.56), rgba(6, 7, 11, 0.78) 64%, rgba(3, 4, 7, 0.86));
+      background: radial-gradient(
+        circle at 50% 50%,
+        color-mix(in srgb, var(--bg) 52%, transparent) 0%,
+        color-mix(in srgb, var(--bg) 82%, transparent) 68%,
+        color-mix(in srgb, var(--bg) 90%, transparent) 100%
+      );
+      backdrop-filter: blur(2.5px);
       opacity: 0;
     }
-    .seal-3d-stage-box {
-      position: relative; pointer-events: none;
+    .astrolabe-ceremony-stage {
+      position: relative; width: min(360px, 84vw); height: min(360px, 84vw);
       display: grid; place-items: center;
+      pointer-events: none;
     }
-    .seal-3d-webgl-canvas {
-      display: block; width: 100%; height: 100%; pointer-events: none;
+    .astrolabe-ceremony-svg {
+      width: 100%; height: 100%; overflow: visible;
+      filter: drop-shadow(0 0 18px color-mix(in srgb, var(--gold) 22%, transparent));
     }
-    .seal-3d-svg-imprint {
-      position: absolute; left: 50%; top: 62%;
-      width: 148px; height: 148px;
-      pointer-events: none; opacity: 0;
-      transform: translate(-50%, -50%) scale(1.08);
-      filter: drop-shadow(0 0 18px rgba(217, 56, 41, 0.55)) drop-shadow(0 0 34px rgba(232, 190, 108, 0.25));
+    .astrolabe-ceremony-svg .astro-ring,
+    .astrolabe-ceremony-svg .astro-pulse-ring {
+      transform-box: view-box;
+      transform-origin: 180px 180px;
+    }
+    .astrolabe-ceremony-svg .astro-stroke-faint { stroke: color-mix(in srgb, var(--gold) 32%, transparent); }
+    .astrolabe-ceremony-svg .astro-stroke-mid { stroke: color-mix(in srgb, var(--gold) 58%, transparent); }
+    .astrolabe-ceremony-svg .astro-stroke-bright { stroke: var(--gold); }
+    .astrolabe-ceremony-svg .astro-tick-minor { stroke: color-mix(in srgb, var(--gold) 34%, transparent); stroke-width: 0.75; }
+    .astrolabe-ceremony-svg .astro-tick-major { stroke: color-mix(in srgb, var(--gold) 68%, transparent); stroke-width: 1.05; }
+    .astrolabe-ceremony-svg .astro-tick-cardinal { stroke: var(--gold); stroke-width: 1.6; stroke-linecap: round; }
+    .astrolabe-ceremony-svg .astro-node-gold,
+    .astrolabe-ceremony-svg .astro-pointer-gold,
+    .astrolabe-ceremony-svg .astro-dust-gold { fill: var(--gold); }
+    .astrolabe-ceremony-svg .astro-node-accent,
+    .astrolabe-ceremony-svg .astro-dust-accent { fill: var(--gold); opacity: 0.9; }
+    .astrolabe-ceremony-svg.accent-cinnabar .astro-node-accent,
+    .astrolabe-ceremony-svg.accent-cinnabar .astro-dust-accent { fill: #d9483b; }
+    .astrolabe-ceremony-svg .astro-pulse-ring {
+      stroke: var(--gold);
+      opacity: 0;
+    }
+    .astrolabe-ceremony-svg .astro-dust-gold,
+    .astrolabe-ceremony-svg .astro-dust-accent {
+      opacity: 0;
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .astrolabe-ceremony-plaque {
+      position: absolute; inset: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 6px; pointer-events: none;
+    }
+    .astrolabe-ceremony-title {
+      font-family: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+      font-size: 32px; font-weight: 700; line-height: 1.1;
+      color: var(--ink);
+      letter-spacing: 0.16em; padding-left: 0.16em;
+      text-shadow: 0 0 20px color-mix(in srgb, var(--gold) 35%, transparent);
+      opacity: 0;
+    }
+    .astrolabe-ceremony-rule {
+      width: 44px; height: 1px;
+      background: linear-gradient(90deg, transparent, var(--gold), transparent);
+      opacity: 0;
+    }
+    .astrolabe-ceremony-sub {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px; font-weight: 600; letter-spacing: 0.22em;
+      color: var(--gold); text-transform: uppercase;
+      opacity: 0;
     }
 
     /* Chronicle Vertical Scroll Timeline */

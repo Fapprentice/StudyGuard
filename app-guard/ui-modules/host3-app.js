@@ -391,15 +391,15 @@
       }, { passive: true });
     })();
 
-    // 独立封装的混合式实时 3D 鎏金琉璃龙玺仪式动效桥接（不侵入业务逻辑，支持重复触发与主动取消）
-    function showSealStampOverlay(label = '已证', gold = false, quality) {
-      if (!window.StudyGuardSealCeremony || typeof window.StudyGuardSealCeremony.play !== 'function') return;
-      window.StudyGuardSealCeremony.play({ label, gold, quality });
+    // 独立封装的「星盘归位」精密星轨仪式动效桥接（纯矢量零依赖，支持重复触发与主动取消）
+    function showSealStampOverlay(label = '已证', gold = false, subtitle) {
+      if (!window.StudyGuardAstrolabeCeremony || typeof window.StudyGuardAstrolabeCeremony.play !== 'function') return;
+      window.StudyGuardAstrolabeCeremony.play({ label, gold, subtitle });
     }
-    window.previewSealStamp = (label = '破壁', gold = true, quality) => showSealStampOverlay(label, gold, quality);
+    window.previewSealStamp = (label = '破壁', gold = true, subtitle) => showSealStampOverlay(label, gold, subtitle);
     window.cancelSealStamp = () => {
-      if (window.StudyGuardSealCeremony && typeof window.StudyGuardSealCeremony.cancel === 'function') {
-        window.StudyGuardSealCeremony.cancel();
+      if (window.StudyGuardAstrolabeCeremony && typeof window.StudyGuardAstrolabeCeremony.cancel === 'function') {
+        window.StudyGuardAstrolabeCeremony.cancel();
       }
     };
 
@@ -1632,7 +1632,7 @@
         { label: '立即整合 Sleep-Time 长期记忆', sub: '从近 14 天成果与账本蒸馏个体认知画像', run: () => window.consolidateMemoryUi() },
         { label: '释放心流期延迟收件箱', sub: '批量查看心流保护期间自动暂缓的低优提示', run: () => window.flushDeferredUi() },
         { label: '查看键盘快捷键速查表', sub: '快捷键 ? · 视图切换 / 极简心流 / 全局呼出', run: () => document.getElementById('shortcutsDlg')?.showModal() },
-        { label: '预览玉玺落印动效', sub: '流光聚玺 → 沉印落章 → 余韵震波', run: () => window.previewSealStamp('破壁', true) },
+        { label: '预览星盘归位动效', sub: '精密星轨校准 → 刻度咬合锁定 → 秩序铭文', run: () => window.previewSealStamp('破壁', true) },
         { label: '收起 / 展开左侧边栏', sub: '快捷键 Alt+B · 窄屏分屏时释放更多工作区宽度', run: () => window.toggleSidebar() },
         { label: 'AI 拆解新目标', sub: '结合体征拆出今天最小一步', run: () => document.getElementById('aiDecomposeBtn').click() },
         { label: '探测今日限定奇遇', sub: '针对短板属性生成 2 小时限时奇遇', run: () => window.triggerEncounter() },
