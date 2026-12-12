@@ -1193,6 +1193,14 @@
     }
     .simple-main.is-immersed .simple-secondary-stack { opacity: 0.32; }
     .simple-main.is-immersed .simple-secondary-stack:hover { opacity: 0.92; }
+    .simple-autopilot-bar {
+      width: min(320px, 86%); height: 5px; border-radius: 999px; overflow: hidden;
+      background: var(--hairline-strong);
+    }
+    .simple-autopilot-fill {
+      height: 100%; border-radius: 999px; background: #2e9e62;
+      transition: width .5s ease;
+    }
 
     /* Chronicle Vertical Scroll Timeline */
     .chronicle-timeline { position: relative; padding-left: 18px; }

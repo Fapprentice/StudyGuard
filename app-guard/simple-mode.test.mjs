@@ -7,6 +7,8 @@ import {
   getMicroStepsForStrength,
   buildTranscendenceChallenge,
   detectStagePromotion,
+  snapFocusDuration,
+  computeProactiveDecision,
 } from './ui-modules/simple-mode.mjs';
 
 test('simple-mode: STRENGTH_CATALOG defines 6 all-ages strengths with 4-stage ladders', () => {
@@ -60,4 +62,23 @@ test('simple-mode: buildTranscendenceChallenge adapts to recent highlights and u
   assert.deepEqual(detectStagePromotion(1, 2), { promoted: true, stageLabel: '拿手' });
   assert.deepEqual(detectStagePromotion(5, 6), { promoted: true, stageLabel: '出众' });
   assert.deepEqual(detectStagePromotion(19, 20), { promoted: true, stageLabel: '突破边界' });
+});
+
+test('simple-mode: computeProactiveDecision autonomously adapts to fatigue, return-resume & passive autopilot', () => {
+  assert.equal(snapFocusDuration(15), 15);
+  assert.equal(snapFocusDuration(25), 25);
+  assert.equal(snapFocusDuration(50), 45);
+
+  const create = STRENGTH_CATALOG.find((s) => s.id === 'create');
+  const tired = computeProactiveDecision({ chronobiology: { ultradianAlert: true } }, {}, create, 1, []);
+  assert.equal(tired.kind, 'suggest-break');
+
+  const resumed = computeProactiveDecision({}, { returnResume: { message: '继续刚才的代码模块' } }, create, 1, []);
+  assert.equal(resumed.kind, 'resume');
+  assert.match(resumed.reason, /代码模块/);
+
+  const passive = computeProactiveDecision({ autopilot: { enabled: true, progressPct: 68 }, flowChannel: { recommendedMin: 40 } }, {}, create, 1, []);
+  assert.equal(passive.kind, 'autopilot-live');
+  assert.equal(passive.autopilotPct, 68);
+  assert.equal(passive.recommendedDuration, 45);
 });

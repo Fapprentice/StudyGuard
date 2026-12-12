@@ -260,6 +260,69 @@ export function detectStagePromotion(prevCount, nextCount) {
   return { promoted: false, stageLabel: '' };
 }
 
+export function snapFocusDuration(recommendedMin) {
+  const m = Number(recommendedMin);
+  if (!Number.isFinite(m) || m <= 0) return 25;
+  if (m <= 18) return 15;
+  if (m <= 34) return 25;
+  return 45;
+}
+
+export function computeProactiveDecision(dash, proactive, strength, count = 0, highlights = []) {
+  const d = dash || {};
+  const pr = proactive || {};
+  const auto = d.autopilot || {};
+  const ch = d.chronobiology || {};
+  const fl = d.flowChannel || {};
+  const recommendedDuration = snapFocusDuration(fl.recommendedMin);
+
+  // 1) Fatigue protection takes highest priority
+  if (ch.ultradianAlert) {
+    return {
+      kind: 'suggest-break',
+      badge: '✦ 主动护航 · 建议休整',
+      reason: '你已连续专注较长时间，先休息 5 分钟恢复精力，效率会更高。',
+      recommendedDuration,
+      autopilotPct: 0,
+    };
+  }
+
+  // 2) Return-to-desk resume cue from proactive engine
+  const resumeCue = pr.returnResume || (Array.isArray(pr.pulses) && pr.pulses.find((p) => p && p.kind === 'return-resume'));
+  if (resumeCue && (resumeCue.title || resumeCue.message)) {
+    return {
+      kind: 'resume',
+      badge: '✦ 欢迎回来 · 一键接续',
+      reason: String(resumeCue.message || resumeCue.title),
+      recommendedDuration,
+      autopilotPct: Number(auto.progressPct) || 0,
+    };
+  }
+
+  // 3) Live passive autopilot progress (user is already studying without clicking Start!)
+  if (auto.enabled && Number(auto.progressPct) > 0) {
+    return {
+      kind: 'autopilot-live',
+      badge: `● 自动感知专注中 · ${Math.round(Number(auto.progressPct))}%`,
+      reason: '无需手动点击开始，系统正在后台自动为你累计本轮专注，满一轮将自动入账。',
+      recommendedDuration,
+      autopilotPct: Math.min(100, Math.round(Number(auto.progressPct))),
+    };
+  }
+
+  // 4) Default proactive ready state with strength guidance
+  const challenge = strength ? buildTranscendenceChallenge(strength, count, highlights) : null;
+  return {
+    kind: 'ready',
+    badge: '✦ 已为你选好下一步',
+    reason: strength
+      ? `已自动匹配 ${recommendedDuration} 分钟节奏，继续推进「${strength.name}」（${challenge.stageLabel}）。`
+      : `已自动匹配 ${recommendedDuration} 分钟节奏，点一下即可开始。`,
+    recommendedDuration,
+    autopilotPct: 0,
+  };
+}
+
 export function buildTranscendenceChallenge(strength, count = 0, highlights = []) {
   const safeStrength = strength || STRENGTH_CATALOG[0];
   const n = Math.max(0, Number(count) || 0);
@@ -510,8 +573,9 @@ export function initSimpleMode() {
   let activeRecognizer = null;
   let strengthProfile = readStrengthProfile();
   let pickingStrength = false;
-  let selectedMinutes = Number(localStorage.getItem(STORAGE_DURATION_KEY)) || 25;
-  if (![15, 25, 45].includes(selectedMinutes)) selectedMinutes = 25;
+  let selectedMinutes = Number(localStorage.getItem(STORAGE_DURATION_KEY)) || 0;
+  if (selectedMinutes && ![15, 25, 45].includes(selectedMinutes)) selectedMinutes = 25;
+  let userPickedDuration = Boolean(selectedMinutes);
 
   // 3-step welcome guide (only shown on first run if no strength chosen yet, or manually opened)
   let onboardStep = (localStorage.getItem(STORAGE_ONBOARD_KEY) === '1' || strengthProfile.primaryId) ? 0 : 1;
@@ -522,6 +586,10 @@ export function initSimpleMode() {
   let breakUntilMs = 0;
   let breakTotalSec = 0;
   let lastDashboard = null;
+  let lastProactive = null;
+  let autoSettlingQuestId = null;
+  let lastAutoArtCount = -1;
+  let pollTimer = null;
   let tickTimer = null;
   let undoTimer = null;
   let lastUndo = null; // { message, artifactId, title, strengthId, tagged }
@@ -548,6 +616,18 @@ export function initSimpleMode() {
     const isSimple = mode === 'simple';
     document.body.classList.toggle('simple-mode', isSimple);
     root.style.display = isSimple ? 'block' : 'none';
+    if (isSimple) {
+      if (!pollTimer) {
+        pollTimer = setInterval(() => {
+          if (mode === 'simple' && !document.hidden) {
+            loadAndRender();
+          }
+        }, 15000);
+      }
+    } else if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
   }
 
   function setMode(nextMode) {
@@ -893,6 +973,24 @@ export function initSimpleMode() {
         const timerEl = root.querySelector('#simpleCountdown');
         const arcEl = root.querySelector('#simpleFocusArc');
         if (!live || !timerEl) return;
+        // Autonomous auto-settle when countdown reaches 00:00 — zero manual completion click!
+        if (live.remainSec <= 0 && autoSettlingQuestId !== live.questId) {
+          autoSettlingQuestId = live.questId;
+          const all = ((lastDashboard && lastDashboard.quests && lastDashboard.quests.main) || [])
+            .concat((lastDashboard && lastDashboard.quests && lastDashboard.quests.daily) || []);
+          const q = all.find((x) => x.id === live.questId) || { id: live.questId, title: live.title, rewardMin: 15 };
+          stopFocusSession()
+            .then(() => completeTask(q))
+            .then(() => {
+              autoSettlingQuestId = null;
+              startBreakTimer(5);
+            })
+            .catch((err) => {
+              console.warn('[SimpleMode] auto-settle failed:', err.message);
+              autoSettlingQuestId = null;
+            });
+          return;
+        }
         timerEl.textContent = formatMMSS(live.remainSec);
         if (arcEl) {
           arcEl.setAttribute('stroke-dashoffset', (440 * (1 - live.pct / 100)).toFixed(1));
@@ -1067,6 +1165,12 @@ export function initSimpleMode() {
       saveStrengthProfile(strengthProfile);
     }
     const strength = getCurrentStrength();
+    const curCount = strength ? (strengthProfile.counts[strength.id] || 0) : 0;
+    const proactiveDecision = computeProactiveDecision(dash, lastProactive, strength, curCount, strengthProfile.highlights);
+    if (!userPickedDuration) {
+      selectedMinutes = proactiveDecision.recommendedDuration;
+    }
+    const effectiveMinutes = selectedMinutes || proactiveDecision.recommendedDuration || 25;
     const hasSpeechRec = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
     if (activeSess && !activeFocusSteps.length) {
       prepareActiveFocusSteps(strength);
@@ -1152,28 +1256,34 @@ export function initSimpleMode() {
         </div>`;
     } else {
       const autoGoal = strength
-        ? buildTranscendenceChallenge(strength, strengthProfile.counts[strength.id] || 0, strengthProfile.highlights).goal
+        ? buildTranscendenceChallenge(strength, curCount, strengthProfile.highlights).goal
         : '选一件重要的事，开始专注';
-      const heroTitle = primaryTask ? primaryTask.title : autoGoal;
-      const heroTip = strength
-        ? `当前优势方向「${strength.name}」，点一下即可进入沉浸专注并自动展开 3 步指引。`
-        : `一次只做一件事，点击下方按钮开始 ${selectedMinutes} 分钟专注。`;
-      const primaryLabel = primaryTask
-        ? `▶ 开始专注 ${selectedMinutes} 分钟`
-        : `▶ 开始优势练习 ${selectedMinutes} 分钟`;
+      const heroTitle = proactiveDecision.kind === 'suggest-break'
+        ? '先休息 5 分钟，让精力回满'
+        : (primaryTask ? primaryTask.title : autoGoal);
+      const heroTip = proactiveDecision.reason;
+      const primaryAct = proactiveDecision.kind === 'suggest-break' ? 'start-break-5' : 'start-hero';
+      const primaryLabel = proactiveDecision.kind === 'suggest-break'
+        ? '🌿 立刻休息 5 分钟'
+        : (primaryTask ? `▶ 开始专注 ${effectiveMinutes} 分钟` : `▶ 开始优势练习 ${effectiveMinutes} 分钟`);
+      const autoBarHtml = proactiveDecision.autopilotPct > 0 ? `
+        <div class="simple-autopilot-bar" title="后台无感专注正在自动累计，满 100% 将自动入账">
+          <div class="simple-autopilot-fill" style="width:${proactiveDecision.autopilotPct}%"></div>
+        </div>` : '';
       heroHtml = `
-        <div class="simple-hero">
-          <div class="simple-status-badge">✦ 此刻专注</div>
+        <div class="simple-hero ${proactiveDecision.kind === 'suggest-break' ? 'is-break' : ''}">
+          <div class="simple-status-badge ${proactiveDecision.kind === 'autopilot-live' || proactiveDecision.kind === 'suggest-break' ? 'running' : ''}">${escText(proactiveDecision.badge)}</div>
           <h2 class="simple-hero-title">${escText(heroTitle)}</h2>
           <p class="simple-hero-tip">${escText(heroTip)}</p>
+          ${autoBarHtml}
           <div class="simple-duration-row" role="group" aria-label="选择专注时长">
             ${[15, 25, 45].map((m) => `
-              <button type="button" class="simple-dur-pill ${selectedMinutes === m ? 'active' : ''}" data-simple-dur="${m}">${m} 分钟</button>
+              <button type="button" class="simple-dur-pill ${effectiveMinutes === m ? 'active' : ''}" data-simple-dur="${m}">${m} 分钟</button>
             `).join('')}
           </div>
           <div class="simple-hero-actions">
-            <button type="button" class="simple-btn-primary" data-simple-act="start-hero">${escText(primaryLabel)}</button>
-            ${primaryTask ? '<button type="button" class="simple-btn-soft" data-simple-act="done-hero">✓ 标记已完成</button>' : ''}
+            <button type="button" class="simple-btn-primary" data-simple-act="${primaryAct}">${escText(primaryLabel)}</button>
+            ${primaryTask && proactiveDecision.kind !== 'suggest-break' ? '<button type="button" class="simple-btn-soft" data-simple-act="done-hero">✓ 标记已完成</button>' : ''}
           </div>
         </div>`;
     }
@@ -1395,6 +1505,7 @@ export function initSimpleMode() {
     const dur = target.getAttribute('data-simple-dur');
     if (dur) {
       selectedMinutes = Number(dur) || 25;
+      userPickedDuration = true;
       localStorage.setItem(STORAGE_DURATION_KEY, String(selectedMinutes));
       render();
       return;
@@ -1481,7 +1592,7 @@ export function initSimpleMode() {
       if (btn) btn.click();
     } else if (act === 'start-hero') {
       const top = pickTopTasks(lastDashboard)[0] || null;
-      await startFocusTask(top, selectedMinutes);
+      await startFocusTask(top, selectedMinutes || 25);
     } else if (act === 'done-hero') {
       const top = pickTopTasks(lastDashboard)[0] || null;
       if (top) await completeTask(top);
@@ -1553,9 +1664,32 @@ export function initSimpleMode() {
 
   async function loadAndRender() {
     try {
-      const dash = await apiJson('/api/growth/dashboard');
+      const [dash, pr] = await Promise.all([
+        apiJson('/api/growth/dashboard'),
+        apiJson('/api/proactive/state').catch((err) => {
+          console.warn('[SimpleMode] proactive state skipped:', err.message);
+          return null;
+        }),
+      ]);
       if (dash && dash.ok) {
+        const prevCount = lastAutoArtCount;
+        const nextArtCount = Array.isArray(dash.recentArtifacts) ? dash.recentArtifacts.length : 0;
         lastDashboard = dash;
+        lastAutoArtCount = nextArtCount;
+        // Detect background autopilot settlement while user never clicked a button!
+        if (prevCount >= 0 && nextArtCount > prevCount && !lastUndo) {
+          const newest = dash.recentArtifacts[0];
+          if (newest && newest.title) {
+            triggerCelebration('已证', '自动专注已入账', `系统已自动为你记入本轮专注：${newest.title}`);
+            showUndoNotice(`后台已自动完成记账：「${newest.title}」`, newest.id || null, {
+              title: newest.title,
+              strengthId: strengthProfile.primaryId || '',
+            });
+          }
+        }
+      }
+      if (pr && pr.ok) {
+        lastProactive = pr;
       }
     } catch (err) {
       console.warn('[SimpleMode] dashboard fetch failed:', err.message);
