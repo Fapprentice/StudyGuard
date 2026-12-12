@@ -11,6 +11,7 @@ import {
   revertStrengthProgressForUndo,
   isCountableFocusArtifact,
   reconcileUnseenFocusArtifacts,
+  buildStrengthHypotheses,
   timeDecayWeight,
   resolveStrengthFrontier,
   analyzeRealStrengths,
@@ -29,6 +30,7 @@ export {
   revertStrengthProgressForUndo,
   isCountableFocusArtifact,
   reconcileUnseenFocusArtifacts,
+  buildStrengthHypotheses,
   timeDecayWeight,
   resolveStrengthFrontier,
   analyzeRealStrengths,
@@ -37,9 +39,53 @@ export {
 
 const STORAGE_MODE_KEY = 'sg_ui_mode_v4';
 const STORAGE_STRENGTH_KEY = 'sg_strength_profile_v1';
+const STORAGE_CORRECTIONS_KEY = 'sg_strength_corrections_v1';
 const STORAGE_VOICE_KEY = 'sg_simple_voice_v1';
 const STORAGE_ONBOARD_KEY = 'sg_simple_onboard_v1';
 const STORAGE_DURATION_KEY = 'sg_simple_duration_v1';
+
+const SIMPLE_NAV_TABS = Object.freeze([
+  { id: 'today', label: '今天' },
+  { id: 'growth', label: '成长' },
+  { id: 'explore', label: '探索' },
+  { id: 'memory', label: '回忆' },
+]);
+
+const MEMORY_CATEGORY_LABELS = Object.freeze({
+  goal: '目标',
+  preference: '偏好',
+  capability: '能力',
+  pattern: '规律',
+  episode: '经历',
+});
+
+function readStrengthCorrections() {
+  try {
+    const raw = localStorage.getItem(STORAGE_CORRECTIONS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) {
+    console.warn('[SimpleMode] strength corrections reset:', err.message);
+    return {};
+  }
+}
+
+function saveStrengthCorrections(corr) {
+  localStorage.setItem(STORAGE_CORRECTIONS_KEY, JSON.stringify(corr || {}));
+  if (typeof fetch === 'function') {
+    fetch('/api/companion/strength-profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ corrections: corr || {} }),
+    })
+      .then((res) => {
+        if (!res.ok) console.warn('[SimpleMode] strength corrections sync HTTP', res.status);
+      })
+      .catch((err) => {
+        console.warn('[SimpleMode] strength corrections sync failed:', err && err.message ? err.message : err);
+      });
+  }
+}
 
 function readStrengthProfile() {
   try {
@@ -62,6 +108,19 @@ function readStrengthProfile() {
 
 function saveStrengthProfile(profile) {
   localStorage.setItem(STORAGE_STRENGTH_KEY, JSON.stringify(profile));
+  if (typeof fetch === 'function') {
+    fetch('/api/companion/strength-profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profile),
+    })
+      .then((res) => {
+        if (!res.ok) console.warn('[SimpleMode] strength profile sync HTTP', res.status);
+      })
+      .catch((err) => {
+        console.warn('[SimpleMode] strength profile sync failed:', err && err.message ? err.message : err);
+      });
+  }
 }
 
 function playGentleChime() {
@@ -398,6 +457,18 @@ export function initSimpleMode() {
   let lastProactive = null;
   let frontierState = null; // persisted era-frontier pack from /api/growth/strength-frontier
   let frontierRefreshing = false;
+  let qualitySummary = null; // 4.2 four-layer real growth summary
+  let autonomyState = null; // 4.5 autonomy stage & metrics
+  let projectsState = { projects: [], activeResume: null }; // 4.4 real-world projects
+  let memoryState = { items: [], neverRecordTopics: [] }; // 4.3 five-category long-term memory
+  let companionBrief = null; // 5.0 unified companion partner brief
+  let companionChat = []; // 5.0 AI partner conversation history
+  let companionSending = false;
+  let discoverResult = null; // 5.0 3-question direction discovery result
+  let syncedProfileOnce = false;
+  let strengthCorrections = readStrengthCorrections();
+  let activeTab = 'today'; // 'today' | 'growth' | 'explore' | 'memory'
+  let restDayActive = false;
   let lastRenderedChallenge = null; // { strengthId, challenge } so claim matches displayed challenge
   let dismissedProactiveKind = '';
   let justFinishedRound = null; // { title, rewardMin } — consent-first break offer
@@ -542,6 +613,25 @@ export function initSimpleMode() {
     });
     strengthProfile.highlights = list.slice(0, 30);
     saveStrengthProfile(strengthProfile);
+    const tagToFriction = {
+      忘我投入: 'flow',
+      例行应付: 'duty',
+      卡住了: 'stuck',
+      累了: 'tired',
+      没兴趣: 'bored',
+    };
+    const frictionKey = tagToFriction[tag] || (tag === '突破进步' || tag === '有了新创意' ? 'flow' : '');
+    if (frictionKey) {
+      apiJson('/api/growth/friction-tag', {
+        method: 'POST',
+        body: JSON.stringify({
+          tag: frictionKey,
+          artifactId: lastUndo.artifactId || '',
+          sessionId: lastUndo.sessionId || '',
+          note: lastUndo.title || '',
+        }),
+      }).catch((err) => console.warn('[SimpleMode] friction tag skipped:', err.message));
+    }
     lastUndo.tagged = true;
     render();
   }
@@ -1070,7 +1160,11 @@ export function initSimpleMode() {
     const activeSess = getActiveSessionInfo(dash);
     const tasks = pickTopTasks(dash);
     const primaryTask = tasks[0] || null;
-    const discovery = analyzeRealStrengths(dash, strengthProfile);
+    const discovery = analyzeRealStrengths(dash, strengthProfile, Date.now(), { corrections: strengthCorrections });
+    if (strengthProfile.primaryId && strengthCorrections[strengthProfile.primaryId]?.action === 'not_my_strength') {
+      strengthProfile.primaryId = discovery.topDiscovered ? discovery.topDiscovered.id : '';
+      saveStrengthProfile(strengthProfile);
+    }
     if (!strengthProfile.primaryId && onboardStep === 0 && discovery.topDiscovered) {
       strengthProfile.primaryId = discovery.topDiscovered.id;
       saveStrengthProfile(strengthProfile);
@@ -1192,23 +1286,35 @@ export function initSimpleMode() {
       const autoGoal = strength
         ? buildTranscendenceChallenge(strength, curCount, strengthProfile.highlights).goal
         : '选一件重要的事，开始专注';
-      const heroTitle = proactiveDecision.kind === 'suggest-break'
+      const activeResumeNow = projectsState && projectsState.activeResume;
+      const isBreakCue = proactiveDecision.kind === 'suggest-break';
+      const heroBadge = isBreakCue || proactiveDecision.kind === 'autopilot-live'
+        ? proactiveDecision.badge
+        : `✦ ${(companionBrief && companionBrief.greeting) || '5.0 成长伙伴'}${activeResumeNow ? ` · 项目 ${activeResumeNow.milestoneProgress}` : ''}`;
+      const heroTitle = isBreakCue
         ? '先休息 5 分钟，让精力回满'
-        : (primaryTask ? primaryTask.title : autoGoal);
-      const heroTip = proactiveDecision.reason;
-      const primaryAct = proactiveDecision.kind === 'suggest-break' ? 'start-break-5' : 'start-hero';
-      const primaryLabel = proactiveDecision.kind === 'suggest-break'
+        : ((activeResumeNow && activeResumeNow.nextConcreteStep)
+          || (primaryTask && primaryTask.title)
+          || (companionBrief && companionBrief.nextBestStep && companionBrief.nextBestStep.title)
+          || autoGoal);
+      const heroTip = isBreakCue
+        ? proactiveDecision.reason
+        : ((companionBrief && companionBrief.opening)
+          ? `${companionBrief.opening}${companionBrief.memoryHint ? ` · ${companionBrief.memoryHint}` : ''}`
+          : `已为你匹配 ${effectiveMinutes} 分钟专注节奏，一次只推进一件有真实产出的事。`);
+      const primaryAct = isBreakCue ? 'start-break-5' : 'start-hero';
+      const primaryLabel = isBreakCue
         ? '🌿 立刻休息 5 分钟'
-        : (primaryTask ? `▶ 开始专注 ${effectiveMinutes} 分钟` : `▶ 开始优势练习 ${effectiveMinutes} 分钟`);
-      const canDismissCue = proactiveDecision.kind === 'suggest-break' || proactiveDecision.kind === 'resume';
+        : (primaryTask || activeResumeNow ? `▶ 开始专注 ${effectiveMinutes} 分钟` : `▶ 开始优势练习 ${effectiveMinutes} 分钟`);
+      const canDismissCue = isBreakCue || proactiveDecision.kind === 'resume';
       const autoBarHtml = proactiveDecision.autopilotPct > 0 ? `
         <div class="simple-autopilot-bar" title="后台无感专注正在自动累计，满 100% 将自动入账">
           <div class="simple-autopilot-fill" style="width:${proactiveDecision.autopilotPct}%"></div>
         </div>` : '';
       heroHtml = `
-        <div class="simple-hero ${proactiveDecision.kind === 'suggest-break' ? 'is-break' : ''}">
+        <div class="simple-hero ${isBreakCue ? 'is-break' : ''}">
           <div class="simple-badge-row">
-            <div class="simple-status-badge ${proactiveDecision.kind === 'autopilot-live' || proactiveDecision.kind === 'suggest-break' ? 'running' : ''}">${escText(proactiveDecision.badge)}</div>
+            <div class="simple-status-badge ${proactiveDecision.kind === 'autopilot-live' || isBreakCue ? 'running' : ''}">${escText(heroBadge)}</div>
             ${canDismissCue ? `<button type="button" class="simple-link-btn" data-dismiss-cue="${proactiveDecision.kind}">暂不需要</button>` : ''}
           </div>
           <h2 class="simple-hero-title">${escText(heroTitle)}</h2>
@@ -1221,7 +1327,7 @@ export function initSimpleMode() {
           </div>
           <div class="simple-hero-actions">
             <button type="button" class="simple-btn-primary" data-simple-act="${primaryAct}">${escText(primaryLabel)}</button>
-            ${primaryTask && proactiveDecision.kind !== 'suggest-break' ? '<button type="button" class="simple-btn-soft" data-simple-act="done-hero">✓ 标记已完成</button>' : ''}
+            ${primaryTask && !isBreakCue ? '<button type="button" class="simple-btn-soft" data-simple-act="done-hero">✓ 标记已完成</button>' : ''}
           </div>
         </div>`;
     }
@@ -1372,12 +1478,300 @@ export function initSimpleMode() {
         </div>
       </div>`;
 
+    const navTabsHtml = isImmersed ? '' : `
+      <nav class="simple-nav-tabs" aria-label="极简主导航">
+        ${SIMPLE_NAV_TABS.map((t) => `
+          <button type="button" class="simple-nav-tab ${activeTab === t.id ? 'active' : ''}" data-simple-tab="${t.id}">${t.label}</button>
+        `).join('')}
+      </nav>`;
+
+    const qCounts = (qualitySummary && qualitySummary.counts) || { input_only: 0, output: 0, mastery: 0, transfer: 0 };
+    const realCount = (qCounts.output || 0) + (qCounts.mastery || 0) + (qCounts.transfer || 0);
+    const autoStageLabel = (autonomyState && autonomyState.stage && autonomyState.stage.label) || autonomy.label;
+
+    const todayFooterHtml = `
+      <div class="simple-footer-summary">
+        近 30 天真实产出/掌握/迁移 <strong>${realCount}</strong> 项 · 当前自主阶段：<strong>${escText(autoStageLabel)}</strong>
+        · <button type="button" class="simple-link-btn" data-simple-act="toggle-rest-day">${restDayActive ? '已开启今日静默休息（点击取消）' : '今天想休息'}</button>
+      </div>`;
+
+    const wr = companionBrief && companionBrief.weeklyReview;
+    const weeklyReviewHtml = wr ? `
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>5.0 伙伴周报（近 7 天真实成长）</h3>
+            <p class="simple-card-sub">完成 ${wr.artifactCount} 项记录 · 真实产出 ${wr.shippedCount} 项 · 现实反馈 ${wr.realFeedbackWins} 项</p>
+          </div>
+        </div>
+        ${wr.shippedTitles && wr.shippedTitles.length ? `
+          <div style="margin-bottom:8px;">
+            ${wr.shippedTitles.map((t) => `<span class="simple-tag-pill">${escText(t)}</span>`).join('')}
+          </div>` : ''}
+        <p class="simple-card-sub" style="margin:0;"><strong>下周建议：</strong>${escText(wr.nextWeekAdvice)}</p>
+      </div>` : '';
+
+    const growthTabHtml = `
+      ${weeklyReviewHtml}
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>四层真实成长评价（近 30 天）</h3>
+            <p class="simple-card-sub">真实成长转化率 ${qualitySummary ? qualitySummary.realGrowthRatePct : 0}% · 综合均分 ${qualitySummary ? qualitySummary.avgScore : 0}</p>
+          </div>
+        </div>
+        <div class="simple-metric-grid">
+          <div class="simple-metric-cell"><strong>${qCounts.input_only || 0}</strong><span>仅投入</span></div>
+          <div class="simple-metric-cell"><strong>${qCounts.output || 0}</strong><span>有产出</span></div>
+          <div class="simple-metric-cell"><strong>${qCounts.mastery || 0}</strong><span>已掌握</span></div>
+          <div class="simple-metric-cell"><strong>${qCounts.transfer || 0}</strong><span>已迁移</span></div>
+        </div>
+      </div>
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>自主成长阶段：${escText(autoStageLabel)}</h3>
+            <p class="simple-card-sub">系统角色：${escText((autonomyState && autonomyState.stage && autonomyState.stage.role) || '引导者')} · 越自主，系统越安静</p>
+          </div>
+        </div>
+        <div class="simple-metric-grid">
+          <div class="simple-metric-cell"><strong>${Math.round(((autonomyState && autonomyState.metrics && autonomyState.metrics.selfInitiatedRate) || 0) * 100)}%</strong><span>自主启动</span></div>
+          <div class="simple-metric-cell"><strong>${Math.round(((autonomyState && autonomyState.metrics && autonomyState.metrics.unforcedCompletionRate) || 0) * 100)}%</strong><span>无强制完成</span></div>
+          <div class="simple-metric-cell"><strong>${Math.round(((autonomyState && autonomyState.metrics && autonomyState.metrics.interventionDeclineRate) || 0) * 100)}%</strong><span>提醒拒绝率</span></div>
+          <div class="simple-metric-cell"><strong>${Math.round(((autonomyState && autonomyState.metrics && autonomyState.metrics.postFadeStability) || 0) * 100)}%</strong><span>降干预稳态</span></div>
+        </div>
+      </div>
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>现实世界项目制成长</h3>
+            <p class="simple-card-sub">用跨周/跨月项目串联每日专注与可展示作品</p>
+          </div>
+        </div>
+        ${(projectsState.projects || []).length ? (projectsState.projects || []).slice(0, 4).map((p) => {
+          const activeMs = (p.milestones || []).find((m) => m.status === 'active');
+          const doneMs = (p.milestones || []).filter((m) => m.status === 'done').length;
+          return `
+            <div class="simple-list-row">
+              <div>
+                <strong>${escText(p.title)}</strong>
+                <span class="simple-tag-pill is-muted">${doneMs}/${(p.milestones || []).length}</span>
+                <div class="simple-card-sub">${escText((p.contextCheckpoint && p.contextCheckpoint.nextConcreteStep) || (activeMs ? activeMs.title : '已完成全部里程碑'))}</div>
+              </div>
+              ${activeMs ? `<button type="button" class="simple-btn-soft" data-proj-ms-pid="${escText(p.id)}" data-proj-ms-mid="${escText(activeMs.id)}">完成当前阶段</button>` : '<span class="simple-tag-pill">已交付</span>'}
+            </div>`;
+        }).join('') : '<p class="simple-card-sub">还没有长期项目，先立一个你想真正做出来的现实项目吧。</p>'}
+        <div class="simple-input-row" style="margin-top:10px;">
+          <input type="text" id="simpleNewProjectInput" class="simple-input" placeholder="新建现实项目（如：独立发布一个小工具）…" maxlength="80" />
+          <button type="button" class="simple-btn-soft" data-simple-act="add-project">立项</button>
+        </div>
+      </div>`;
+
+    const hypPack = buildStrengthHypotheses(dash, strengthProfile, { corrections: strengthCorrections });
+    const hypCardsHtml = Object.values(hypPack.hypotheses || {})
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4)
+      .map((h) => `
+        <div class="simple-list-row">
+          <div>
+            <strong>${escText(h.name)}</strong>
+            <span class="simple-tag-pill ${h.status === 'rejected_by_user' ? 'is-muted' : ''}">${h.status === 'rejected_by_user' ? '已忽略' : `可信度 ${Math.round(h.confidence * 100)}%`}</span>
+            <div class="simple-card-sub">证据 ${h.evidence.length} 项${h.flowRatio != null ? ` · 心流比 ${Math.round(h.flowRatio * 100)}%` : ''}${h.subNiche ? ` · ${escText(h.subNiche)}` : ''}</div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="simple-link-btn" data-corr-id="${escText(h.id)}" data-corr-act="confirm">确认</button>
+            <button type="button" class="simple-link-btn" data-corr-id="${escText(h.id)}" data-corr-act="not_my_strength">非优势</button>
+          </div>
+        </div>`).join('');
+
+    const experimentsHtml = (companionBrief && Array.isArray(companionBrief.directionExperiments) && companionBrief.directionExperiments.length) ? `
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>7 天方向验证实验（5.0 方向罗盘）</h3>
+            <p class="simple-card-sub">把猜测变成现实小实验，一键立项为跨天项目 + 首轮专注</p>
+          </div>
+        </div>
+        ${companionBrief.directionExperiments.map((ex, idx) => `
+          <div class="simple-list-row">
+            <div>
+              <span class="simple-tag-pill ${ex.kind === 'explore' ? 'is-muted' : ''}">${ex.kind === 'explore' ? '陌生探索' : '优势深化'}</span>
+              <strong>${escText(ex.title)}</strong>
+              <div class="simple-card-sub">${escText(ex.why)}</div>
+            </div>
+            <button type="button" class="simple-btn-soft" data-launch-exp="${idx}">立项验证</button>
+          </div>`).join('')}
+      </div>` : '';
+
+    const fq = companionBrief && companionBrief.fiveQuestions;
+    const fiveQuestionsHtml = fq ? `
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>真正懂你 · 五个自我认知问题</h3>
+            <p class="simple-card-sub">基于你的真实行为、心流标签与成果证据持续演化</p>
+          </div>
+        </div>
+        <div class="simple-list-row"><div><span class="simple-tag-pill">最投入</span>${escText(fq.enjoyMost.statement)}</div></div>
+        <div class="simple-list-row"><div><span class="simple-tag-pill">进步最快</span>${escText(fq.fastestGrowth.statement)}</div></div>
+        <div class="simple-list-row"><div><span class="simple-tag-pill is-muted">例行应付</span>${escText(fq.likelyDuty.statement)}</div></div>
+        <div class="simple-list-row"><div><span class="simple-tag-pill">复合潜力</span>${escText(fq.comboPotential.statement)}</div></div>
+        <div class="simple-list-row"><div><span class="simple-tag-pill">下一步探索</span>${escText(fq.nextWorthExploring.statement)}</div></div>
+      </div>` : '';
+
+    const discoverFormHtml = `
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>还不知道方向？3 问生成专属 7 天实验</h3>
+            <p class="simple-card-sub">回答会存入你确认的长期记忆，随时可修改或遗忘</p>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <input type="text" id="simpleDiscEnjoy" class="simple-input" placeholder="1. 最近做过什么让你觉得挺有意思、容易忘了时间的小事？" maxlength="160" />
+          <input type="text" id="simpleDiscAvoid" class="simple-input" placeholder="2. 哪些事情你做起来特别抗拒或只是应付？（选填）" maxlength="160" />
+          <input type="text" id="simpleDiscDream" class="simple-input" placeholder="3. 如果 3 个月后能做出一件让自己骄傲的事，希望是什么？" maxlength="160" />
+          <div>
+            <button type="button" class="simple-btn-primary" data-simple-act="run-discover">生成我的方向实验</button>
+          </div>
+        </div>
+        ${discoverResult && discoverResult.experiments && discoverResult.experiments.length ? `
+          <div class="simple-list-row" style="margin-top:10px;">
+            <div>
+              <span class="simple-tag-pill">已匹配：${escText(discoverResult.matchedStrength.name)}</span>
+              <strong>${escText(discoverResult.experiments[0].title)}</strong>
+              <div class="simple-card-sub">${escText(discoverResult.experiments[0].why)}</div>
+            </div>
+            <button type="button" class="simple-btn-soft" data-simple-act="launch-discovered">一键立项</button>
+          </div>` : ''}
+      </div>`;
+
+    const companionChatHtml = `
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>5.0 深度伙伴对话（本地优先 · 云端需授权）</h3>
+            <p class="simple-card-sub">结合你的长期记忆、近期真实产出与卡点，陪你理清下一步</p>
+          </div>
+          ${companionChat.length ? '<button type="button" class="simple-link-btn" data-simple-act="clear-chat">清空对话</button>' : ''}
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;margin-bottom:10px;">
+          ${companionChat.length ? companionChat.slice(-10).map((m) => `
+            <div style="padding:8px 12px;border-radius:12px;font-size:13px;line-height:1.55;${m.role === 'user' ? 'background:var(--gold-soft);align-self:flex-end;max-width:85%;' : 'background:color-mix(in srgb, var(--surface) 75%, var(--bg));border:1px solid var(--hairline-strong);max-width:92%;'}">
+              ${m.role === 'assistant' ? `<span class="simple-tag-pill ${m.source === 'offline_partner' ? 'is-muted' : ''}">${m.source === 'local_ai' ? '本地 AI' : (m.source === 'cloud_ai' ? '云端 AI' : '离线伙伴')}</span>` : ''}
+              <span>${escText(m.text)}</span>
+            </div>`).join('') : '<p class="simple-card-sub">可以直接问我：最近为什么容易卡住、这周真实成长如何、或接下来值得探索什么方向。</p>'}
+        </div>
+        <div class="simple-idea-chips" style="margin-bottom:8px;">
+          <button type="button" class="simple-idea-chip" data-chat-prompt="帮我复盘这周的真实成长和下周重点">复盘本周成长</button>
+          <button type="button" class="simple-idea-chip" data-chat-prompt="结合我的优势和记忆，推荐一个 7 天方向实验">推荐方向实验</button>
+          <button type="button" class="simple-idea-chip" data-chat-prompt="我最近容易卡住或分心，帮我拆一个 15 分钟最小切口">帮我破卡点</button>
+        </div>
+        <div class="simple-input-row">
+          <input type="text" id="simpleChatInput" class="simple-input" placeholder="和你的成长伙伴聊聊…" maxlength="400" ${companionSending ? 'disabled' : ''} />
+          <button type="button" class="simple-btn-primary" data-simple-act="send-chat" ${companionSending ? 'disabled' : ''}>${companionSending ? '思考中…' : '发送'}</button>
+        </div>
+      </div>`;
+
+    const exploreTabHtml = `
+      ${companionChatHtml}
+      ${fiveQuestionsHtml}
+      ${experimentsHtml}
+      ${discoverFormHtml}
+      ${strengthHtml}
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>优势假设与纠偏（非固定标签）</h3>
+            <p class="simple-card-sub">每项判断附带真实行为证据，你随时可以纠正系统画像</p>
+          </div>
+        </div>
+        ${hypCardsHtml}
+        ${hypPack.shouldOfferExploration && hypPack.exploreSuggestion ? `
+          <div class="simple-hidden-spark" style="margin-top:10px;">
+            反茧房微探索：你最近专注集中在既有方向，不妨花 25 分钟尝试「${escText(hypPack.exploreSuggestion.name)}」微实验，验证新的可能性。
+          </div>` : ''}
+      </div>`;
+
+    const memoryTabHtml = `
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>五类长期记忆（可查看 · 可修改 · 可遗忘）</h3>
+            <p class="simple-card-sub">严格区分「用户确认事实」与「系统观察假设」</p>
+          </div>
+        </div>
+        ${(memoryState.items || []).length ? (memoryState.items || []).slice(0, 12).map((m) => `
+          <div class="simple-list-row">
+            <div>
+              <span class="simple-tag-pill">${escText(MEMORY_CATEGORY_LABELS[m.category] || m.category)}</span>
+              <span class="simple-tag-pill ${m.provenance === 'user_confirmed' ? '' : 'is-muted'}">${m.provenance === 'user_confirmed' ? '用户确认' : (m.provenance === 'evidence_verified' ? '成果验证' : '系统假设')}</span>
+              <span>${escText(m.summary)}</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              ${m.provenance !== 'user_confirmed' ? `<button type="button" class="simple-link-btn" data-mem-confirm="${escText(m.id)}">确认</button>` : ''}
+              <button type="button" class="simple-link-btn" data-mem-forget="${escText(m.id)}">遗忘</button>
+            </div>
+          </div>`).join('') : '<p class="simple-card-sub">暂无长期记忆，可以记下你的目标、偏好或有效方法。</p>'}
+        <div class="simple-input-row" style="margin-top:10px;">
+          <select id="simpleNewMemCat" class="simple-input" style="max-width:96px;">
+            <option value="goal">目标</option>
+            <option value="preference">偏好</option>
+            <option value="pattern">规律</option>
+            <option value="episode">经历</option>
+          </select>
+          <input type="text" id="simpleNewMemInput" class="simple-input" placeholder="记下一条由你确认的长期记忆…" maxlength="160" />
+          <button type="button" class="simple-btn-soft" data-simple-act="add-memory">记下</button>
+        </div>
+      </div>
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>近期真实成果</h3>
+            <p class="simple-card-sub">按时间记录你实际完成的作品与验证里程碑</p>
+          </div>
+        </div>
+        ${((dash && dash.recentArtifacts) || []).length ? ((dash && dash.recentArtifacts) || []).map((a) => `
+          <div class="simple-list-row">
+            <div>
+              <strong>${escText(a.title || a.questTitle || '未命名成果')}</strong>
+              <span class="simple-tag-pill is-muted">${escText((a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier) || a.trustTier || '')}</span>
+              ${a.realWorldFeedback ? `<span class="simple-tag-pill">${escText(a.realWorldFeedback.label)}</span>` : ''}
+              ${a.receipt && a.receipt.output && a.receipt.output.diffSummary ? `<div class="simple-card-sub">${escText(a.receipt.output.diffSummary)}</div>` : ''}
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+              ${!a.realWorldFeedback && a.id ? `
+                <button type="button" class="simple-link-btn" data-rw-art="${escText(a.id)}" data-rw-outcome="self_used">已自用</button>
+                <button type="button" class="simple-link-btn" data-rw-art="${escText(a.id)}" data-rw-outcome="used_by_others">有人用</button>
+                <button type="button" class="simple-link-btn" data-rw-art="${escText(a.id)}" data-rw-outcome="passed_exam">过考核</button>
+              ` : `<span class="simple-card-sub">${escText(String(a.at || a.ts || '').slice(0, 10))}</span>`}
+            </div>
+          </div>`).join('') : '<p class="simple-card-sub">完成第一轮专注后，这里会沉淀你的真实成果记录。</p>'}
+      </div>`;
+
+    let mainBodyHtml = '';
+    if (isImmersed || activeTab === 'today') {
+      mainBodyHtml = `
+        ${undoHtml}
+        ${heroHtml}
+        <div class="simple-secondary-stack">
+          ${tasksHtml}
+          ${todayFooterHtml}
+        </div>`;
+    } else if (activeTab === 'growth') {
+      mainBodyHtml = `${undoHtml}${growthTabHtml}`;
+    } else if (activeTab === 'explore') {
+      mainBodyHtml = `${undoHtml}${exploreTabHtml}`;
+    } else {
+      mainBodyHtml = `${undoHtml}${memoryTabHtml}`;
+    }
+
     root.innerHTML = `
       <header class="simple-topbar">
         <div class="simple-brand">
           <span class="simple-brand-dot"></span>
           <strong>StudyGuard</strong>
-          <span class="simple-brand-sub">专注与优势</span>
+          <span class="simple-brand-sub">个人成长伙伴</span>
         </div>
         <div class="simple-topbar-actions">
           <button type="button" class="simple-play-pill" data-simple-act="start-break-5" title="点击开始 5 分钟安心休息倒计时">自由时间 <strong>${remainMin}</strong> 分钟 · 休 5 分</button>
@@ -1394,13 +1788,9 @@ export function initSimpleMode() {
           </div>
         </div>
       </header>
+      ${navTabsHtml}
       <main class="simple-main ${isImmersed ? 'is-immersed' : ''}">
-        ${undoHtml}
-        ${heroHtml}
-        <div class="simple-secondary-stack">
-          ${strengthHtml}
-          ${tasksHtml}
-        </div>
+        ${mainBodyHtml}
       </main>
       ${renderQrOverlay()}
       ${renderArchiveOverlay(discovery)}
@@ -1420,6 +1810,84 @@ export function initSimpleMode() {
     const target = e.target.closest('button');
     if (!target) return;
 
+    const tabId = target.getAttribute('data-simple-tab');
+    if (tabId && SIMPLE_NAV_TABS.some((t) => t.id === tabId)) {
+      activeTab = tabId;
+      render();
+      return;
+    }
+
+    const corrId = target.getAttribute('data-corr-id');
+    const corrAct = target.getAttribute('data-corr-act');
+    if (corrId && corrAct) {
+      strengthCorrections[corrId] = { action: corrAct, at: new Date().toISOString() };
+      saveStrengthCorrections(strengthCorrections);
+      render();
+      return;
+    }
+
+    const projPid = target.getAttribute('data-proj-ms-pid');
+    const projMid = target.getAttribute('data-proj-ms-mid');
+    if (projPid && projMid) {
+      await apiJson('/api/projects/milestone/complete', {
+        method: 'POST',
+        body: JSON.stringify({ projectId: projPid, milestoneId: projMid }),
+      });
+      await loadAndRender();
+      return;
+    }
+
+    const memConfirmId = target.getAttribute('data-mem-confirm');
+    if (memConfirmId) {
+      await apiJson('/api/memory/confirm', {
+        method: 'POST',
+        body: JSON.stringify({ id: memConfirmId }),
+      });
+      await loadAndRender();
+      return;
+    }
+
+    const memForgetId = target.getAttribute('data-mem-forget');
+    if (memForgetId) {
+      await apiJson('/api/memory/forget', {
+        method: 'POST',
+        body: JSON.stringify({ id: memForgetId }),
+      });
+      await loadAndRender();
+      return;
+    }
+
+    const chatChip = target.getAttribute('data-chat-prompt');
+    if (chatChip && !companionSending) {
+      await sendCompanionChat(chatChip);
+      return;
+    }
+
+    const expIdx = target.getAttribute('data-launch-exp');
+    if (expIdx !== null && companionBrief && Array.isArray(companionBrief.directionExperiments)) {
+      const ex = companionBrief.directionExperiments[Number(expIdx)];
+      if (ex) {
+        await apiJson('/api/companion/experiment/launch', {
+          method: 'POST',
+          body: JSON.stringify({ title: ex.title, strengthId: ex.strengthId, firstStep: ex.firstStep }),
+        });
+        activeTab = 'growth';
+        await loadAndRender();
+      }
+      return;
+    }
+
+    const rwArtId = target.getAttribute('data-rw-art');
+    const rwOutcome = target.getAttribute('data-rw-outcome');
+    if (rwArtId && rwOutcome) {
+      await apiJson('/api/growth/artifacts/feedback', {
+        method: 'POST',
+        body: JSON.stringify({ artifactId: rwArtId, outcome: rwOutcome }),
+      });
+      await loadAndRender();
+      return;
+    }
+
     const hlTag = target.getAttribute('data-hl-tag');
     if (hlTag) {
       recordHighlightTag(hlTag);
@@ -1429,6 +1897,9 @@ export function initSimpleMode() {
     const dismissCue = target.getAttribute('data-dismiss-cue');
     if (dismissCue) {
       dismissedProactiveKind = dismissCue;
+      apiJson('/api/proactive/decline', { method: 'POST', body: '{}' }).catch((err) => {
+        console.warn('[SimpleMode] proactive decline failed:', err && err.message ? err.message : err);
+      });
       render();
       return;
     }
@@ -1554,11 +2025,49 @@ export function initSimpleMode() {
       const btn = document.getElementById('themeBtn');
       if (btn) btn.click();
     } else if (act === 'start-hero') {
-      const top = pickTopTasks(lastDashboard)[0] || null;
-      await startFocusTask(top, selectedMinutes || 25);
+      const activeResumeNow = projectsState && projectsState.activeResume;
+      const tasksNow = pickTopTasks(lastDashboard);
+      let heroTask = tasksNow[0] || null;
+      if (activeResumeNow && activeResumeNow.nextConcreteStep) {
+        const matched = tasksNow.find((t) => (t.projectId && t.projectId === activeResumeNow.projectId) || t.title === activeResumeNow.nextConcreteStep);
+        if (matched) {
+          heroTask = matched;
+        } else {
+          const created = await apiJson('/api/growth/quests', {
+            method: 'POST',
+            body: JSON.stringify({
+              kind: 'main',
+              title: activeResumeNow.nextConcreteStep,
+              projectId: activeResumeNow.projectId,
+              estMin: selectedMinutes || 25,
+            }),
+          });
+          if (created && created.ok && created.item) heroTask = created.item;
+        }
+      }
+      await startFocusTask(heroTask, selectedMinutes || 25);
     } else if (act === 'done-hero') {
-      const top = pickTopTasks(lastDashboard)[0] || null;
-      if (top) await completeTask(top);
+      const activeResumeNow = projectsState && projectsState.activeResume;
+      const tasksNow = pickTopTasks(lastDashboard);
+      let heroTask = tasksNow[0] || null;
+      if (activeResumeNow && activeResumeNow.nextConcreteStep) {
+        const matched = tasksNow.find((t) => (t.projectId && t.projectId === activeResumeNow.projectId) || t.title === activeResumeNow.nextConcreteStep);
+        if (matched) {
+          heroTask = matched;
+        } else {
+          const created = await apiJson('/api/growth/quests', {
+            method: 'POST',
+            body: JSON.stringify({
+              kind: 'main',
+              title: activeResumeNow.nextConcreteStep,
+              projectId: activeResumeNow.projectId,
+              estMin: selectedMinutes || 25,
+            }),
+          });
+          if (created && created.ok && created.item) heroTask = created.item;
+        }
+      }
+      if (heroTask) await completeTask(heroTask);
     } else if (act === 'finish-active') {
       const activeSess = getActiveSessionInfo(lastDashboard);
       if (activeSess) {
@@ -1660,6 +2169,75 @@ export function initSimpleMode() {
       if (s) await acceptStrengthChallenge(s);
     } else if (act === 'undo-last') {
       await undoLastCompletion();
+    } else if (act === 'send-chat') {
+      const inp = root.querySelector('#simpleChatInput');
+      if (inp && inp.value.trim() && !companionSending) {
+        const text = inp.value.trim();
+        inp.value = '';
+        await sendCompanionChat(text);
+      }
+    } else if (act === 'clear-chat') {
+      await apiJson('/api/companion/chat/clear', { method: 'POST', body: '{}' });
+      companionChat = [];
+      render();
+    } else if (act === 'run-discover') {
+      const enjoy = (root.querySelector('#simpleDiscEnjoy') && root.querySelector('#simpleDiscEnjoy').value) || '';
+      const avoid = (root.querySelector('#simpleDiscAvoid') && root.querySelector('#simpleDiscAvoid').value) || '';
+      const dream = (root.querySelector('#simpleDiscDream') && root.querySelector('#simpleDiscDream').value) || '';
+      if (enjoy.trim() || dream.trim()) {
+        const res = await apiJson('/api/companion/discover', {
+          method: 'POST',
+          body: JSON.stringify({ enjoy, avoid, dream }),
+        });
+        if (res && res.ok) {
+          discoverResult = res;
+          await loadAndRender();
+        }
+      }
+    } else if (act === 'launch-discovered') {
+      const ex = discoverResult && discoverResult.experiments && discoverResult.experiments[0];
+      if (ex) {
+        await apiJson('/api/companion/experiment/launch', {
+          method: 'POST',
+          body: JSON.stringify({ title: ex.title, strengthId: ex.strengthId, firstStep: ex.firstStep }),
+        });
+        discoverResult = null;
+        activeTab = 'growth';
+        await loadAndRender();
+      }
+    } else if (act === 'toggle-rest-day') {
+      restDayActive = !restDayActive;
+      await apiJson('/api/proactive/rest-day', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: restDayActive }),
+      });
+      render();
+    } else if (act === 'add-project') {
+      const inp = root.querySelector('#simpleNewProjectInput');
+      if (inp && inp.value.trim()) {
+        await apiJson('/api/projects', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: inp.value.trim(),
+            milestones: ['明确核心需求', '完成可运行原型', '交付与复盘'],
+          }),
+        });
+        await loadAndRender();
+      }
+    } else if (act === 'add-memory') {
+      const inp = root.querySelector('#simpleNewMemInput');
+      const catEl = root.querySelector('#simpleNewMemCat');
+      if (inp && inp.value.trim()) {
+        await apiJson('/api/memory/add', {
+          method: 'POST',
+          body: JSON.stringify({
+            category: (catEl && catEl.value) || 'goal',
+            provenance: 'user_confirmed',
+            summary: inp.value.trim(),
+          }),
+        });
+        await loadAndRender();
+      }
     } else if (act === 'add-task') {
       const inp = root.querySelector('#simpleNewTaskInput');
       if (inp && inp.value.trim()) {
@@ -1673,6 +2251,11 @@ export function initSimpleMode() {
       if (e.target.id === 'simpleNewTaskInput' && e.target.value.trim()) {
         e.preventDefault();
         await addSimpleTask(e.target.value.trim());
+      } else if (e.target.id === 'simpleChatInput' && e.target.value.trim() && !companionSending) {
+        e.preventDefault();
+        const text = e.target.value.trim();
+        e.target.value = '';
+        await sendCompanionChat(text);
       } else if (e.target.id === 'simpleObInput') {
         e.preventDefault();
         if (e.target.value.trim()) await addSimpleTask(e.target.value.trim());
@@ -1685,9 +2268,38 @@ export function initSimpleMode() {
     }
   });
 
+  async function sendCompanionChat(text) {
+    if (!text || companionSending) return;
+    companionSending = true;
+    render();
+    try {
+      let r = await apiJson('/api/companion/chat', {
+        method: 'POST',
+        body: JSON.stringify({ message: text }),
+      });
+      if (r && !r.ok && r.code === 'CLOUD_CONSENT_REQUIRED') {
+        const agreed = typeof confirm === 'function'
+          && confirm('当前配置为云端模型，深度伙伴对话会将你的长期记忆摘要与近期成果上下文发送至云端。是否授权本次发送？');
+        if (agreed) {
+          r = await apiJson('/api/companion/chat', {
+            method: 'POST',
+            body: JSON.stringify({ message: text, cloudConsent: true }),
+          });
+        }
+      }
+      if (r && r.ok && Array.isArray(r.history)) {
+        companionChat = r.history;
+      }
+    } catch (err) {
+      console.warn('[SimpleMode] companion chat failed:', err.message);
+    }
+    companionSending = false;
+    render();
+  }
+
   async function loadAndRender() {
     try {
-      const [dash, pr, fr] = await Promise.all([
+      const [dash, pr, fr, qs, au, pj, mm, sp, cb, ch] = await Promise.all([
         apiJson('/api/growth/dashboard'),
         apiJson('/api/proactive/state').catch((err) => {
           console.warn('[SimpleMode] proactive state skipped:', err.message);
@@ -1697,7 +2309,67 @@ export function initSimpleMode() {
           console.warn('[SimpleMode] frontier fetch skipped:', err.message);
           return null;
         }),
+        apiJson('/api/growth/quality-summary?days=30').catch((err) => {
+          console.warn('[SimpleMode] quality summary skipped:', err.message);
+          return null;
+        }),
+        apiJson('/api/growth/autonomy').catch((err) => {
+          console.warn('[SimpleMode] autonomy state skipped:', err.message);
+          return null;
+        }),
+        apiJson('/api/projects').catch((err) => {
+          console.warn('[SimpleMode] projects skipped:', err.message);
+          return null;
+        }),
+        apiJson('/api/memory/list').catch((err) => {
+          console.warn('[SimpleMode] memory list skipped:', err.message);
+          return null;
+        }),
+        apiJson('/api/companion/strength-profile').catch((err) => {
+          console.warn('[SimpleMode] strength profile sync skipped:', err.message);
+          return null;
+        }),
+        apiJson('/api/companion/brief').catch((err) => {
+          console.warn('[SimpleMode] companion brief skipped:', err.message);
+          return null;
+        }),
+        apiJson('/api/companion/chat').catch((err) => {
+          console.warn('[SimpleMode] companion chat history skipped:', err.message);
+          return null;
+        }),
       ]);
+      if (qs && qs.ok) qualitySummary = qs;
+      if (au && au.ok) autonomyState = au;
+      if (pj && pj.ok) projectsState = { projects: pj.projects || [], activeResume: pj.activeResume || null };
+      if (mm && mm.ok) memoryState = { items: mm.items || [], neverRecordTopics: mm.neverRecordTopics || [] };
+      if (ch && ch.ok && Array.isArray(ch.history)) companionChat = ch.history;
+      if (sp && sp.ok && sp.profile) {
+        if (sp.profile.primaryId) {
+          strengthProfile = {
+            ...strengthProfile,
+            primaryId: sp.profile.primaryId,
+            counts: { ...strengthProfile.counts, ...(sp.profile.counts || {}) },
+            highlights: Array.isArray(sp.profile.highlights) && sp.profile.highlights.length ? sp.profile.highlights : strengthProfile.highlights,
+            countedSessionIds: [...new Set([...(strengthProfile.countedSessionIds || []), ...(sp.profile.countedSessionIds || [])])].slice(-200),
+          };
+          if (sp.profile.corrections && Object.keys(sp.profile.corrections).length) {
+            strengthCorrections = { ...strengthCorrections, ...sp.profile.corrections };
+          }
+          localStorage.setItem(STORAGE_STRENGTH_KEY, JSON.stringify(strengthProfile));
+        } else if (!syncedProfileOnce && (strengthProfile.primaryId || Object.keys(strengthProfile.counts || {}).length)) {
+          syncedProfileOnce = true;
+          apiJson('/api/companion/strength-profile', {
+            method: 'POST',
+            body: JSON.stringify({ ...strengthProfile, corrections: strengthCorrections }),
+          }).then(() => apiJson('/api/companion/brief')).then((refreshedBrief) => {
+            if (refreshedBrief && refreshedBrief.ok) {
+              companionBrief = refreshedBrief;
+              render();
+            }
+          }).catch((err) => console.warn('[SimpleMode] initial strength profile push skipped:', err.message));
+        }
+      }
+      if (cb && cb.ok) companionBrief = cb;
       if (fr && fr.ok && fr.state) {
         frontierState = fr.state;
         // Stale-while-revalidate: silently refresh expired/cross-year frontier pack in background

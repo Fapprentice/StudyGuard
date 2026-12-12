@@ -32,6 +32,9 @@ export async function handleIntegrationRoutes(req, res, {
   AI_AUTOPILOT = null,
   EVOLUTION = null,
   PROACTIVE = null,
+  MEMORY_STORE = null,
+  PROJECTS = null,
+  COMPANION = null,
   dataDir,
   projectRoot,
   getAiModelCfg,
@@ -45,7 +48,7 @@ export async function handleIntegrationRoutes(req, res, {
   platform = process.platform,
 }) {
   if (url.startsWith('/api/learning-path')) return handleLearningRoutes(req, res, { url, port, cors, originOk, readBody, LEARNING_PATH, getLearningModels, GROWTH, OBSIDIAN, EVOLUTION, fetchSignalImpl });
-  if (url.startsWith('/api/system/') || url.startsWith('/api/obsidian/') || url.startsWith('/api/devices/') || url.startsWith('/api/mijia/')) return handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, VALIDT, EVOLUTION, AI_AUTOPILOT, PROACTIVE, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, onAfterRestore, spawnProcess, platform });
+  if (url.startsWith('/api/system/') || url.startsWith('/api/obsidian/') || url.startsWith('/api/devices/') || url.startsWith('/api/mijia/')) return handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, VALIDT, EVOLUTION, AI_AUTOPILOT, PROACTIVE, MEMORY_STORE, PROJECTS, COMPANION, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, onAfterRestore, spawnProcess, platform });
   if (url.startsWith('/api/ai/') || url.startsWith('/api/evolution/') || url === '/api/growth/causal-insights') return handleAiRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, GROWTH, QUOTA2, MOBILE, WATCH, SECRET_STORE, AI_AUTOPILOT, EVOLUTION, dataDir, projectRoot, getAiModelCfg, quotaAudit, pollMijiaAndBroadcast, LEARNING_PATH, getLearningModels, spawnProcess, platform });
   if (url.startsWith('/api/mobile/') || url === '/download/mobile.apk' || url === '/download/watch.apk' || url === '/mobile-snap') return handleMobileRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, AGENT, HEALTH, GROWTH, QUOTA2, WATCH, AI_AUTOPILOT, EVOLUTION, dataDir, projectRoot, spawnProcess, platform });
   return false;

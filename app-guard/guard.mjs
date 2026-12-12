@@ -91,6 +91,9 @@ import { openStateDb } from './state-db.mjs';
 // StudyGuard 4.0 主动智能决策引擎（可打断性门控 + 隐式反馈闭环 + Sleep-Time 记忆整合 + 跨端联合推理）
 import { createProactiveEngine } from './proactive-engine.mjs';
 import { createStrengthFrontierStore } from './strength-frontier.mjs';
+import { createMemoryStore } from './memory-store.mjs';
+import { createProjectStore } from './projects.mjs';
+import { createCompanionEngine } from './companion-engine.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -523,14 +526,17 @@ const STRENGTH_FRONTIER = createStrengthFrontierStore({
       },
       { role: 'user', content: prompt },
     ], {
-      maxTokens: 700,
+      maxTokens: 900,
       temperature: 0.4,
-      timeoutMs: 12000,
+      timeoutMs: Math.max(45000, Number(mcfg.timeoutMs) || 45000),
+      priority: 'interactive',
     });
     return out && typeof out.text === 'string' ? out.text : '';
   },
 });
 const LEARNING_PATH = createLearningPath(DATA_DIR);
+const MEMORY_STORE = createMemoryStore({ dataDir: DATA_DIR, stateDb: STATE_DB });
+const PROJECTS = createProjectStore({ dataDir: DATA_DIR, stateDb: STATE_DB });
 
 let ACTIVE_UI_PORT = 39100;
 function detectBestLanIp() {
@@ -638,9 +644,13 @@ setInterval(() => {
   }
 }, 25_000).unref();
 function emitSystemPulse(kind, message, meta = {}) {
+  const activeSession = GROWTH && typeof GROWTH.loadQuests === 'function'
+    ? (GROWTH.loadQuests().activeSession || null)
+    : null;
   const gate = PROACTIVE.gatePulse(kind, message, meta, {
     attentionCoherence: typeof getAttentionCoherence === 'function' ? getAttentionCoherence() : null,
     vitalState: WATCH && typeof WATCH.status === 'function' ? WATCH.status().hostVitalState : null,
+    activeSession,
   });
   if (!gate.delivered) return gate;
   if (!SSE_CLIENTS.size) return gate;
@@ -740,12 +750,20 @@ setInterval(() => {
       if (expRes && expRes.ok && expRes.settled) {
         finalizeSettledSession(expRes, {
           LEARNING_PATH,
+          PROJECTS,
           QUOTA2,
           MOBILE,
           quotaAudit,
           emitSystemPulse,
         });
       }
+    }
+    // 0.6) 4.2/5.0 延迟真实成长复核与高阶成果自动沉淀能力记忆
+    if (EVOLUTION && typeof EVOLUTION.settleDelayedGrowthEvaluations === 'function') {
+      EVOLUTION.settleDelayedGrowthEvaluations({ nowMs: now.getTime() });
+    }
+    if (COMPANION && typeof COMPANION.syncEvidenceToMemory === 'function') {
+      COMPANION.syncEvidenceToMemory();
     }
 
     // 1) 无感深度学习自动结算（每满一轮推荐心流时长自动入账，自动叠加实时共鸣增益）
@@ -1170,6 +1188,32 @@ const EVOLUTION = createEvolutionEngine({
     return Math.round(Number((qSum && qSum.earnedMin) || 0) * 30);
   },
   emitSystemPulse,
+});
+const COMPANION = createCompanionEngine({
+  dataDir: DATA_DIR,
+  GROWTH,
+  MEMORY_STORE,
+  PROJECTS,
+  STRENGTH_FRONTIER,
+  PROACTIVE,
+  EVOLUTION,
+  aiCall: async (messages, { cloudConsent = false } = {}) => {
+    const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
+    if (!mcfg || !mcfg.baseUrl || !mcfg.model) return null;
+    const isLocal = isLocalModelConfig(mcfg);
+    if (!isLocal && !mcfg.apiKey && mcfg.protocol !== 'ollama') return null;
+    if (!isLocal && !cloudConsent) {
+      const err = new Error('当前配置为非本机模型端点，深度伙伴对话会发送长期记忆摘要与近期成果上下文至外部服务，请先明确授权（cloudConsent: true）或切换本地模型');
+      err.code = 'CLOUD_CONSENT_REQUIRED';
+      throw err;
+    }
+    const out = await chatText(mcfg, messages, { maxTokens: 600, temperature: 0.5, timeoutMs: Math.max(35000, Number(mcfg.timeoutMs) || 35000), priority: 'interactive' });
+    return {
+      text: out && typeof out.text === 'string' ? out.text : '',
+      model: (out && out.model) || mcfg.model,
+      local: isLocal,
+    };
+  },
 });
 setInterval(() => {
   try {
@@ -5795,13 +5839,18 @@ function startUi(port) {
         AI_AUTOPILOT,
         EVOLUTION,
         PROACTIVE,
+        MEMORY_STORE,
+        PROJECTS,
+        COMPANION,
         LEARNING_PATH,
         dataDir: DATA_DIR,
         projectRoot: path.resolve(DIR, '..'),
         getAiModelCfg: () => resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {})),
         getLearningModels: () => ({
           local: resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {})),
-          cloud: resolveT2(PAGE),
+          cloud: cfg && cfg.cloud && cfg.cloud.enabled !== false
+            ? resolveT2({ t2: cfg.cloud })
+            : resolveT2(PAGE),
         }),
         quotaAudit,
         pollMijiaAndBroadcast,
@@ -5918,7 +5967,7 @@ function startUi(port) {
         pairUri,
       }));
     }
-    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, STRENGTH_FRONTIER, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
+    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url.startsWith('/api/memory/') || url.startsWith('/api/projects') || url.startsWith('/api/companion/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, STRENGTH_FRONTIER, MEMORY_STORE, PROJECTS, COMPANION, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
     if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH, MIJIA, MOBILE, LEARNING_PATH, EVOLUTION, SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext, isSubstantiveNote, log })) return;
 
     if (url === '/api/ledger/adjust' && req.method === 'POST') {

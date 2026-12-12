@@ -3,7 +3,7 @@ import { buildDiagnosticBundle, exportBackupArchive, restoreBackupArchive } from
 import { SYSTEM_TEMPLATES } from './growth-templates.mjs';
 import { sendJson } from './http-utils.mjs';
 
-export async function handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, VALIDT = null, EVOLUTION = null, AI_AUTOPILOT = null, PROACTIVE = null, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, onAfterRestore = null, spawnProcess, platform = process.platform }) {
+export async function handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, VALIDT = null, EVOLUTION = null, AI_AUTOPILOT = null, PROACTIVE = null, MEMORY_STORE = null, PROJECTS = null, COMPANION = null, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, onAfterRestore = null, spawnProcess, platform = process.platform }) {
     // 1) 统一链路健康诊断、脱敏诊断包、系统剧本与加密备份/恢复接口
     if (url === '/api/system/templates' && req.method === 'GET') {
       return sendJson(res, 200, {
@@ -70,6 +70,9 @@ export async function handleSystemRoutes(req, res, { url, port, cors, originOk, 
         if (AI_AUTOPILOT && typeof AI_AUTOPILOT.reload === 'function') { AI_AUTOPILOT.reload(); reloadedModules.push('ai_autopilot'); }
         if (SENSOR_BUS && typeof SENSOR_BUS.reload === 'function') { SENSOR_BUS.reload(); reloadedModules.push('sensor_bus'); }
         if (PROACTIVE && typeof PROACTIVE.reload === 'function') { PROACTIVE.reload(); reloadedModules.push('proactive'); }
+        if (MEMORY_STORE && typeof MEMORY_STORE.reload === 'function') { MEMORY_STORE.reload(); reloadedModules.push('memory_store'); }
+        if (PROJECTS && typeof PROJECTS.reload === 'function') { PROJECTS.reload(); reloadedModules.push('projects'); }
+        if (COMPANION && typeof COMPANION.reload === 'function') { COMPANION.reload(); reloadedModules.push('companion'); }
         if (typeof onAfterRestore === 'function') {
           const cfgReloaded = onAfterRestore(r);
           if (cfgReloaded === false) {

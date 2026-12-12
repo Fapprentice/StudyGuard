@@ -3,8 +3,10 @@
 // 2) Obsidian × AI 费曼考官：基于笔记生成精准主动回忆考题 + 大白话作答语义批改（指出命中与遗漏要点）
 // 3) 64K 全语境副脑：把近期 Obsidian 笔记、主线、试炼与体征整块注入上下文
 
+import { isLocalEndpointUrl, postJson, runWithLocalLlmGate, stripThinkingTags } from './pagebrain.mjs';
+
 function extractJsonBlock(text = '') {
-  const raw = String(text || '').trim();
+  const raw = stripThinkingTags(text).trim();
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : raw;
   const start = candidate.indexOf('{');
@@ -17,7 +19,55 @@ function extractJsonBlock(text = '') {
   return null;
 }
 
-async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0.2, timeoutMs = 120000, jsonSchema = null } = {}) {
+async function postGeminiChat(mcfg, messages, { maxTokens = 900, temperature = 0.2, timeoutMs = 45000 } = {}) {
+  const cleanBase = String((mcfg && mcfg.baseUrl) || '').replace(/\/+$/, '');
+  const model = String((mcfg && mcfg.model) || '').trim();
+  const apiKey = String((mcfg && mcfg.apiKey) || '').trim();
+  if (!cleanBase || !model || !apiKey) throw new Error('Gemini/Vertex 云端模型未配置完整（baseUrl / model / apiKey）');
+
+  const isVertexExpress = /publishers\/google$/i.test(cleanBase) || /aiplatform\.googleapis\.com/i.test(cleanBase);
+  const url = isVertexExpress
+    ? (/publishers\/google$/i.test(cleanBase) ? cleanBase : `${cleanBase}/v1/publishers/google`) + '/models/' + encodeURIComponent(model) + ':generateContent'
+    : cleanBase.replace(/\/(v1|v1beta)$/, '') + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+
+  const parts = [];
+  for (const m of messages || []) {
+    if (!m) continue;
+    if (typeof m.content === 'string') {
+      parts.push({ text: m.role === 'system' ? `[System]\n${m.content}` : m.content });
+    } else if (Array.isArray(m.content)) {
+      for (const item of m.content) {
+        if (!item) continue;
+        if (item.type === 'text' && typeof item.text === 'string') {
+          parts.push({ text: item.text });
+        } else if (item.type === 'image_url' && item.image_url && typeof item.image_url.url === 'string') {
+          const match = item.image_url.url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+          if (match) {
+            parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
+          }
+        }
+      }
+    }
+  }
+  const json = await postJson(
+    url,
+    { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    {
+      contents: [{ role: 'user', parts }],
+      generationConfig: { temperature, maxOutputTokens: Math.max(1536, Number(maxTokens) || 1536) },
+    },
+    Math.max(10000, Number(timeoutMs) || 45000),
+    mcfg.proxyUrl || '',
+  );
+  const cand = (json && json.candidates && json.candidates[0]) || {};
+  const outParts = (cand.content && cand.content.parts) || [];
+  return stripThinkingTags(outParts.map((p) => (typeof p.text === 'string' ? p.text : '')).join('')).trim();
+}
+
+async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0.2, timeoutMs = 120000, jsonSchema = null, priority = 'background' } = {}) {
+  if (mcfg && mcfg.protocol === 'gemini') {
+    return postGeminiChat(mcfg, messages, { maxTokens, temperature, timeoutMs });
+  }
   const baseUrl = String((mcfg && mcfg.baseUrl) || '').replace(/\/+$/, '');
   const model = String((mcfg && mcfg.model) || '').trim();
   if (!baseUrl || !model) throw new Error('本地模型未配置 baseUrl 或 model');
@@ -25,52 +75,57 @@ async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0
   const headers = { 'Content-Type': 'application/json' };
   if (mcfg && mcfg.apiKey) headers.Authorization = `Bearer ${mcfg.apiKey}`;
 
-  const ac = new AbortController();
-  const baseTimeout = Math.max(5000, Number(timeoutMs) || 120000);
-  const effectiveTimeout = (mcfg && mcfg.local) ? Math.max(120000, baseTimeout) : baseTimeout;
-  const timer = setTimeout(() => ac.abort(), effectiveTimeout);
-  const send = async (useSchema) => {
-    const payload = {
-      model,
-      messages,
-      max_tokens: maxTokens,
-      temperature,
-      stream: false,
-    };
-    if (useSchema && jsonSchema && jsonSchema.schema) {
-      payload.response_format = {
-        type: 'json_schema',
-        json_schema: {
-          name: String(jsonSchema.name || 'local_ai_response'),
-          strict: true,
-          schema: jsonSchema.schema,
-        },
+  const execute = async () => {
+    const ac = new AbortController();
+    const baseTimeout = Math.max(5000, Number(timeoutMs) || 120000);
+    const effectiveTimeout = (mcfg && mcfg.local) ? Math.max(120000, baseTimeout) : baseTimeout;
+    const timer = setTimeout(() => ac.abort(), effectiveTimeout);
+    const send = async (useSchema) => {
+      const payload = {
+        model,
+        messages,
+        max_tokens: maxTokens,
+        temperature,
+        stream: false,
       };
+      if (useSchema && jsonSchema && jsonSchema.schema) {
+        payload.response_format = {
+          type: 'json_schema',
+          json_schema: {
+            name: String(jsonSchema.name || 'local_ai_response'),
+            strict: true,
+            schema: jsonSchema.schema,
+          },
+        };
+      }
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers,
+        signal: ac.signal,
+        body: JSON.stringify(payload),
+      });
+      const text = await res.text();
+      return { res, text };
+    };
+    try {
+      let { res, text } = await send(true);
+      if (!res.ok && jsonSchema && (res.status === 400 || res.status === 422)) {
+        ({ res, text } = await send(false));
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 180)}`);
+      const json = JSON.parse(text);
+      const content = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+      return stripThinkingTags(content).trim();
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('本地模型响应超时，请确认本地推理服务正在运行');
+      throw e;
+    } finally {
+      clearTimeout(timer);
     }
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers,
-      signal: ac.signal,
-      body: JSON.stringify(payload),
-    });
-    const text = await res.text();
-    return { res, text };
   };
-  try {
-    let { res, text } = await send(true);
-    if (!res.ok && jsonSchema && (res.status === 400 || res.status === 422)) {
-      ({ res, text } = await send(false));
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 180)}`);
-    const json = JSON.parse(text);
-    const content = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
-    return String(content || '').trim();
-  } catch (e) {
-    if (e && e.name === 'AbortError') throw new Error('本地模型响应超时，请确认 STRATA 正在运行');
-    throw e;
-  } finally {
-    clearTimeout(timer);
-  }
+
+  const isLocal = Boolean((mcfg && mcfg.local) || isLocalEndpointUrl(baseUrl));
+  return isLocal ? runWithLocalLlmGate(execute, { priority }) : execute();
 }
 
 export async function generateFeynmanQuiz(mcfg, { title = '', note = '', progressContext = '' } = {}, { fetchPost = postOpenAiChat } = {}) {
@@ -99,7 +154,7 @@ export async function generateFeynmanQuiz(mcfg, { title = '', note = '', progres
       ].filter(Boolean).join('\n'),
     },
   ];
-  const raw = await fetchPost(mcfg, messages, { maxTokens: 600, temperature: 0.25, timeoutMs: 45000 });
+  const raw = await fetchPost(mcfg, messages, { maxTokens: 600, temperature: 0.25, timeoutMs: 45000, priority: 'interactive' });
   const parsed = extractJsonBlock(raw);
   const regexQ = !parsed ? (raw.match(/"question"\s*:\s*"((?:\\.|[^"\\])+)"/) || [])[1] : '';
   const question = (parsed && typeof parsed.question === 'string' && parsed.question.trim())

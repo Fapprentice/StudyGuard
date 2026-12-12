@@ -86,6 +86,7 @@ export function createEvolutionEngine({
       bandits: {}, // { [contextKey]: { [armId]: { alpha, beta, pulls, rewards } } }
       pendingEpisodes: [], // [{ id, contextKey, armId, startedAtMs, baselineStudySec, evaluateAfterMs }]
       settledEpisodes: [],
+      delayedEvaluations: [], // 4.2 延迟真实成长评价队列（产出/掌握/迁移）
       experienceFeedback: [],
       lifeContexts: [], // [{ id, label, mode: 'gentle_override'|'sprint'|'note', expiresAtMs, createdAt }]
       skills: [], // Voyager 高胜率个人技能库 [{ id, name, kind, winRatePct, pulls, promotedAt }]
@@ -356,10 +357,79 @@ export function createEvolutionEngine({
         reward,
         reason: `10分钟内实测有效学习 +${Math.round(gainedSec / 60)} 分钟`,
       });
+      // 4.2 排入延迟真实成长评价队列（6 小时后核验是否产生真实产出/掌握/迁移，避免纯刷时长误导策略学习）
+      if (!Array.isArray(state.delayedEvaluations)) state.delayedEvaluations = [];
+      state.delayedEvaluations.push({
+        id: `delay_${ep.id}`,
+        episodeId: ep.id,
+        contextKey: ep.contextKey,
+        armId: ep.armId,
+        shortTermReward: reward,
+        startedAtMs: ep.startedAtMs || nowMs,
+        evaluateAfterMs: nowMs + 6 * 3600_000,
+      });
+      state.delayedEvaluations = state.delayedEvaluations.slice(-120);
       settled++;
     }
     saveState();
     return { ok: true, settled, neutral };
+  }
+
+  function settleDelayedGrowthEvaluations({ nowMs = Date.now(), hasRealGrowth = null } = {}) {
+    if (!Number.isFinite(nowMs)) throw new TypeError('nowMs must be a finite timestamp');
+    const queue = Array.isArray(state.delayedEvaluations) ? state.delayedEvaluations : [];
+    const due = [];
+    const remain = [];
+    for (const item of queue) {
+      if (nowMs >= Number(item.evaluateAfterMs || 0)) due.push(item);
+      else remain.push(item);
+    }
+    if (!due.length) return { ok: true, evaluated: 0, rewarded: 0 };
+    state.delayedEvaluations = remain;
+
+    const claimedArtifactIds = new Set();
+    const defaultCheck = (entry) => {
+      if (!GROWTH || typeof GROWTH.loadQuests !== 'function') return false;
+      const q = GROWTH.loadQuests();
+      const startMs = Number(entry.startedAtMs || 0);
+      const endMs = Number(entry.evaluateAfterMs || (startMs + 6 * 3600_000));
+      const matched = (q.artifacts || []).find((a) => {
+        if (!a || a.status !== 'verified') return false;
+        if (claimedArtifactIds.has(a.id)) return false;
+        const ts = Date.parse(a.ts || '');
+        if (!Number.isFinite(ts) || ts < startMs || ts > endMs) return false;
+        const tier = a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier;
+        return tier === 'output' || tier === 'mastery' || tier === 'transfer' || a.trustTier === 'mastery';
+      });
+      if (!matched) return false;
+      claimedArtifactIds.add(matched.id);
+      return true;
+    };
+    const checker = typeof hasRealGrowth === 'function' ? hasRealGrowth : defaultCheck;
+    // 按发生时间倒序复核：若窗口内仅有一条真实成果，归因给最近的一次有效干预，禁止一条成果重复归功于多条历史策略
+    due.sort((a, b) => Number(b.startedAtMs || 0) - Number(a.startedAtMs || 0));
+    let rewarded = 0;
+    for (const entry of due) {
+      const achieved = Boolean(checker(entry));
+      const arm = ensureContextArms(entry.contextKey)[entry.armId];
+      if (achieved) {
+        arm.alpha = Math.round((arm.alpha + 1.3) * 100) / 100;
+        arm.rewards += 1;
+        rewarded += 1;
+      } else if (entry.shortTermReward === 1) {
+        // 短期虽有学习时长，但 6 小时内零真实产出/掌握：温和回调 beta，防止「假努力」霸榜
+        arm.beta = Math.round((arm.beta + 0.65) * 100) / 100;
+      }
+      appendLog({
+        kind: 'delayed_growth_eval',
+        summary: achieved
+          ? `延迟成长复核通过（真实产出/掌握达成）· 强化策略 ${entry.armId}`
+          : `延迟成长复核未见真实产出 · 温和校准策略 ${entry.armId}`,
+        after: { episodeId: entry.episodeId, armId: entry.armId, achieved },
+      });
+    }
+    saveState();
+    return { ok: true, evaluated: due.length, rewarded };
   }
 
   // L4 分级低风险自动演化：仅允许 ±5 分钟心流微调并保留完整 before 快照供一键回滚
@@ -582,6 +652,7 @@ export function createEvolutionEngine({
     recordFeedback,
     recordExperience,
     settlePendingEpisodes,
+    settleDelayedGrowthEvaluations,
     autoEvolveFlow,
     evolveSkillsAndContracts,
     rollbackEvolution,

@@ -255,7 +255,8 @@ export async function decide({ view, cands = [], pageCfg, brain = DEFAULT_BRAIN,
 
   try {
     const mc = modelCfgOf(pageCfg, b);
-    const r = await chatText(prompt, mc, Math.max(60, Number(b.maxTokens) || 200));
+    const priority = force ? 'interactive' : 'background';
+    const r = await chatText(prompt, mc, Math.max(60, Number(b.maxTokens) || 200), { priority });
     const raw = String(r.text || '');
     let item = normalize(pickJson(raw));
     let retried = false;
@@ -265,7 +266,8 @@ export async function decide({ view, cands = [], pageCfg, brain = DEFAULT_BRAIN,
       const again = await chatText(
         prompt + '\n\n你上一次的回答是把事实表抄了一遍。重写：像系统在对这个人说一件事，不要报数。',
         mc,
-        Math.max(60, Number(b.maxTokens) || 200)
+        Math.max(60, Number(b.maxTokens) || 200),
+        { priority }
       );
       const second = normalize(pickJson(again.text));
       if (second && !looksLikeReport(second.title, second.body)) item = second;

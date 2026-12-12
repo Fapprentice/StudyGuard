@@ -83,9 +83,10 @@ export async function handleCopilotRoutes(req, res, {
               content: `大目标：${goal}\n宿主当前体征状态：${vital.label}（${vital.reason || '常规'}）\n可选属性ID：${attrListStr}\n${lowMode ? '注意：宿主当前精力偏低/压力偏高，请把单条任务控制在 10-15 分钟低阻力起步。' : ''}`,
             },
           ], {
-            maxTokens: 420,
+            maxTokens: 480,
             temperature: 0.5,
-            timeoutMs: 10000,
+            timeoutMs: Math.max(25000, Number(mcfg.timeoutMs) || 25000),
+            priority: 'interactive',
             jsonSchema: {
               name: 'goal_decompose',
               schema: {
@@ -335,7 +336,7 @@ export async function handleCopilotRoutes(req, res, {
               role: 'user',
               content: `宿主：${p.hostName || '宿主'} Lv.${dash.hostLevel} ${dash.hostTitle ? dash.hostTitle.name : ''}｜天命流派：${arch.name || '稳健长跑者'}（T型指数 ${arch.tShapeIndex || 0}）\n体征：${v.label || '未接入'}（${v.reason || '常规'}）｜书桌雷达：${radarTxt}｜${dopaSummary}\n心魔风险：${rad.hazardScore || 12}%（${rad.label || '平稳'}）\n心流与节律：${flow.label || '常规'}（建议 ${flow.recommendedMin || 25} 分）；${chrono.ultradianAlert ? '超日节律已近90分疲劳阈值' : (chrono.isGoldenNow ? '当前为宿主黄金高产时段' : '常规时段')}\n个人法则：${lawsText}\n娱乐余量：${q.remainMin ?? '--'} 分钟｜成长币：${dash.coins ?? 0} 币｜近7日成果：${ins.activeDays7 || 0}/7 天（连击 ${ins.streak || 0} 天）\n当前主线：${mainTop ? mainTop.title : '暂无'}${trialsBlock ? `\n进行中试炼：\n${trialsBlock}` : ''}${obsBlock ? `\n${obsBlock}` : ''}${memBlock}\n宿主对你说：${message}`,
             },
-          ], { maxTokens: 320, temperature: 0.55, timeoutMs: 35000 });
+          ], { maxTokens: 320, temperature: 0.55, timeoutMs: 35000, priority: 'interactive' });
           const clean = String((out && out.text) || '').trim();
           if (clean.length >= 4) {
             reply = clean.startsWith('【') ? clean : `${prefix} ${clean}`;
@@ -382,7 +383,7 @@ export async function handleCopilotRoutes(req, res, {
           const out = await chatText(mcfg, [
             { role: 'system', content: '你是个人成长系统的费曼微抽查官。只输出 1 个 30 字以内的简短具体追问，用来让学习者用大白话复述核心收获，禁止说教、禁止客套、禁止出多题。' },
             { role: 'user', content: `任务：${title}${note ? `\n用户已写进展：${note}` : ''}\n请给出 1 句简短追问：` },
-          ], { maxTokens: 80, temperature: 0.5, timeoutMs: 8000 });
+          ], { maxTokens: 260, temperature: 0.5, timeoutMs: Math.max(20000, Number(mcfg.timeoutMs) || 20000), priority: 'interactive' });
           const clean = String((out && out.text) || '').trim().replace(/^["「]|["」]$/g, '');
           if (clean.length >= 6 && clean.length <= 80) {
             question = clean;
@@ -419,9 +420,10 @@ export async function handleCopilotRoutes(req, res, {
             { role: 'system', content: '你是轻量学习核验员。只判断用户回答是否基本相关且言之有物（不是乱敲字、敷衍或明显没做）。严格输出 JSON：{"verdict":"pass"|"retry"|"uncertain","feedback":"20字以内简短点评"}。只要言之有物就给 pass，明显敷衍给 retry。' },
             { role: 'user', content: `任务：${title}\n追问：${question}\n回答：${answer}` },
           ], {
-            maxTokens: 100,
+            maxTokens: 320,
             temperature: 0.2,
-            timeoutMs: 8000,
+            timeoutMs: Math.max(20000, Number(mcfg.timeoutMs) || 20000),
+            priority: 'interactive',
             jsonSchema: {
               name: 'feynman_verdict',
               schema: {

@@ -11,10 +11,14 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   latestMtimeOfTarget,
+  inspectLocalOutputDelta,
   isSubstantiveNote,
   masteryMultiplier,
   effectiveBudgetSoftCap,
   evaluateEvidence,
+  computeGrowthLayers,
+  FRICTION_TAGS,
+  REAL_WORLD_OUTCOMES,
   defaultQuests,
 } from './growth-evidence.mjs';
 export { latestMtimeOfTarget, isSubstantiveNote, evaluateEvidence };
@@ -214,6 +218,7 @@ export function createGrowthEngine({
         activeSession: raw.activeSession && typeof raw.activeSession === 'object' ? raw.activeSession : null,
         settledSessionIds: Array.isArray(raw.settledSessionIds) ? raw.settledSessionIds.slice(-200) : [],
         verifiedFeynmanPasses: Array.isArray(raw.verifiedFeynmanPasses) ? raw.verifiedFeynmanPasses.slice(-50) : [],
+        frictionTags: Array.isArray(raw.frictionTags) ? raw.frictionTags.slice(-200) : [],
         lastRecallDate: String(raw.lastRecallDate || ''),
         lastNeuralResetDate: String(raw.lastNeuralResetDate || ''),
         autoSettledDate: String(raw.autoSettledDate || today),
@@ -274,6 +279,7 @@ export function createGrowthEngine({
     q.shopLog = (q.shopLog || []).slice(0, 40);
     q.settledSessionIds = Array.isArray(q.settledSessionIds) ? q.settledSessionIds.slice(-200) : [];
     q.verifiedFeynmanPasses = Array.isArray(q.verifiedFeynmanPasses) ? q.verifiedFeynmanPasses.slice(-50) : [];
+    q.frictionTags = Array.isArray(q.frictionTags) ? q.frictionTags.slice(-200) : [];
     atomicWriteJson(questsPath, q);
     if (stateDb && typeof stateDb.setJson === 'function') {
       try {
@@ -677,6 +683,9 @@ export function createGrowthEngine({
   function createQuest(input = {}) {
     const q = loadQuests();
     const item = buildQuestItem(input);
+    if (typeof input.projectId === 'string' && input.projectId.trim()) {
+      item.projectId = input.projectId.trim();
+    }
     if (item.kind === 'main') q.main.unshift(item);
     else if (item.kind === 'daily') q.daily.push(item);
     else q.events.unshift(item);
@@ -1005,7 +1014,10 @@ export function createGrowthEngine({
       0,
       Math.round(Number(opts.durationMin) || sessElapsedMin || (sessionValidSec > 0 ? Math.round(sessionValidSec / 60) : 0))
     );
+    const diffDelta = (fileChanged && baselineTarget) ? inspectLocalOutputDelta(baselineTarget) : null;
+    const diffSummary = diffDelta && diffDelta.summary ? diffDelta.summary : '';
     const receipt = {
+      version: 2,
       recordedAt: nowFn().toISOString(),
       input: {
         validSec: sessionValidSec,
@@ -1019,24 +1031,35 @@ export function createGrowthEngine({
         confirmed: Boolean(note && evidenceType !== 'process'),
         note,
         fileChanged,
+        diffDelta,
+        diffSummary,
         resumeTarget: item.resumeTarget || '',
         summary: note
-          ? `${fileChanged ? '关联文件有改动 · ' : ''}用户确认产出：${note.slice(0, 80)}`
-          : (fileChanged ? '仅检测到关联文件时间变化（尚未提交用户确认产出）' : '未提交明确作品产出'),
+          ? `${fileChanged ? '关联文件有改动 · ' : ''}${diffSummary ? `${diffSummary} · ` : ''}用户确认产出：${note.slice(0, 80)}`
+          : (diffSummary || (fileChanged ? '仅检测到关联文件时间变化（尚未提交用户确认产出）' : '未提交明确作品产出')),
       },
       mastery: {
         status: pendingReview ? 'pending_review' : (opts.feynmanPassed ? 'verified_check' : 'unverified'),
         feynmanPassed: Boolean(opts.feynmanPassed),
+        nextDayRecallPassed: false,
         trialMatch: null,
         summary: pendingReview
           ? '待核对（尚未计入掌握）'
           : (opts.feynmanPassed ? '通过费曼口述抽查（已形成掌握证据）' : '掌握度待验证（需通过独立抽查或新题复测）'),
       },
+      transfer: {
+        status: 'none',
+        linkedArtifactIds: [],
+        verifiedAt: '',
+        passed: false,
+      },
     };
+    receipt.growthScore = computeGrowthLayers(receipt);
     const artifact = {
       id: 'art_' + randomUUID().replace(/-/g, '').slice(0, 10),
       questId: item.id,
       questTitle: item.title,
+      projectId: item.projectId || '',
       kind: item.kind,
       attrId: item.attrId,
       evidenceType,
@@ -1499,6 +1522,15 @@ export function createGrowthEngine({
     art.lastRecalledDate = today;
     art.lastRecalledAt = now.toISOString();
     q.lastRecallDate = today;
+    // 4.2 延迟掌握认证：距离产出 >= 18 小时且 FSRS 评分 >= 3（独立回忆通过）回写掌握层
+    const createdMs = Date.parse(art.ts || '') || refMs;
+    if (effectiveRating >= 3 && (now.getTime() - createdMs) >= 18 * 3600_000) {
+      const receipt = ensureArtifactReceipt(art);
+      receipt.mastery.nextDayRecallPassed = true;
+      receipt.mastery.status = 'recall_passed';
+      receipt.mastery.summary = '通过跨日独立回忆复测（已认证长期掌握）';
+      receipt.growthScore = computeGrowthLayers(receipt);
+    }
 
     // 主动回忆巩固奖励：记住了 +10 EXP；模糊但重新温习了 +15 EXP；已觉醒「记忆回响」额外 +5 EXP
     const curInsights = computeInsights(q, p);
@@ -1517,6 +1549,163 @@ export function createGrowthEngine({
     );
     saveQuests(q);
     return { ok: true, artifact: art, rewardExp, stabilityDays: art.memoryStability, attrResult };
+  }
+
+  function ensureArtifactReceipt(art) {
+    if (art && art.receipt && typeof art.receipt === 'object') {
+      if (!art.receipt.mastery || typeof art.receipt.mastery !== 'object') art.receipt.mastery = {};
+      if (!art.receipt.transfer || typeof art.receipt.transfer !== 'object') {
+        art.receipt.transfer = { status: 'none', linkedArtifactIds: [], passed: false };
+      }
+      return art.receipt;
+    }
+    const isPurePassive = Boolean(art && (art.autoSettled || art.evidenceType === 'ambient_auto'));
+    const durationMin = Math.max(0, Number((art && (art.estMin || art.durationMin)) || 0));
+    const hasSubstantiveOutput = !isPurePassive && Boolean(
+      art && (
+        art.trustTier === 'mastery'
+        || art.obsidianRelPath
+        || art.fileChanged
+        || art.gitChanged
+        || (typeof art.note === 'string' && art.note.trim().length >= 8)
+      )
+    );
+    const receipt = {
+      version: 2,
+      input: {
+        validSec: Math.max(0, Number((art && art.validSec) || (durationMin * 60))),
+        durationMin,
+      },
+      output: {
+        note: isPurePassive ? '' : String((art && art.note) || ''),
+        confirmed: hasSubstantiveOutput,
+      },
+      mastery: {
+        feynmanPassed: Boolean(art && art.trustTier === 'mastery'),
+      },
+      transfer: {
+        status: 'none',
+        linkedArtifactIds: [],
+        passed: false,
+      },
+    };
+    receipt.growthScore = computeGrowthLayers(receipt);
+    if (art && typeof art === 'object') art.receipt = receipt;
+    return receipt;
+  }
+
+  // 4.2 知识迁移认证：将旧成果与新问题/新项目产出关联，晋升为第 4 层「迁移」
+  function linkArtifactTransfer(sourceArtifactId, targetArtifactId, note = '') {
+    const srcId = typeof sourceArtifactId === 'string' ? sourceArtifactId.trim() : '';
+    const dstId = typeof targetArtifactId === 'string' ? targetArtifactId.trim() : '';
+    if (!srcId || !dstId) throw new TypeError('sourceArtifactId and targetArtifactId must be non-empty strings');
+    if (srcId === dstId) throw new RangeError('sourceArtifactId and targetArtifactId must be distinct');
+    const q = loadQuests();
+    const src = (q.artifacts || []).find((a) => a && a.id === srcId && a.status === 'verified');
+    const dst = (q.artifacts || []).find((a) => a && a.id === dstId && a.status === 'verified');
+    if (!src || !dst) return { ok: false, error: 'artifact not found' };
+    const receipt = ensureArtifactReceipt(src);
+    const prevLinks = Array.isArray(receipt.transfer?.linkedArtifactIds) ? receipt.transfer.linkedArtifactIds : [];
+    const nextLinks = [...new Set([...prevLinks, dstId])];
+    receipt.transfer = {
+      status: 'applied_new_problem',
+      linkedArtifactIds: nextLinks,
+      note: String(note || '').trim().slice(0, 200),
+      verifiedAt: nowFn().toISOString(),
+      passed: true,
+    };
+    receipt.growthScore = computeGrowthLayers(receipt);
+    saveQuests(q);
+    return { ok: true, artifact: src, growthScore: src.receipt.growthScore };
+  }
+
+  // 1 秒中断/结束微归因标签（卡住了 / 累了 / 没兴趣 / 忘我投入 / 例行应付）
+  function recordFrictionTag({ tag, artifactId = '', questId = '', sessionId = '', note = '' } = {}) {
+    if (typeof tag !== 'string' || !Object.prototype.hasOwnProperty.call(FRICTION_TAGS, tag)) {
+      throw new TypeError(`tag must be one of ${Object.keys(FRICTION_TAGS).join(', ')}`);
+    }
+    const q = loadQuests();
+    const entry = {
+      id: 'fric_' + randomUUID().replace(/-/g, '').slice(0, 10),
+      tag,
+      label: FRICTION_TAGS[tag],
+      artifactId: typeof artifactId === 'string' ? artifactId.trim() : '',
+      questId: typeof questId === 'string' ? questId.trim() : '',
+      sessionId: typeof sessionId === 'string' ? sessionId.trim() : '',
+      note: typeof note === 'string' ? note.trim().slice(0, 200) : '',
+      at: nowFn().toISOString(),
+    };
+    q.frictionTags = [...(q.frictionTags || []), entry].slice(-200);
+    if (entry.artifactId) {
+      const art = (q.artifacts || []).find((a) => a && a.id === entry.artifactId);
+      if (art) art.frictionTag = { tag: entry.tag, label: entry.label, at: entry.at };
+    }
+    saveQuests(q);
+    return { ok: true, entry };
+  }
+
+  // 现实世界反馈认证（自用中 / 有人在用 / 通过考核 / 收到反馈）→ 直接晋升第 4 层「迁移」
+  function recordRealWorldFeedback(artifactId, { outcome, note = '' } = {}) {
+    const aid = typeof artifactId === 'string' ? artifactId.trim() : '';
+    if (!aid) throw new TypeError('artifactId must be a non-empty string');
+    if (typeof outcome !== 'string' || !Object.prototype.hasOwnProperty.call(REAL_WORLD_OUTCOMES, outcome)) {
+      throw new TypeError(`outcome must be one of ${Object.keys(REAL_WORLD_OUTCOMES).join(', ')}`);
+    }
+    const q = loadQuests();
+    const art = (q.artifacts || []).find((a) => a && a.id === aid && a.status === 'verified');
+    if (!art) return { ok: false, error: 'artifact not found' };
+    const nowIso = nowFn().toISOString();
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 200) : '';
+    art.realWorldFeedback = {
+      outcome,
+      label: REAL_WORLD_OUTCOMES[outcome],
+      note: cleanNote,
+      recordedAt: nowIso,
+    };
+    const receipt = ensureArtifactReceipt(art);
+    const prevLinks = Array.isArray(receipt.transfer?.linkedArtifactIds) ? receipt.transfer.linkedArtifactIds : [];
+    receipt.transfer = {
+      status: 'real_world_validated',
+      outcome,
+      outcomeLabel: REAL_WORLD_OUTCOMES[outcome],
+      linkedArtifactIds: prevLinks,
+      note: cleanNote,
+      verifiedAt: nowIso,
+      passed: true,
+    };
+    receipt.growthScore = computeGrowthLayers(receipt);
+    saveQuests(q);
+    return { ok: true, artifact: art, growthScore: art.receipt.growthScore };
+  }
+
+  function getGrowthQualitySummary({ days = 30 } = {}) {
+    if (typeof days !== 'number' || !Number.isFinite(days) || days <= 0) {
+      throw new RangeError('days must be a positive finite number');
+    }
+    const q = loadQuests();
+    const cutoff = nowFn().getTime() - days * 86_400_000;
+    const recent = (q.artifacts || []).filter((a) => {
+      if (!a || a.status !== 'verified') return false;
+      const ts = Date.parse(a.ts || '');
+      return !Number.isFinite(ts) || ts >= cutoff;
+    });
+    const counts = { unverified: 0, input_only: 0, output: 0, mastery: 0, transfer: 0 };
+    let scoreSum = 0;
+    for (const a of recent) {
+      const receipt = a.receipt && typeof a.receipt === 'object' ? a.receipt : ensureArtifactReceipt({ ...a });
+      const gs = receipt.growthScore || computeGrowthLayers(receipt);
+      counts[gs.tier] = (counts[gs.tier] || 0) + 1;
+      scoreSum += gs.score;
+    }
+    const total = recent.length;
+    return {
+      ok: true,
+      days,
+      total,
+      counts,
+      avgScore: total > 0 ? Math.round((scoreSum / total) * 10) / 10 : 0,
+      realGrowthRatePct: total > 0 ? Math.round(((counts.output + counts.mastery + counts.transfer) / total) * 100) : 0,
+    };
   }
 
   // 执行意图契约（Gollwitzer If-Then）：管理与践行记录
@@ -2101,6 +2290,15 @@ export function createGrowthEngine({
     const totalCoins = addCoins(rewardCoins);
     const attrName = (attrResult.attr && attrResult.attr.name) || attrId;
 
+    const passiveReceipt = {
+      version: 2,
+      input: { validSec: safeBlockMin * 60, durationMin: safeBlockMin },
+      output: { note: '', confirmed: false, fileChanged: false, gitChanged: false },
+      mastery: { feynmanPassed: false },
+      transfer: { status: 'none', linkedArtifactIds: [], passed: false },
+    };
+    passiveReceipt.growthScore = computeGrowthLayers(passiveReceipt);
+
     const artifact = {
       id: 'art_' + randomUUID().replace(/-/g, '').slice(0, 10),
       questId: mainTop ? mainTop.id : eventId,
@@ -2116,6 +2314,7 @@ export function createGrowthEngine({
       rewardCoins,
       status: 'verified',
       autoSettled: true,
+      receipt: passiveReceipt,
       memoryStability: 2,
       ts: nowFn().toISOString(),
     };
@@ -3670,6 +3869,10 @@ export function createGrowthEngine({
     completeQuest,
     revokeArtifact,
     completeRecall,
+    linkArtifactTransfer,
+    recordFrictionTag,
+    recordRealWorldFeedback,
+    getGrowthQualitySummary,
     completeNeuralReset,
     settleAmbientBlock,
     settleGitCommit,

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { STRENGTH_CATALOG } from './ui-modules/strength-engine.mjs';
+import { stripThinkingTags } from './pagebrain.mjs';
 
 const VALID_IDS = new Set(STRENGTH_CATALOG.map((s) => s.id));
 
@@ -26,10 +27,19 @@ function buildBaselineState(nowMs = Date.now(), ttlDays = 30) {
 
 function parseAiJsonPayload(raw) {
   if (raw && typeof raw === 'object') return raw;
-  const text = String(raw || '').trim();
+  const text = stripThinkingTags(raw).trim();
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : text;
-  return JSON.parse(candidate);
+  try {
+    return JSON.parse(candidate);
+  } catch (err) {
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start >= 0 && end > start && (start > 0 || end < candidate.length - 1)) {
+      return JSON.parse(candidate.slice(start, end + 1));
+    }
+    throw err;
+  }
 }
 
 export function validateFrontierDirections(raw, eraYear) {

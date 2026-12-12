@@ -45,6 +45,10 @@ export const BACKUP_WHITELIST = [
   'ai-autopilot.json',
   'proactive-state.json',
   'strength-frontier.json',
+  'memory-store.json',
+  'projects.json',
+  'strength-profile.json',
+  'companion-chat.json',
 ];
 
 const SECRET_KEY_RE = /(token|secret|apikey|api_key|password|passphrase|cookie|ssecurity|bindkey|authorization)/i;

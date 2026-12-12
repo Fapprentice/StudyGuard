@@ -1,6 +1,66 @@
 // StudyGuard 4.0 · 成长证据成色评定与默认任务模板（从 growth.mjs 拆出）
+import { execFileSync } from 'node:child_process';
 import { statSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+
+export const FRICTION_TAGS = Object.freeze({
+  stuck: '卡住了',
+  tired: '累了',
+  bored: '没兴趣',
+  flow: '忘我投入',
+  duty: '例行应付',
+});
+
+export const REAL_WORLD_OUTCOMES = Object.freeze({
+  self_used: '已自用',
+  used_by_others: '有人在用',
+  passed_exam: '通过考核',
+  received_feedback: '收到反馈',
+});
+
+// 仅针对用户主动绑定的本地项目目录，按需读取 git diff --stat 局部产出语义（纯本地、只读、防网络路径）
+export function inspectLocalOutputDelta(target) {
+  const t = typeof target === 'string' ? target.trim() : '';
+  if (!t || /^https?:\/\//i.test(t) || /^(\\\\|\/\/)/.test(t)) {
+    return null;
+  }
+  let dir = '';
+  try {
+    const st = statSync(t);
+    dir = st.isDirectory() ? t : path.dirname(t);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!path.isAbsolute(dir)) return null;
+  try {
+    const raw = execFileSync('git', ['-C', dir, 'diff', '--shortstat'], {
+      encoding: 'utf8',
+      timeout: 1500,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!raw) return { isGitRepo: true, changedFilesCount: 0, insertions: 0, deletions: 0, summary: '' };
+    const filesMatch = raw.match(/(\d+)\s+files?\s+changed/);
+    const insMatch = raw.match(/(\d+)\s+insertions?\(\+\)/);
+    const delMatch = raw.match(/(\d+)\s+deletions?\(-\)/);
+    const changedFilesCount = filesMatch ? Number(filesMatch[1]) : 0;
+    const insertions = insMatch ? Number(insMatch[1]) : 0;
+    const deletions = delMatch ? Number(delMatch[1]) : 0;
+    return {
+      isGitRepo: true,
+      changedFilesCount,
+      insertions,
+      deletions,
+      summary: changedFilesCount > 0 ? `局部代码变更：${changedFilesCount} 个文件（+${insertions} / -${deletions} 行）` : '',
+    };
+  } catch (err) {
+    if (err && (err.status === 128 || err.code === 'ENOENT' || err.killed)) {
+      return { isGitRepo: false, changedFilesCount: 0, insertions: 0, deletions: 0, summary: '' };
+    }
+    throw err;
+  }
+}
 
 // 检测本地文件或目录（最多扫 1 层）的最新修改时间戳，用于无感产物铁证
 export function latestMtimeOfTarget(target) {
@@ -44,6 +104,65 @@ export function masteryMultiplier(feynmanEyeActive) {
 
 export function effectiveBudgetSoftCap(softCapMin) {
   return Math.max(30, Math.round(Number(softCapMin) || 180));
+}
+
+// StudyGuard 4.2 · 四层真实成长评价（投入 → 产出 → 掌握 → 迁移）
+export function computeGrowthLayers(receipt) {
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
+    throw new TypeError('receipt must be a plain object');
+  }
+  const input = receipt.input && typeof receipt.input === 'object' ? receipt.input : {};
+  const output = receipt.output && typeof receipt.output === 'object' ? receipt.output : {};
+  const mastery = receipt.mastery && typeof receipt.mastery === 'object' ? receipt.mastery : {};
+  const transfer = receipt.transfer && typeof receipt.transfer === 'object' ? receipt.transfer : {};
+
+  const validSec = Number(input.validSec ?? 0);
+  const durationMin = Number(input.durationMin ?? 0);
+  if (!Number.isFinite(validSec) || validSec < 0) throw new RangeError('receipt.input.validSec must be a non-negative finite number');
+  if (!Number.isFinite(durationMin) || durationMin < 0) throw new RangeError('receipt.input.durationMin must be a non-negative finite number');
+
+  const inputPassed = validSec >= 180 || durationMin >= 10;
+  const outputPassed = Boolean(
+    output.fileChanged
+    || (typeof output.gitCommitHash === 'string' && output.gitCommitHash.trim())
+    || output.confirmed
+    || isSubstantiveNote(output.note || '', 15),
+  );
+  const masteryPassed = Boolean(
+    mastery.feynmanPassed
+    || mastery.nextDayRecallPassed
+    || mastery.status === 'verified_check'
+    || mastery.status === 'recall_passed',
+  );
+  const linked = Array.isArray(transfer.linkedArtifactIds) ? transfer.linkedArtifactIds.filter(Boolean) : [];
+  const transferPassed = Boolean(transfer.passed || linked.length > 0);
+
+  let tier = 'unverified';
+  let score = 5;
+  if (transferPassed) {
+    tier = 'transfer';
+    score = Math.min(100, 88 + (masteryPassed ? 7 : 0) + (outputPassed ? 5 : 0));
+  } else if (masteryPassed) {
+    tier = 'mastery';
+    score = Math.min(86, 72 + (outputPassed ? 10 : 0) + (inputPassed ? 4 : 0));
+  } else if (outputPassed) {
+    tier = 'output';
+    score = Math.min(68, 52 + (inputPassed ? 12 : 0) + (output.fileChanged ? 4 : 0));
+  } else if (inputPassed) {
+    tier = 'input_only';
+    score = Math.min(35, 20 + Math.min(15, Math.floor(validSec / 300) * 3));
+  }
+
+  return {
+    tier,
+    score,
+    layers: {
+      input: inputPassed,
+      output: outputPassed,
+      mastery: masteryPassed,
+      transfer: transferPassed,
+    },
+  };
 }
 
 // 四级证据成色评定（A 方案分级发奖核心）

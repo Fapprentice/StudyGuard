@@ -321,6 +321,61 @@ export function reconcileUnseenFocusArtifacts(profile, strength, recentArtifacts
   return { reconciledCount: newlyCounted.length, newlyCounted, lastPromo };
 }
 
+// StudyGuard 4.3 · 将个人优势建模为「可验证假设」（附证据链、置信度、用户纠偏与反茧房微探索）
+export function buildStrengthHypotheses(dash, strengthProfile, { nowMs = Date.now(), corrections = {} } = {}) {
+  const discovery = analyzeRealStrengths(dash, strengthProfile, nowMs);
+  const arts = (dash && Array.isArray(dash.recentArtifacts)) ? dash.recentArtifacts : [];
+  const highlights = (strengthProfile && Array.isArray(strengthProfile.highlights)) ? strengthProfile.highlights : [];
+  const totalRounds = Object.values((strengthProfile && strengthProfile.counts) || {})
+    .reduce((acc, v) => acc + (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0), 0);
+
+  const hypotheses = {};
+  for (const s of STRENGTH_CATALOG) {
+    const score = discovery.scores[s.id] || 0;
+    const corr = corrections && corrections[s.id] ? corrections[s.id] : null;
+    const evidence = arts
+      .filter((a) => a && matchStrengthIds(`${a.title || a.questTitle || ''} ${a.note || ''}`).includes(s.id))
+      .slice(0, 5)
+      .map((a) => ({ id: a.id || '', title: a.title || a.questTitle || '', tier: (a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier) || a.trustTier || '' }));
+    const relHighlights = highlights.filter((h) => h && (h.strengthId === s.id || matchStrengthIds(h.title || '').includes(s.id)));
+    const flowCount = relHighlights.filter((h) => h.tag !== '例行应付').length;
+    const dutyCount = relHighlights.filter((h) => h.tag === '例行应付').length;
+    const flowRatio = (flowCount + dutyCount) > 0 ? Math.round((flowCount / (flowCount + dutyCount)) * 100) / 100 : null;
+    const confidence = Math.min(0.95, Math.round((Math.min(1, score / 10) * 0.7 + (evidence.length >= 2 ? 0.25 : evidence.length * 0.1)) * 100) / 100);
+    const status = corr && corr.action === 'not_my_strength'
+      ? 'rejected_by_user'
+      : (score >= 4 && (!corr || corr.action !== 'downgrade') ? 'active' : 'exploring');
+
+    hypotheses[s.id] = {
+      id: s.id,
+      name: s.name,
+      status,
+      score,
+      confidence,
+      flowRatio,
+      subNiche: (discovery.subNiches && discovery.subNiches[s.id]) || '',
+      evidence,
+      counterEvidenceCount: dutyCount,
+      userCorrection: corr,
+      nextExperiment: `用 25 分钟围绕「${s.frontier.direction}」完成一个最小可运行小实验，结束后记录是否进入心流`,
+    };
+  }
+
+  const exploreCandidates = STRENGTH_CATALOG
+    .filter((s) => hypotheses[s.id].status === 'exploring')
+    .sort((a, b) => hypotheses[a.id].score - hypotheses[b.id].score);
+  const shouldOfferExploration = totalRounds > 0 && totalRounds % 4 === 0 && exploreCandidates.length > 0;
+
+  return {
+    hypotheses,
+    topActive: Object.values(hypotheses)
+      .filter((h) => h.status !== 'rejected_by_user' && h.score > 0)
+      .sort((a, b) => b.score - a.score)[0] || null,
+    shouldOfferExploration,
+    exploreSuggestion: exploreCandidates[0] || null,
+  };
+}
+
 function matchStrengthIds(text) {
   const lower = String(text || '').toLowerCase();
   if (!lower) return [];
@@ -390,7 +445,10 @@ export function resolveStrengthFrontier(strength, frontierOverrides) {
  * 3) Self-initiated practice rounds
  * Explicitly separates high-frequency drudgery/duty from genuine talent!
  */
-export function analyzeRealStrengths(dash, strengthProfile, nowMs = Date.now()) {
+export function analyzeRealStrengths(dash, strengthProfile, nowMs = Date.now(), { corrections = null } = {}) {
+  const corrMap = (corrections && typeof corrections === 'object')
+    ? corrections
+    : ((strengthProfile && strengthProfile.corrections && typeof strengthProfile.corrections === 'object') ? strengthProfile.corrections : {});
   const scores = {};
   const dutyPenalty = {};
   const matchedTexts = {};
@@ -452,13 +510,20 @@ export function analyzeRealStrengths(dash, strengthProfile, nowMs = Date.now()) 
   }
 
   const ranked = STRENGTH_CATALOG
-    .map((s) => ({
-      item: s,
-      score: roundedScores[s.id],
-      duty: dutyPenalty[s.id],
-      subNiche: subNiches[s.id],
-    }))
-    .filter((x) => x.score > 0)
+    .map((s) => {
+      const corr = corrMap[s.id];
+      const rejected = Boolean(corr && corr.action === 'not_my_strength');
+      const downgraded = Boolean(corr && corr.action === 'downgrade');
+      const effectiveScore = rejected ? 0 : (downgraded ? Math.round(roundedScores[s.id] * 5) / 10 : roundedScores[s.id]);
+      return {
+        item: s,
+        score: effectiveScore,
+        duty: dutyPenalty[s.id],
+        subNiche: subNiches[s.id],
+        rejected,
+      };
+    })
+    .filter((x) => !x.rejected && x.score > 0)
     .sort((a, b) => b.score - a.score);
 
   const top = ranked[0] || null;

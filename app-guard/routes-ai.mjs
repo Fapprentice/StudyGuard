@@ -17,7 +17,10 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
     if (url === '/api/ai/vision-note' && req.method === 'POST') {
       if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
       const body = await readBody(req, 8 * 1024 * 1024);
-      const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
+      const localMcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
+      const cloudMcfg = typeof getLearningModels === 'function' ? (getLearningModels().cloud || null) : null;
+      const preferCloudVision = body.useCloud !== false && cloudMcfg && !cloudMcfg.local && cloudMcfg.apiKey && cloudMcfg.baseUrl && cloudMcfg.model;
+      const mcfg = preferCloudVision ? cloudMcfg : localMcfg;
       if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
         return sendJson(res, 400, { ok: false, error: '未配置可用的本地/云端多模态模型' }, cors);
       }

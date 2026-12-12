@@ -10,8 +10,22 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import path from 'node:path';
 
 const VALID_FEEDBACK_ACTIONS = new Set(['engaged', 'accepted', 'dismissed', 'ignored', 'snoozed']);
+const USER_INITIATED_KINDS = new Set([
+  'session_settled',
+  'quest_done',
+  'frontier-updated',
+  'chronicle',
+  'vision_note',
+  'learning_feedback',
+  'task_created',
+]);
 const DEFAULT_HOURLY_BUDGET = 4;
 const MAX_DEFERRED = 20;
+
+function localDateStr(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -30,6 +44,12 @@ function defaultState() {
     lastCompositeEvents: {},
     lastPresence: null,
     lastConsolidationAt: '',
+    restDayDate: '',
+    consecutiveDeclines: 0,
+    silenceCooldownUntilMs: 0,
+    deliveredInterventions: 0,
+    declinedInterventions: 0,
+    lastAutonomyStageId: '',
     updatedAt: '',
   };
 }
@@ -147,7 +167,7 @@ export function createProactiveEngine({
     };
   }
 
-  // 门控入口：高优先级/可打断时立即放行；低可打断性时静默入延迟收件箱
+  // 门控入口：统一走 arbitrateIntervention（休息日/深度专注/连拒冷静期/成熟期安静门控 + 可打断性评分）
   function gatePulse(kind, message, meta = {}, context = {}) {
     if (typeof kind !== 'string' || !kind.trim()) {
       throw new TypeError('gatePulse requires a non-empty kind');
@@ -159,24 +179,32 @@ export function createProactiveEngine({
       return { delivered: true, deferred: false, bypass: true, pulseId: '' };
     }
     const pulseId = `p_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
-    const evalRes = evaluateInterruptibility({
-      kind,
-      priority,
-      contextKey: String(context.contextKey || ''),
-      attentionCoherence: context.attentionCoherence || null,
-      activeSession: context.activeSession || null,
-      vitalState: context.vitalState || null,
-      nowMs,
-    });
+    const userInitiated = Boolean((meta && meta.userInitiated === true) || USER_INITIATED_KINDS.has(kind));
+    const arb = arbitrateIntervention({ kind, priority, userInitiated }, { ...context, nowMs });
 
-    if (evalRes.allowImmediate) {
+    if (arb.decision === 'silent') {
+      return {
+        delivered: false,
+        deferred: false,
+        silent: true,
+        reason: arb.reason,
+        pulseId,
+        interruptibility: arb.interruptibility || null,
+      };
+    }
+
+    if (arb.decision === 'deliver') {
       state.recentPulseTimes.push(nowMs);
+      if (!userInitiated) {
+        state.deliveredInterventions = (Number(state.deliveredInterventions) || 0) + 1;
+      }
       saveState();
       return {
         delivered: true,
         deferred: false,
+        reason: arb.reason,
         pulseId,
-        interruptibility: evalRes,
+        interruptibility: arb.interruptibility || null,
       };
     }
 
@@ -188,14 +216,15 @@ export function createProactiveEngine({
       message: String(message),
       meta,
       queuedAt: new Date(nowMs).toISOString(),
-      reason: evalRes.reasons[0] || '心流保护暂缓投递',
+      reason: arb.reason || '心流保护暂缓投递',
     });
     saveState();
     return {
       delivered: false,
       deferred: true,
+      reason: arb.reason,
       pulseId,
-      interruptibility: evalRes,
+      interruptibility: arb.interruptibility || null,
     };
   }
 
@@ -209,6 +238,66 @@ export function createProactiveEngine({
     state.recentPulseTimes.push(nowMs);
     saveState();
     return released;
+  }
+
+  // StudyGuard 4.5 · 统一主动干预安静门控（集中仲裁深度专注保护、休息日、连拒冷静期与自主成熟度预算）
+  function setRestDay(dateStr = '') {
+    const clean = typeof dateStr === 'string' ? dateStr.trim() : '';
+    state.restDayDate = clean;
+    saveState();
+    return { ok: true, restDayDate: state.restDayDate };
+  }
+
+  function recordInterventionDecline(nowMs = nowFn().getTime()) {
+    state.consecutiveDeclines = (Number(state.consecutiveDeclines) || 0) + 1;
+    state.declinedInterventions = (Number(state.declinedInterventions) || 0) + 1;
+    if (state.consecutiveDeclines >= 2) {
+      state.silenceCooldownUntilMs = Math.max(Number(state.silenceCooldownUntilMs) || 0, nowMs + 2 * 3600_000);
+    }
+    saveState();
+    return {
+      ok: true,
+      consecutiveDeclines: state.consecutiveDeclines,
+      declinedInterventions: state.declinedInterventions,
+      silenceCooldownUntilMs: state.silenceCooldownUntilMs,
+    };
+  }
+
+  function arbitrateIntervention(candidate = {}, context = {}) {
+    if (!candidate || typeof candidate !== 'object' || typeof candidate.kind !== 'string' || !candidate.kind.trim()) {
+      throw new TypeError('arbitrateIntervention requires candidate.kind');
+    }
+    const nowMs = Number(context.nowMs) || nowFn().getTime();
+    const today = localDateStr(nowMs);
+    const priority = String(candidate.priority || 'normal');
+    if (priority === 'critical' || candidate.userInitiated === true) {
+      return { decision: 'deliver', reason: 'critical_or_user_initiated' };
+    }
+    if (state.restDayDate && state.restDayDate === today) {
+      return { decision: 'silent', reason: 'rest_day_respected' };
+    }
+    if (context.activeSession && context.activeSession.questId) {
+      return { decision: 'silent', reason: 'deep_focus_protection' };
+    }
+    if (Number(state.silenceCooldownUntilMs) > nowMs) {
+      return { decision: 'silent', reason: 'consecutive_decline_cooldown' };
+    }
+    if (context.autonomyStage && context.autonomyStage.defaultSilent && priority !== 'high') {
+      return { decision: 'defer', reason: 'advisor_stage_quiet_default' };
+    }
+    const evalRes = evaluateInterruptibility({
+      kind: candidate.kind,
+      priority,
+      contextKey: String(context.contextKey || ''),
+      attentionCoherence: context.attentionCoherence || null,
+      activeSession: context.activeSession || null,
+      vitalState: context.vitalState || null,
+      nowMs,
+    });
+    if (evalRes.allowImmediate) {
+      return { decision: 'deliver', reason: 'interruptibility_ok', interruptibility: evalRes };
+    }
+    return { decision: 'defer', reason: evalRes.reasons[0] || 'low_interruptibility', interruptibility: evalRes };
   }
 
   // 2) 微行为隐式反馈闭环（Implicit-Feedback Contextual Bandit）
@@ -259,6 +348,15 @@ export function createProactiveEngine({
 
     const kindArm = updateArm(state.kindArms, cleanKind);
     const contextArm = cleanCtx ? updateArm(state.contextArms, cleanCtx) : null;
+    if (action === 'dismissed' || action === 'snoozed') {
+      state.consecutiveDeclines = (Number(state.consecutiveDeclines) || 0) + 1;
+      state.declinedInterventions = (Number(state.declinedInterventions) || 0) + 1;
+      if (state.consecutiveDeclines >= 2) {
+        state.silenceCooldownUntilMs = Math.max(Number(state.silenceCooldownUntilMs) || 0, nowMs + 2 * 3600_000);
+      }
+    } else if (action === 'engaged' || action === 'accepted') {
+      state.consecutiveDeclines = 0;
+    }
     if (stateDb && typeof stateDb.appendEvent === 'function') {
       try {
         stateDb.appendEvent('proactive_feedback', { pulseId, kind: cleanKind, action, contextKey: cleanCtx, latencyMs });
@@ -500,9 +598,34 @@ export function createProactiveEngine({
     return snapshot();
   }
 
+  function getQuietStats() {
+    return {
+      restDayDate: state.restDayDate || '',
+      consecutiveDeclines: Number(state.consecutiveDeclines) || 0,
+      silenceCooldownUntilMs: Number(state.silenceCooldownUntilMs) || 0,
+      deliveredInterventions: Number(state.deliveredInterventions) || 0,
+      declinedInterventions: Number(state.declinedInterventions) || 0,
+      lastAutonomyStageId: typeof state.lastAutonomyStageId === 'string' ? state.lastAutonomyStageId : '',
+    };
+  }
+
+  function setLastAutonomyStageId(stageId) {
+    const clean = typeof stageId === 'string' ? stageId.trim() : '';
+    if (clean !== (state.lastAutonomyStageId || '')) {
+      state.lastAutonomyStageId = clean;
+      saveState();
+    }
+    return { ok: true, lastAutonomyStageId: state.lastAutonomyStageId };
+  }
+
   return {
     evaluateInterruptibility,
     gatePulse,
+    arbitrateIntervention,
+    setRestDay,
+    recordInterventionDecline,
+    getQuietStats,
+    setLastAutonomyStageId,
     flushDeferred,
     recordInteractionFeedback,
     consolidateSemanticMemory,

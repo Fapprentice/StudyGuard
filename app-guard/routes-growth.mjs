@@ -1,5 +1,6 @@
 ﻿// StudyGuard 4.0 · 成长核心路由模块（从 guard.mjs 拆出）
 import { sendJson } from './http-utils.mjs';
+import { computeAutonomyMetrics } from './autonomy-metrics.mjs';
 
 let lastCameraCarePulseAt = 0;
 const todayStr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -17,10 +18,16 @@ function pickUserCompletionFields(body) {
   };
 }
 
-export function finalizeSettledSession(r, { LEARNING_PATH, QUOTA2, MOBILE, quotaAudit, emitSystemPulse, note = '' }) {
+export function finalizeSettledSession(r, { LEARNING_PATH, PROJECTS = null, QUOTA2, MOBILE, quotaAudit, emitSystemPulse, note = '' }) {
   let creditedMin = 0;
   if (!r || !r.ok || r.alreadySettled || r.alreadyDone) {
     return { creditedMin };
+  }
+  const linkedProjectId = (r.item && r.item.projectId) || (r.artifact && r.artifact.projectId) || '';
+  if (!r.pendingReview && linkedProjectId && r.artifact && r.artifact.id && PROJECTS && typeof PROJECTS.recordProjectArtifact === 'function') {
+    PROJECTS.recordProjectArtifact(linkedProjectId, r.artifact.id, {
+      progressNote: (note && note.trim()) || (r.item && r.item.title) || '',
+    });
   }
   if (!r.pendingReview && r.item && r.item.status && LEARNING_PATH && typeof LEARNING_PATH.get === 'function') {
     const learningResult = LEARNING_PATH.get().tasks.some((task) => task.questId === r.item.id)
@@ -75,6 +82,9 @@ export async function handleGrowthRoutes(req, res, {
   PROACTIVE = null,
   EVOLUTION = null,
   STRENGTH_FRONTIER = null,
+  MEMORY_STORE = null,
+  PROJECTS = null,
+  COMPANION = null,
   PAGE,
   cfg,
   emitSystemPulse,
@@ -85,6 +95,192 @@ export async function handleGrowthRoutes(req, res, {
   quotaAudit,
   log,
 }) {
+
+    if (url.startsWith('/api/companion/') && COMPANION) {
+      if (url === '/api/companion/brief' && req.method === 'GET') {
+        COMPANION.syncEvidenceToMemory();
+        return sendJson(res, 200, COMPANION.buildCompanionBrief(), cors);
+      }
+      if (url === '/api/companion/strength-profile' && req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, profile: COMPANION.getStrengthProfile() }, cors);
+      }
+      if (url === '/api/companion/chat' && req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, history: COMPANION.getChatHistory() }, cors);
+      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
+      }
+      if (url === '/api/companion/chat' && req.method === 'POST') {
+        if (body && body.cloudConsent !== undefined && typeof body.cloudConsent !== 'boolean') {
+          return sendJson(res, 400, { ok: false, error: 'cloudConsent must be a boolean' }, cors);
+        }
+        try {
+          const r = await COMPANION.chatWithCompanion({
+            message: body?.message,
+            cloudConsent: body?.cloudConsent === true,
+          });
+          return sendJson(res, 200, r, cors);
+        } catch (err) {
+          if (err && err.code === 'CLOUD_CONSENT_REQUIRED') {
+            return sendJson(res, 403, { ok: false, code: err.code, error: err.message }, cors);
+          }
+          if (err instanceof TypeError) {
+            return sendJson(res, 400, { ok: false, error: err.message }, cors);
+          }
+          return sendJson(res, 502, { ok: false, error: err.message || String(err) }, cors);
+        }
+      }
+      if (url === '/api/companion/chat/clear' && req.method === 'POST') {
+        return sendJson(res, 200, COMPANION.clearChatHistory(), cors);
+      }
+      if (url === '/api/companion/strength-profile' && req.method === 'POST') {
+        try {
+          return sendJson(res, 200, COMPANION.saveStrengthProfile(body || {}), cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
+      }
+      if (url === '/api/companion/discover' && req.method === 'POST') {
+        try {
+          return sendJson(res, 200, COMPANION.runDirectionDiscovery(body || {}), cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
+      }
+      if (url === '/api/companion/experiment/launch' && req.method === 'POST') {
+        try {
+          const r = COMPANION.launchDirectionExperiment(body || {});
+          return sendJson(res, r.ok ? 200 : 400, r, cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
+      }
+    }
+
+    if (url === '/api/growth/autonomy' && req.method === 'GET') {
+      const q = GROWTH.loadQuests();
+      const verified = (q.artifacts || []).filter((a) => a && a.status === 'verified');
+      const nowMs = Date.now();
+      const recent7 = verified.filter((a) => nowMs - (Date.parse(a.ts || '') || 0) <= 7 * 86_400_000);
+      const prior7 = verified.filter((a) => {
+        const age = nowMs - (Date.parse(a.ts || '') || 0);
+        return age > 7 * 86_400_000 && age <= 14 * 86_400_000;
+      });
+      const recent14 = verified.filter((a) => nowMs - (Date.parse(a.ts || '') || 0) <= 14 * 86_400_000);
+      const selfInitiated = recent14.filter((a) => !a.autoSettled && a.evidenceType !== 'ambient_auto' && a.sessionSource !== 'auto_started').length;
+      const unforcedCompletions = recent14.filter((a) => {
+        if (a.coerced || a.fromIntervention || a.trustTier === 'self_report') return false;
+        const tier = a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier;
+        if (tier) return tier === 'output' || tier === 'mastery' || tier === 'transfer';
+        return !a.autoSettled && a.evidenceType !== 'ambient_auto';
+      }).length;
+      const quietStats = PROACTIVE && typeof PROACTIVE.getQuietStats === 'function' ? PROACTIVE.getQuietStats() : null;
+      const evSnap = EVOLUTION && typeof EVOLUTION.getSnapshot === 'function' ? EVOLUTION.getSnapshot() : null;
+      const expList = (evSnap && Array.isArray(evSnap.experienceFeedback)) ? evSnap.experienceFeedback : [];
+      const totalInterventions = Math.max(
+        Number((quietStats && quietStats.deliveredInterventions) || 0),
+        expList.length,
+      );
+      const declined = Math.max(
+        Number((quietStats && quietStats.declinedInterventions) || 0),
+        expList.filter((e) => e && e.response === 'declined_reminder').length,
+      );
+      const prevStageId = (quietStats && quietStats.lastAutonomyStageId) || '';
+      const autonomy = computeAutonomyMetrics({
+        totalSessions: recent14.length,
+        selfInitiatedSessions: selfInitiated,
+        unforcedCompletions,
+        totalInterventions,
+        declinedInterventions: Math.min(declined, totalInterventions),
+        recentOutputCount: recent7.filter((a) => {
+          const tier = a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier;
+          return tier ? (tier === 'output' || tier === 'mastery' || tier === 'transfer') : !a.autoSettled;
+        }).length,
+        priorOutputCount: prior7.filter((a) => {
+          const tier = a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier;
+          return tier ? (tier === 'output' || tier === 'mastery' || tier === 'transfer') : !a.autoSettled;
+        }).length,
+        prevStageId,
+      });
+      if (PROACTIVE && typeof PROACTIVE.setLastAutonomyStageId === 'function' && autonomy.stage && autonomy.stage.id) {
+        PROACTIVE.setLastAutonomyStageId(autonomy.stage.id);
+      }
+      return sendJson(res, 200, { ok: true, ...autonomy }, cors);
+    }
+
+    if (url === '/api/proactive/rest-day' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!PROACTIVE || typeof PROACTIVE.setRestDay !== 'function') return sendJson(res, 503, { ok: false, error: 'proactive unavailable' }, cors);
+      const body = await readBody(req);
+      const enabled = body?.enabled !== false;
+      return sendJson(res, 200, PROACTIVE.setRestDay(enabled ? todayStr() : ''), cors);
+    }
+
+    if (url === '/api/proactive/decline' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!PROACTIVE || typeof PROACTIVE.recordInterventionDecline !== 'function') return sendJson(res, 503, { ok: false, error: 'proactive unavailable' }, cors);
+      return sendJson(res, 200, PROACTIVE.recordInterventionDecline(), cors);
+    }
+
+    if (url.startsWith('/api/memory/') && MEMORY_STORE) {
+      if (url === '/api/memory/list' && req.method === 'GET') {
+        const u = new URL(req.url || url, 'http://127.0.0.1');
+        return sendJson(res, 200, MEMORY_STORE.listMemories({
+          category: u.searchParams.get('category') || '',
+          provenance: u.searchParams.get('provenance') || '',
+        }), cors);
+      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      const body = await readBody(req);
+      if (url === '/api/memory/add' && req.method === 'POST') {
+        return sendJson(res, 200, MEMORY_STORE.addMemory(body || {}), cors);
+      }
+      if (url === '/api/memory/confirm' && req.method === 'POST') {
+        return sendJson(res, 200, MEMORY_STORE.confirmMemory(body?.id, { summary: body?.summary }), cors);
+      }
+      if (url === '/api/memory/update' && req.method === 'POST') {
+        return sendJson(res, 200, MEMORY_STORE.updateMemory(body?.id, { summary: body?.summary, locked: body?.locked }), cors);
+      }
+      if (url === '/api/memory/forget' && req.method === 'POST') {
+        return sendJson(res, 200, MEMORY_STORE.forgetMemory(body?.id, { hardDelete: body?.hardDelete === true }), cors);
+      }
+      if (url === '/api/memory/never-record' && req.method === 'POST') {
+        return sendJson(res, 200, MEMORY_STORE.setNeverRecordTopics(body?.topics), cors);
+      }
+    }
+
+    if (url.startsWith('/api/projects') && PROJECTS) {
+      if (url === '/api/projects' && req.method === 'GET') {
+        return sendJson(res, 200, { ...PROJECTS.listProjects(), activeResume: PROJECTS.getActiveResumeContext() }, cors);
+      }
+      if (url.startsWith('/api/projects/export') && req.method === 'GET') {
+        const parsed = new URL(url, 'http://127.0.0.1');
+        const pid = String(parsed.searchParams.get('id') || '').trim();
+        if (!pid) return sendJson(res, 400, { ok: false, error: 'id is required' }, cors);
+        const q = GROWTH.loadQuests();
+        const byId = {};
+        for (const a of (q.artifacts || [])) {
+          if (a && a.id) byId[a.id] = a;
+        }
+        const exported = PROJECTS.exportProjectMarkdown(pid, byId);
+        return sendJson(res, exported.ok ? 200 : 404, exported, cors);
+      }
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      const body = await readBody(req);
+      if (url === '/api/projects' && req.method === 'POST') {
+        return sendJson(res, 200, PROJECTS.createProject(body || {}), cors);
+      }
+      if (url === '/api/projects/checkpoint' && req.method === 'POST') {
+        return sendJson(res, 200, PROJECTS.updateCheckpoint(body?.projectId, body || {}), cors);
+      }
+      if (url === '/api/projects/milestone/complete' && req.method === 'POST') {
+        return sendJson(res, 200, PROJECTS.completeMilestone(body?.projectId, body?.milestoneId), cors);
+      }
+    }
 
     if (url === '/api/growth/strength-frontier' && req.method === 'GET') {
       if (!STRENGTH_FRONTIER) return sendJson(res, 503, { ok: false, error: 'frontier store unavailable' }, cors);
@@ -212,6 +408,7 @@ export async function handleGrowthRoutes(req, res, {
       });
       const { creditedMin } = finalizeSettledSession(r, {
         LEARNING_PATH,
+        PROJECTS,
         QUOTA2,
         MOBILE,
         quotaAudit,
@@ -255,6 +452,12 @@ export async function handleGrowthRoutes(req, res, {
           ? LEARNING_PATH.recordOutcome({ questId: r.item.id, result: r.item.status === 'done' ? 'completed' : 'partial', difficulty: String(body.note || '') })
           : null;
         if (learningResult) emitSystemPulse('learning_feedback', `学习方向任务已收到成长任务反馈：${r.item.title}`, { priority: 'low' });
+        const linkedProjectId = (r.item && r.item.projectId) || (r.artifact && r.artifact.projectId) || '';
+        if (linkedProjectId && r.artifact && r.artifact.id && PROJECTS && typeof PROJECTS.recordProjectArtifact === 'function') {
+          PROJECTS.recordProjectArtifact(linkedProjectId, r.artifact.id, {
+            progressNote: (typeof body.note === 'string' && body.note.trim()) || r.item.title || '',
+          });
+        }
       }
       if (r.ok && !r.alreadyDone && !r.pendingReview && r.rewardMin > 0) {
         const eventId = `quest:${r.artifact ? r.artifact.id : body.id}`;
@@ -277,6 +480,88 @@ export async function handleGrowthRoutes(req, res, {
       }
       MOBILE.publishQuota().catch(() => {});
       return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
+    }
+
+    if (url === '/api/growth/friction-tag' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
+      }
+      try {
+        const r = GROWTH.recordFrictionTag(body || {});
+        if (r.ok && body?.tag === 'stuck' && PROJECTS && typeof PROJECTS.updateCheckpoint === 'function') {
+          let targetProjectId = typeof body?.projectId === 'string' ? body.projectId.trim() : '';
+          if (!targetProjectId && (body?.questId || body?.artifactId)) {
+            const q = GROWTH.loadQuests();
+            if (body?.questId) {
+              const allQ = [...(q.main || []), ...(q.daily || []), ...(q.events || [])];
+              const hitQ = allQ.find((item) => item && item.id === String(body.questId).trim());
+              if (hitQ && hitQ.projectId) targetProjectId = hitQ.projectId;
+            }
+            if (!targetProjectId && body?.artifactId) {
+              const hitA = (q.artifacts || []).find((a) => a && a.id === String(body.artifactId).trim());
+              if (hitA && hitA.projectId) targetProjectId = hitA.projectId;
+            }
+          }
+          if (targetProjectId) {
+            PROJECTS.updateCheckpoint(targetProjectId, {
+              currentBlocker: (typeof body?.note === 'string' && body.note.trim()) || '专注中途遇到卡点',
+            });
+          }
+        }
+        return sendJson(res, 200, r, cors);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+      }
+    }
+
+    if (url === '/api/growth/artifacts/feedback' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
+      }
+      try {
+        const r = GROWTH.recordRealWorldFeedback(body?.artifactId, {
+          outcome: body?.outcome,
+          note: typeof body?.note === 'string' ? body.note : '',
+        });
+        return sendJson(res, r.ok ? 200 : 404, r, cors);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+      }
+    }
+
+    if (url === '/api/growth/artifacts/transfer' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
+      }
+      const srcId = typeof body?.sourceArtifactId === 'string' ? body.sourceArtifactId.trim() : '';
+      const dstId = typeof body?.targetArtifactId === 'string' ? body.targetArtifactId.trim() : '';
+      if (!srcId || !dstId || srcId === dstId) {
+        return sendJson(res, 400, { ok: false, error: 'sourceArtifactId and targetArtifactId must be distinct non-empty strings' }, cors);
+      }
+      const r = GROWTH.linkArtifactTransfer(srcId, dstId, typeof body?.note === 'string' ? body.note : '');
+      return sendJson(res, r.ok ? 200 : 404, r, cors);
+    }
+
+    if (url === '/api/growth/quality-summary' && req.method === 'GET') {
+      const u = new URL(req.url || url, 'http://127.0.0.1');
+      const rawDays = u.searchParams.get('days');
+      const days = rawDays === null ? 30 : Number(rawDays);
+      if (!Number.isFinite(days) || days <= 0 || days > 365) {
+        return sendJson(res, 400, { ok: false, error: 'days must be a number between 1 and 365' }, cors);
+      }
+      return sendJson(res, 200, GROWTH.getGrowthQualitySummary({ days }), cors);
     }
 
     if (url === '/api/growth/recall' && req.method === 'POST') {
@@ -438,7 +723,7 @@ export async function handleGrowthRoutes(req, res, {
               role: 'user',
               content: `宿主：${p.hostName || '宿主'} Lv.${dash.hostLevel} ${dash.hostTitle ? dash.hostTitle.name : ''}｜流派：${arch.name || '稳健长跑者'}（T型指数 ${arch.tShapeIndex || 0}）\n今日成果：${artsStr}\n注意力与行为节律：${coh.label} · ${dopaSummary}\n心流与秩序度：${(dash.flowChannel && dash.flowChannel.label) || ''} · 秩序度 ${(dash.telemetry && dash.telemetry.orderIndex) || '--'}/100 · 成长币 ${dash.coins ?? 0}\n连击：${(dash.insights && dash.insights.streak) || 0} 天`,
             },
-          ], { maxTokens: 150, temperature: 0.6, timeoutMs: 9000 });
+          ], { maxTokens: 320, temperature: 0.6, timeoutMs: Math.max(25000, Number(mcfg.timeoutMs) || 25000), priority: 'interactive' });
           const clean = String((out && out.text) || '').trim();
           if (clean.length >= 10) {
             detail = clean;
@@ -500,9 +785,10 @@ export async function handleGrowthRoutes(req, res, {
               content: `宿主 Lv.${dash.hostLevel}｜天命流派：${arch.name || '稳健长跑者'}（T型指数 ${arch.tShapeIndex || 0}）｜近7日活跃 ${ins.activeDays7 || 0}/7 天｜连击 ${ins.streak || 0} 天｜日均 +${fc.expPerDay || 0} EXP（复利可提前 ${sb.daysSaved || 0} 天破境）｜香农熵秩序度 ${tel.orderIndex || 0}/100｜${dopaSummary}｜状态规则估算/本地留痕负荷比：${rd.score ?? '--'}/${rd.acwr ?? '常规'}（非生理测量）｜SDT短板：${tel.lowestAxis || ''}｜黄金时段：${ch.goldenSlot ? ch.goldenSlot.label + ch.goldenSlot.id : '未知'}｜短板/生锈属性：${(rustyAttr || weakestAttr).name}${epi ? `｜待打通跨界结构洞：${epi.conceptA}×${epi.conceptB}` : ''}｜近期成果：${arts}`,
             },
           ], {
-            maxTokens: 280,
+            maxTokens: 480,
             temperature: 0.55,
-            timeoutMs: 10000,
+            timeoutMs: Math.max(30000, Number(mcfg.timeoutMs) || 30000),
+            priority: 'interactive',
             jsonSchema: {
               name: 'weekly_review',
               schema: {

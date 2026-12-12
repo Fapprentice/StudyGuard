@@ -9,6 +9,8 @@
 //   node pagebrain.mjs --file cases.json     跑外部用例
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -117,9 +119,16 @@ export const PROVIDERS = {
   gemini: {
     label: 'Google Gemini', protocol: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com',
-    models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
+    models: ['gemini-3.5-flash', 'gemini-3-flash-preview'],
     keyEnv: 'GEMINI_API_KEY',
     note: '走 /v1beta/models/{model}:generateContent',
+  },
+  vertex: {
+    label: 'Google Vertex AI / Agent Platform', protocol: 'gemini',
+    baseUrl: 'https://aiplatform.googleapis.com/v1/publishers/google',
+    models: ['gemini-3.5-flash', 'gemini-3-flash-preview'],
+    keyEnv: 'VERTEX_API_KEY',
+    note: '使用 Google Cloud API Key（AQ. 开头），走 Express Mode /publishers/google/models/{model}:generateContent，可直接消耗每月 GCP 赠金',
   },
   custom: {
     label: '自定义（OpenAI 兼容）', protocol: 'openai',
@@ -227,6 +236,7 @@ export function resolveT2(cfg = DEFAULT_PAGE_CFG) {
     maxTextChars: Number(t2.maxTextChars) || 700,
     temperature: Number(t2.temperature) || 0,
     keepAlive: t2.keepAlive || '30m',
+    proxyUrl: String(t2.proxyUrl || '').trim(),
     local,
   };
 }
@@ -454,30 +464,126 @@ function sigOf(r) {
   return [r.protocol, r.model, r.apiKey ? 'k' : '', r.baseUrl].join('|');
 }
 
-async function postJson(url, headers, body, timeoutMs) {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ac.signal });
-    const text = await res.text();
-    const htmlPage = /<!doctype\s+html|<html\b/i.test(text) || /\btext\/html\b/i.test(res.headers.get('content-type') || '');
-    let json = null;
-    try { json = JSON.parse(text); } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
+function postJsonViaHttpProxy(targetUrl, headers, payloadStr, timeoutMs, proxyUrl) {
+  return new Promise((resolve, reject) => {
+    let target;
+    let proxy;
+    try {
+      target = new URL(targetUrl);
+      proxy = new URL(proxyUrl);
+    } catch {
+      reject(new Error(`无效的代理或目标地址: ${proxyUrl}`));
+      return;
     }
-    if (!res.ok) {
-      const raw = json && (json.error?.message || json.message || json.error?.type || json.error);
-      const msg = htmlPage ? '上游服务返回 HTML 错误页' : typeof raw === 'string' ? raw : raw ? JSON.stringify(raw) : text;
-      throw new Error('HTTP ' + res.status + '：' + String(msg || '').replace(/\s+/g, ' ').slice(0, 180));
+    let settled = false;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const timer = setTimeout(() => {
+      done(new Error('超时 ' + Math.round(timeoutMs / 1000) + ' 秒'));
+      connectReq.destroy();
+    }, timeoutMs);
+
+    const targetPort = Number(target.port) || (target.protocol === 'https:' ? 443 : 80);
+    const proxyPort = Number(proxy.port) || 8080;
+    const connectHeaders = { Host: `${target.hostname}:${targetPort}` };
+    if (proxy.username || proxy.password) {
+      connectHeaders['Proxy-Authorization'] = 'Basic ' + Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString('base64');
     }
-    if (!json) throw new Error(htmlPage ? '模型服务返回 HTML 页面，不是 JSON' : '返回的不是 JSON：' + text.replace(/\s+/g, ' ').slice(0, 120));
-    return json;
-  } catch (e) {
-    if (e.name === 'AbortError') throw new Error('超时 ' + Math.round(timeoutMs / 1000) + ' 秒');
-    throw e;
-  } finally {
-    clearTimeout(timer);
+
+    const connectReq = http.request({
+      host: proxy.hostname,
+      port: proxyPort,
+      method: 'CONNECT',
+      path: `${target.hostname}:${targetPort}`,
+      headers: connectHeaders,
+    });
+    connectReq.on('error', (err) => done(err));
+    connectReq.on('connect', (connectRes, socket) => {
+      if (connectRes.statusCode !== 200) {
+        socket.destroy();
+        done(new Error(`代理 CONNECT 失败：HTTP ${connectRes.statusCode}`));
+        return;
+      }
+      const reqHeaders = {
+        ...headers,
+        'Content-Length': Buffer.byteLength(payloadStr),
+      };
+      const req = https.request({
+        socket,
+        servername: target.hostname,
+        host: target.hostname,
+        port: targetPort,
+        path: `${target.pathname}${target.search}`,
+        method: 'POST',
+        headers: reqHeaders,
+      }, (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          done(null, {
+            ok: res.statusCode >= 200 && res.statusCode < 300,
+            status: res.statusCode || 0,
+            contentType: String(res.headers['content-type'] || ''),
+            text,
+          });
+        });
+      });
+      req.on('error', (err) => done(err));
+      req.write(payloadStr);
+      req.end();
+    });
+    connectReq.end();
+  });
+}
+
+export async function postJson(url, headers, body, timeoutMs, proxyUrl = '') {
+  const effectiveProxy = !isLocalEndpointUrl(url)
+    ? String(proxyUrl || process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '').trim()
+    : '';
+  const payloadStr = JSON.stringify(body);
+
+  let ok;
+  let status;
+  let contentType;
+  let text;
+  if (effectiveProxy && /^https:\/\//i.test(url)) {
+    const out = await postJsonViaHttpProxy(url, headers, payloadStr, timeoutMs, effectiveProxy);
+    ({ ok, status, contentType, text } = out);
+  } else {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { method: 'POST', headers, body: payloadStr, signal: ac.signal });
+      text = await res.text();
+      ok = res.ok;
+      status = res.status;
+      contentType = res.headers.get('content-type') || '';
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('超时 ' + Math.round(timeoutMs / 1000) + ' 秒');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  const htmlPage = /<!doctype\s+html|<html\b/i.test(text) || /\btext\/html\b/i.test(contentType);
+  let json = null;
+  try { json = JSON.parse(text); } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  if (!ok) {
+    const raw = json && (json.error?.message || json.message || json.error?.type || json.error);
+    const msg = htmlPage ? '上游服务返回 HTML 错误页' : typeof raw === 'string' ? raw : raw ? JSON.stringify(raw) : text;
+    throw new Error('HTTP ' + status + '：' + String(msg || '').replace(/\s+/g, ' ').slice(0, 180));
+  }
+  if (!json) throw new Error(htmlPage ? '模型服务返回 HTML 页面，不是 JSON' : '返回的不是 JSON：' + text.replace(/\s+/g, ' ').slice(0, 120));
+  return json;
 }
 
 function trimVer(base) {
@@ -506,16 +612,25 @@ export function buildRequest(r, base, prompt, maxTokens, jsonSchema = null) {
 
   if (r.protocol === 'gemini') {
     headers['x-goog-api-key'] = r.apiKey;
-    const generationConfig = { temperature: r.temperature, maxOutputTokens: mt };
+    const isThinkingGemini = /gemini-(2\.5|3|4)/i.test(String(r.model || ''));
+    const generationConfig = {
+      temperature: r.temperature,
+      maxOutputTokens: isThinkingGemini ? Math.max(mt, 1024) : mt,
+    };
     if (jsonSchema && jsonSchema.schema) {
       generationConfig.responseMimeType = 'application/json';
       generationConfig.responseSchema = jsonSchema.schema;
     }
+    const cleanBase = String(base || '').replace(/\/+$/, '');
+    const isVertexExpress = /publishers\/google$/i.test(cleanBase) || /aiplatform\.googleapis\.com/i.test(cleanBase);
+    const url = isVertexExpress
+      ? (/publishers\/google$/i.test(cleanBase) ? cleanBase : `${cleanBase}/v1/publishers/google`) + '/models/' + encodeURIComponent(r.model) + ':generateContent'
+      : trimVer(cleanBase) + '/v1beta/models/' + encodeURIComponent(r.model) + ':generateContent';
     return {
-      url: trimVer(base) + '/v1beta/models/' + encodeURIComponent(r.model) + ':generateContent',
+      url,
       headers,
       body: {
-        contents: [{ parts: [{ text: prompt }] }],
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig,
       },
     };
@@ -557,19 +672,100 @@ export function buildRequest(r, base, prompt, maxTokens, jsonSchema = null) {
   };
 }
 
+export function stripThinkingTags(text) {
+  const s = String(text == null ? '' : text);
+  if (!/<think\b/i.test(s)) return s;
+  return s
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
+    .trim();
+}
+
+// 本地单槽模型（如 Basalt/llama.cpp slots=1）并发仲裁队列：
+// - 同一时刻仅允许 1 个本机推理请求在槽内运行，避免多请求堆积超时
+// - interactive（对话/前沿刷新/费曼核验/测试连接）优先插队到 background（页面分类/自动托管/系统播报）之前
+// - 当已有交互任务排队或后台队列已满时，新的 background 任务立即快速失败（LOCAL_LLM_BUSY），不阻塞前景交互
+export function createLocalLlmGate({ maxBackgroundQueued = 2 } = {}) {
+  if (!Number.isInteger(maxBackgroundQueued) || maxBackgroundQueued < 0) {
+    throw new TypeError('maxBackgroundQueued must be a non-negative integer');
+  }
+  let active = false;
+  let activePriority = null;
+  const interactiveQueue = [];
+  const backgroundQueue = [];
+
+  function pump() {
+    if (active) return;
+    const next = interactiveQueue.shift() || backgroundQueue.shift();
+    if (!next) return;
+    active = true;
+    activePriority = next.priority;
+    Promise.resolve()
+      .then(() => next.fn())
+      .then(next.resolve, next.reject)
+      .finally(() => {
+        active = false;
+        activePriority = null;
+        pump();
+      });
+  }
+
+  function run(fn, { priority = 'interactive' } = {}) {
+    if (typeof fn !== 'function') throw new TypeError('fn must be a function');
+    if (priority !== 'interactive' && priority !== 'background') {
+      throw new TypeError('priority must be "interactive" or "background"');
+    }
+    if (priority === 'background' && active && (interactiveQueue.length > 0 || backgroundQueue.length >= maxBackgroundQueued)) {
+      const err = new Error('LOCAL_LLM_BUSY: 本地单槽模型正忙，已跳过后台排队');
+      err.code = 'LOCAL_LLM_BUSY';
+      return Promise.reject(err);
+    }
+    return new Promise((resolve, reject) => {
+      const item = { fn, priority, resolve, reject };
+      if (priority === 'interactive') interactiveQueue.push(item);
+      else backgroundQueue.push(item);
+      pump();
+    });
+  }
+
+  function stats() {
+    return {
+      active,
+      activePriority,
+      interactiveQueued: interactiveQueue.length,
+      backgroundQueued: backgroundQueue.length,
+    };
+  }
+
+  return { run, stats };
+}
+
+const LOCAL_LLM_GATE = createLocalLlmGate({ maxBackgroundQueued: 2 });
+
+export function runWithLocalLlmGate(fn, opts = {}) {
+  return LOCAL_LLM_GATE.run(fn, opts);
+}
+
+export function getLocalLlmGateStats() {
+  return LOCAL_LLM_GATE.stats();
+}
+
 function extractText(protocol, json) {
   if (!json) return '';
+  let raw = '';
   if (protocol === 'anthropic') {
-    return (json.content || []).map((p) => (typeof p.text === 'string' ? p.text : '')).join('');
-  }
-  if (protocol === 'gemini') {
+    raw = (json.content || []).map((p) => (typeof p.text === 'string' ? p.text : '')).join('');
+  } else if (protocol === 'gemini') {
     const cand = (json.candidates || [])[0];
     const parts = (cand && cand.content && cand.content.parts) || [];
-    return parts.map((p) => p.text || '').join('');
+    raw = parts.map((p) => p.text || '').join('');
+  } else if (protocol === 'ollama') {
+    raw = (json.message && json.message.content) || '';
+  } else {
+    const ch = (json.choices || [])[0] || {};
+    raw = (ch.message && ch.message.content) || ch.text || '';
   }
-  if (protocol === 'ollama') return (json.message && json.message.content) || '';
-  const ch = (json.choices || [])[0] || {};
-  return (ch.message && ch.message.content) || ch.text || '';
+  return stripThinkingTags(raw);
 }
 
 function parseTier(text) {
@@ -579,13 +775,14 @@ function parseTier(text) {
 }
 
 // 通用一问一答：兼容两种调用方式：
-//   1. chatText(promptString, pageCfg, maxTokens)
-//   2. chatText(resolvedOrT2Cfg, messagesArray, { maxTokens, temperature })
-export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220) {
+//   1. chatText(promptString, pageCfg, maxTokens, { priority })
+//   2. chatText(resolvedOrT2Cfg, messagesArray, { maxTokens, temperature, timeoutMs, jsonSchema, priority })
+export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220, callOpts = {}) {
   let finalPrompt = prompt;
   let finalCfg = cfg;
   let finalMaxTokens = maxTokens;
   let jsonSchema = null;
+  let priority = (callOpts && typeof callOpts === 'object' && callOpts.priority) || 'interactive';
 
   if (prompt && typeof prompt === 'object' && Array.isArray(cfg)) {
     const mcfg = prompt;
@@ -593,6 +790,7 @@ export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220) 
     const opts = (maxTokens && typeof maxTokens === 'object') ? maxTokens : {};
     finalMaxTokens = Math.max(16, Number(opts.maxTokens) || 220);
     if (opts.jsonSchema && typeof opts.jsonSchema === 'object') jsonSchema = opts.jsonSchema;
+    if (opts.priority) priority = opts.priority;
     finalPrompt = messages
       .filter((m) => m && typeof m.content === 'string')
       .map((m) => (m.role === 'system' ? `[System]\n${m.content}` : m.content))
@@ -600,6 +798,10 @@ export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220) 
     finalCfg = mcfg.t2
       ? { ...mcfg, t2: { ...mcfg.t2, temperature: opts.temperature ?? mcfg.t2.temperature, timeoutMs: opts.timeoutMs ?? mcfg.t2.timeoutMs } }
       : { t2: { ...mcfg, enabled: mcfg.enabled !== false, temperature: opts.temperature ?? mcfg.temperature ?? 0, timeoutMs: opts.timeoutMs ?? mcfg.timeoutMs } };
+  }
+
+  if (priority !== 'interactive' && priority !== 'background') {
+    throw new TypeError('chatText priority must be "interactive" or "background"');
   }
 
   const r = resolveT2(finalCfg);
@@ -611,42 +813,49 @@ export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220) 
   if (r.provider === 'agent') {
     const out = await AGENT_BRIDGE({ kind: 'text', prompt: finalPrompt, maxTokens: finalMaxTokens });
     if (out && typeof out.text === 'string' && out.text.trim()) {
-      return { text: out.text, base: 'agent', model: 'agent', provider: 'agent', label: '接入的 agent' };
+      return { text: stripThinkingTags(out.text), base: 'agent', model: 'agent', provider: 'agent', label: '接入的 agent' };
     }
     throw new Error('agent 还没来取这件活');
   }
 
-  let lastErr = '';
-  for (const base of r.bases) {
-    try {
-      const req = buildRequest(r, base, finalPrompt, finalMaxTokens, jsonSchema);
-      let json;
+  const execute = async () => {
+    let lastErr = '';
+    for (const base of r.bases) {
       try {
-        json = await postJson(req.url, req.headers, req.body, r.timeoutMs);
-      } catch (schemaErr) {
-        if (!jsonSchema || !/HTTP (400|422)/.test(String(schemaErr && schemaErr.message))) throw schemaErr;
-        const fallbackReq = buildRequest(r, base, finalPrompt, finalMaxTokens, null);
-        json = await postJson(fallbackReq.url, fallbackReq.headers, fallbackReq.body, r.timeoutMs);
+        const req = buildRequest(r, base, finalPrompt, finalMaxTokens, jsonSchema);
+        let json;
+        try {
+          json = await postJson(req.url, req.headers, req.body, r.timeoutMs, r.proxyUrl);
+        } catch (schemaErr) {
+          if (!jsonSchema || !/HTTP (400|422)/.test(String(schemaErr && schemaErr.message))) throw schemaErr;
+          const fallbackReq = buildRequest(r, base, finalPrompt, finalMaxTokens, null);
+          json = await postJson(fallbackReq.url, fallbackReq.headers, fallbackReq.body, r.timeoutMs, r.proxyUrl);
+        }
+        return {
+          text: extractText(r.protocol, json),
+          base,
+          model: r.model,
+          provider: r.provider,
+          label: r.label,
+        };
+      } catch (e) {
+        lastErr = String((e && e.message) || e);
       }
-      return {
-        text: extractText(r.protocol, json),
-        base,
-        model: r.model,
-        provider: r.provider,
-        label: r.label,
-      };
-    } catch (e) {
-      lastErr = String((e && e.message) || e);
     }
-  }
-  throw new Error(lastErr || '模型端点都不通');
+    throw new Error(lastErr || '模型端点都不通');
+  };
+
+  return r.local ? runWithLocalLlmGate(execute, { priority }) : execute();
 }
 
-async function callOnce(r, base, prompt, maxTokens) {
-  const req = buildRequest(r, base, prompt, maxTokens);
-  const json = await postJson(req.url, req.headers, req.body, r.timeoutMs);
-  const text = extractText(r.protocol, json);
-  return { text, tier: parseTier(text) };
+async function callOnce(r, base, prompt, maxTokens, priority = 'background') {
+  const execute = async () => {
+    const req = buildRequest(r, base, prompt, maxTokens);
+    const json = await postJson(req.url, req.headers, req.body, r.timeoutMs, r.proxyUrl);
+    const text = extractText(r.protocol, json);
+    return { text, tier: parseTier(text) };
+  };
+  return r.local ? runWithLocalLlmGate(execute, { priority }) : execute();
 }
 
 function readyCheck(r) {
@@ -707,7 +916,8 @@ export async function warmupT2(cfg = DEFAULT_PAGE_CFG) {
   for (const base of r.bases) {
     try {
       const req = buildRequest({ ...r, timeoutMs: 60000 }, base, 'ping', 4);
-      await postJson(req.url, req.headers, req.body, 60000);
+      const ping = () => postJson(req.url, req.headers, req.body, 60000);
+      await (r.local ? runWithLocalLlmGate(ping, { priority: 'background' }) : ping());
       t2Cache = { sig: sigOf(r), base };
       return base;
     } catch {
@@ -740,7 +950,7 @@ export async function testModel(cfg, sample) {
   let lastErr = '';
   for (const base of r.bases) {
     try {
-      const { text, tier } = await callOnce(r, base, prompt);
+      const { text, tier } = await callOnce(r, base, prompt, undefined, 'interactive');
       t2Cache = { sig: sigOf(r), base };
       return {
         ok: true,
