@@ -275,13 +275,43 @@ export async function handleGrowthRoutes(req, res, {
           provenance: u.searchParams.get('provenance') || '',
         }), cors);
       }
+      if (url.startsWith('/api/memory/search') && req.method === 'GET') {
+        const u = new URL(req.url || url, 'http://127.0.0.1');
+        const qStr = u.searchParams.get('q') || '';
+        const rawLim = u.searchParams.get('limit');
+        const limit = rawLim === null || rawLim === '' ? 8 : Number(rawLim);
+        try {
+          const items = MEMORY_STORE.searchMemories(qStr, {
+            limit,
+            category: u.searchParams.get('category') || '',
+          });
+          return sendJson(res, 200, { ok: true, items }, cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
+      }
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       if (url === '/api/memory/add' && req.method === 'POST') {
-        return sendJson(res, 200, MEMORY_STORE.addMemory(body || {}), cors);
+        try {
+          return sendJson(res, 200, MEMORY_STORE.addMemory(body || {}), cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
       }
       if (url === '/api/memory/confirm' && req.method === 'POST') {
         return sendJson(res, 200, MEMORY_STORE.confirmMemory(body?.id, { summary: body?.summary }), cors);
+      }
+      if (url === '/api/memory/correct' && req.method === 'POST') {
+        try {
+          const r = MEMORY_STORE.correctMemory(body?.id, { summary: body?.summary, reason: body?.reason });
+          return sendJson(res, r.ok ? 200 : 404, r, cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
+      }
+      if (url === '/api/memory/prune-expired' && req.method === 'POST') {
+        return sendJson(res, 200, MEMORY_STORE.pruneExpiredMemories(), cors);
       }
       if (url === '/api/memory/update' && req.method === 'POST') {
         return sendJson(res, 200, MEMORY_STORE.updateMemory(body?.id, { summary: body?.summary, locked: body?.locked }), cors);
