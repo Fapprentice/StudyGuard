@@ -79,7 +79,7 @@ import { buildTree, descendantsOf, blockedAncestor } from './guard-process-tree.
 import { cliArgs } from './guard-cli.mjs';
 import { classify, groupApps } from './guard-app-classifier.mjs';
 import { launchDetachedProcess } from './process-launch.mjs';
-import { buildFullObsidianContext } from './local-ai.mjs';
+import { buildFullObsidianContext, generateEmbedding } from './local-ai.mjs';
 import { createAiAutopilot } from './ai-autopilot.mjs';
 import { createEvolutionEngine } from './evolution-engine.mjs';
 import { createEvalEngine } from './eval-engine.mjs';
@@ -520,19 +520,30 @@ const STRENGTH_FRONTIER = createStrengthFrontierStore({
       err.code = 'CLOUD_CONSENT_REQUIRED';
       throw err;
     }
-    const out = await chatText(mcfg, [
-      {
-        role: 'system',
-        content: '你是面向全年龄用户的时代前沿发展顾问。请严格返回 JSON 对象，不要包含额外解释。',
-      },
-      { role: 'user', content: prompt },
-    ], {
-      maxTokens: 900,
-      temperature: 0.4,
-      timeoutMs: Math.max(45000, Number(mcfg.timeoutMs) || 45000),
-      priority: 'interactive',
-    });
-    return out && typeof out.text === 'string' ? out.text : '';
+    const t0 = Date.now();
+    try {
+      const out = await chatText(mcfg, [
+        {
+          role: 'system',
+          content: '你是面向全年龄用户的时代前沿发展顾问。请严格返回 JSON 对象，不要包含额外解释。',
+        },
+        { role: 'user', content: prompt },
+      ], {
+        maxTokens: 900,
+        temperature: 0.4,
+        timeoutMs: Math.max(45000, Number(mcfg.timeoutMs) || 45000),
+        priority: 'interactive',
+      });
+      if (typeof EVAL_ENGINE !== 'undefined') {
+        EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: (out && out.model) || mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: true });
+      }
+      return out && typeof out.text === 'string' ? out.text : '';
+    } catch (err) {
+      if (typeof EVAL_ENGINE !== 'undefined') {
+        EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: false });
+      }
+      throw err;
+    }
   },
 });
 const LEARNING_PATH = createLearningPath(DATA_DIR);
@@ -1208,12 +1219,23 @@ const COMPANION = createCompanionEngine({
       err.code = 'CLOUD_CONSENT_REQUIRED';
       throw err;
     }
-    const out = await chatText(mcfg, messages, { maxTokens: 600, temperature: 0.5, timeoutMs: Math.max(35000, Number(mcfg.timeoutMs) || 35000), priority: 'interactive' });
-    return {
-      text: out && typeof out.text === 'string' ? out.text : '',
-      model: (out && out.model) || mcfg.model,
-      local: isLocal,
-    };
+    const t0 = Date.now();
+    try {
+      const out = await chatText(mcfg, messages, { maxTokens: 600, temperature: 0.5, timeoutMs: Math.max(35000, Number(mcfg.timeoutMs) || 35000), priority: 'interactive' });
+      if (typeof EVAL_ENGINE !== 'undefined') {
+        EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: (out && out.model) || mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: true });
+      }
+      return {
+        text: out && typeof out.text === 'string' ? out.text : '',
+        model: (out && out.model) || mcfg.model,
+        local: isLocal,
+      };
+    } catch (err) {
+      if (typeof EVAL_ENGINE !== 'undefined') {
+        EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: false });
+      }
+      throw err;
+    }
   },
 });
 const EVAL_ENGINE = createEvalEngine({
@@ -1222,6 +1244,17 @@ const EVAL_ENGINE = createEvalEngine({
   EVOLUTION,
   PROACTIVE,
 });
+async function embedMemoryText(text) {
+  const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
+  if (!mcfg || !mcfg.local || !mcfg.baseUrl || !mcfg.model) return null;
+  try {
+    const res = await generateEmbedding(mcfg, text, { timeoutMs: 8000 });
+    return res && res.ok && Array.isArray(res.embedding) && res.embedding.length ? res.embedding : null;
+  } catch (err) {
+    log('EMBED-WARN', '', (err && err.message) || String(err));
+    return null;
+  }
+}
 setInterval(() => {
   try {
     const r = EVOLUTION.settlePendingEpisodes();
@@ -5975,7 +6008,7 @@ function startUi(port) {
         pairUri,
       }));
     }
-    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url.startsWith('/api/memory/') || url.startsWith('/api/projects') || url.startsWith('/api/companion/') || url.startsWith('/api/eval/') || url.startsWith('/api/twin/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, STRENGTH_FRONTIER, MEMORY_STORE, PROJECTS, COMPANION, EVAL_ENGINE, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
+    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url.startsWith('/api/memory/') || url.startsWith('/api/projects') || url.startsWith('/api/companion/') || url.startsWith('/api/eval/') || url.startsWith('/api/twin/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, STRENGTH_FRONTIER, MEMORY_STORE, PROJECTS, COMPANION, EVAL_ENGINE, embedText: embedMemoryText, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
     if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH, MIJIA, MOBILE, LEARNING_PATH, EVOLUTION, SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext, isSubstantiveNote, log })) return;
 
     if (url === '/api/ledger/adjust' && req.method === 'POST') {

@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  FSRS7_DEFAULT_PARAMS,
   fsrs7Retention,
   computeCalibrationMetrics,
   evaluateFsrsShadow,
@@ -42,13 +43,23 @@ function makeReq(url, method = 'GET') {
 }
 
 test('4.8-A: FSRS-7 fractional-interval predictor, Log Loss / RMSE-Bins calibration & shadow switch recommendation', () => {
-  // Fail Fast contracts
+  // Fail Fast contracts (including NaN params!)
   assert.throws(() => fsrs7Retention(-1, 2), RangeError);
   assert.throws(() => fsrs7Retention(1, 0), RangeError);
   assert.throws(() => fsrs7Retention(1, 2, { memoryType: 'invalid' }), TypeError);
+  assert.throws(() => fsrs7Retention(1, 2, { params: [NaN, NaN, NaN, NaN, NaN] }), TypeError);
   assert.throws(() => computeCalibrationMetrics([{ prob: 1.5, actual: 1 }]), RangeError);
   assert.throws(() => computeCalibrationMetrics([{ prob: 0.5, actual: 2 }]), RangeError);
   assert.throws(() => evaluateFsrsShadow([], { minSamples: 0 }), RangeError);
+
+  // P0-3: Every single declared FSRS shadow parameter actively affects prediction (zero dead parameters!)
+  const basePred = fsrs7Retention(0.4, 2.5, { sameDayCount: 2, difficulty: 7, memoryType: 'concept', params: [...FSRS7_DEFAULT_PARAMS] });
+  for (let i = 0; i < FSRS7_DEFAULT_PARAMS.length; i++) {
+    const mutated = [...FSRS7_DEFAULT_PARAMS];
+    mutated[i] = mutated[i] * 1.4 + 0.05;
+    const altPred = fsrs7Retention(0.4, 2.5, { sameDayCount: 2, difficulty: 7, memoryType: 'concept', params: mutated });
+    assert.notEqual(altPred, basePred, `param[${i}] must affect fsrs7Retention prediction`);
+  }
 
   // Fractional sub-day same-day consolidation boosts retention vs no same-day review
   const rNoSameDay = fsrs7Retention(0.25, 2, { sameDayCount: 0, memoryType: 'concept' });

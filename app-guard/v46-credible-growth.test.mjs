@@ -71,6 +71,17 @@ test('4.6-A: L1-L5 capability proof distinguishes AI assistance levels, schedule
     assert.equal(doneAi.artifact.capabilityProof.needsIndependentRetest, true);
     assert.equal(doneAi.artifact.delayedChecks.length, 3);
 
+    // 1.5) Unlabeled assistanceLevel defaults to 'unknown' and CANNOT claim L3 independent capability
+    const qUnk = growth.createQuest({ kind: 'main', title: '未标注辅助程度的产出', estMin: 20 });
+    const doneUnk = growth.completeQuest(qUnk.id, {
+      evidenceType: 'artifact',
+      note: '提交了文档总结但未标注是否使用 AI 辅助完成',
+      sessionValidSec: 1200,
+    });
+    assert.equal(doneUnk.artifact.assistanceLevel, 'unknown');
+    assert.equal(doneUnk.artifact.capabilityProof.level, 'L2');
+    assert.equal(doneUnk.artifact.capabilityProof.independentVerified, false);
+
     // 2) Independent output reaches L3 immediately
     const qInd = growth.createQuest({ kind: 'main', title: '独立实现缓存淘汰模块', estMin: 25, projectId: 'proj_1' });
     const doneInd = growth.completeQuest(qInd.id, {
@@ -82,17 +93,23 @@ test('4.6-A: L1-L5 capability proof distinguishes AI assistance levels, schedule
     assert.equal(doneInd.artifact.capabilityProof.level, 'L3');
     assert.equal(doneInd.artifact.capabilityProof.independentVerified, true);
 
-    // 3) Real-world validation on project-linked independent artifact reaches L5
+    // 3) Real-world validation on project-linked independent artifact persists L5 directly on stored artifact
     const rw = growth.recordRealWorldFeedback(doneInd.artifact.id, { outcome: 'used_by_others', note: '团队已在生产使用' });
     assert.equal(rw.ok, true);
-    const upgradedInd = computeCapabilityProof({
-      receipt: rw.artifact.receipt,
-      assistanceLevel: 'independent',
-      projectId: 'proj_1',
-    });
-    assert.equal(upgradedInd.level, 'L5');
+    assert.equal(rw.artifact.capabilityProof.level, 'L5');
+    const persistedInd = growth.loadQuests().artifacts.find((a) => a.id === doneInd.artifact.id);
+    assert.equal(persistedInd.capabilityProof.level, 'L5');
 
-    // 4) 7-day independent delayed check upgrades the AI-generated artifact to L4
+    // 4) P0-1: Early delayed check at day 0 MUST be rejected (CHECK_NOT_DUE), and failed check does not upgrade
+    const earlyChk = growth.recordDelayedCapabilityCheck(doneAi.artifact.id, {
+      intervalDay: 7,
+      passed: true,
+      assistanceLevel: 'independent',
+    });
+    assert.equal(earlyChk.ok, false);
+    assert.equal(earlyChk.code, 'CHECK_NOT_DUE');
+    assert.equal(growth.loadQuests().artifacts.find((a) => a.id === doneAi.artifact.id).capabilityProof.level, 'L1');
+
     assert.throws(() => growth.recordDelayedCapabilityCheck(doneAi.artifact.id, { intervalDay: 5, passed: true }), RangeError);
     assert.throws(() => growth.recordDelayedCapabilityCheck(doneAi.artifact.id, { intervalDay: 7, passed: 'yes' }), TypeError);
     assert.throws(() => growth.completeQuest(qInd.id, { assistanceLevel: 'invalid_mode' }), TypeError);
@@ -100,6 +117,17 @@ test('4.6-A: L1-L5 capability proof distinguishes AI assistance levels, schedule
     nowMs += 8 * 86_400_000;
     const dueSummary = growth.getCapabilitySummary({ days: 30 });
     assert.ok(dueSummary.pendingDelayedChecks.length >= 2);
+    assert.equal(dueSummary.aiAssistedCount, 1);
+
+    // Failed check keeps level below L3
+    const failChk = growth.recordDelayedCapabilityCheck(doneAi.artifact.id, {
+      intervalDay: 7,
+      passed: false,
+      assistanceLevel: 'independent',
+      note: '卡在边界条件没写出来',
+    });
+    assert.equal(failChk.ok, true);
+    assert.equal(failChk.capabilityProof.level, 'L1');
 
     const chk = growth.recordDelayedCapabilityCheck(doneAi.artifact.id, {
       intervalDay: 7,
@@ -108,13 +136,25 @@ test('4.6-A: L1-L5 capability proof distinguishes AI assistance levels, schedule
       note: '7天后脱离 AI 独立在陌生目录重构通过',
     });
     assert.equal(chk.ok, true);
+    assert.equal(chk.alreadyPassed, false);
     assert.equal(chk.capabilityProof.level, 'L4');
     assert.equal(chk.capabilityProof.independentVerified, true);
     assert.equal(chk.capabilityProof.crossSceneVerified, true);
 
+    // Duplicate pass is idempotent
+    const dupChk = growth.recordDelayedCapabilityCheck(doneAi.artifact.id, {
+      intervalDay: 7,
+      passed: true,
+      assistanceLevel: 'independent',
+    });
+    assert.equal(dupChk.ok, true);
+    assert.equal(dupChk.alreadyPassed, true);
+
+    // Once AI artifact passes independent retest, aiAssistedCount drops to 0!
     const summary = growth.getCapabilitySummary({ days: 30 });
     assert.equal(summary.independentCount, 2);
-    assert.equal(summary.crossSceneCount, 1);
+    assert.equal(summary.crossSceneCount, 2);
+    assert.equal(summary.aiAssistedCount, 0);
     assert.match(summary.summaryText, /可独立使用能力/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -171,6 +211,27 @@ test('4.6-B: MRT causal lift records propensity, flags insufficient_data, and co
     assert.ok(lift.overall.netLift > 0.3);
     assert.ok(lift.overall.ipwLift > 0.3);
     assert.equal(lift.overall.verdict, 'positive_lift');
+
+    // P0-2: 10,000-draw Monte Carlo check verifies actual control rate matches recorded 0.25 propensity
+    let seed = 1337;
+    const seededRng = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    const evoMc = createEvolutionEngine({ dataDir: dir, getStudySecToday: () => 0, rng: seededRng });
+    let silentCount = 0;
+    const draws = 10000;
+    for (let i = 0; i < draws; i++) {
+      const s = evoMc.selectAction({ vitalState: 'steady', hour: 14, recordEpisode: false });
+      if (s.selected.id === 'silent_observe') {
+        silentCount += 1;
+        assert.equal(s.propensity, 0.25);
+      } else {
+        assert.equal(s.propensity, 0.75);
+      }
+    }
+    const empiricalSilentRate = silentCount / draws;
+    assert.ok(empiricalSilentRate >= 0.23 && empiricalSilentRate <= 0.27, `expected ~0.25 silent rate, got ${empiricalSilentRate}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -233,16 +294,15 @@ test('4.6-C: eval-engine synthesizes unified AI self-eval metrics, HTTP routes w
     assert.equal(capRes.status, 200);
     assert.equal(capRes.body.aiAssistedCount, 1);
 
-    const chkRes = await callGrowthRoute('POST', '/api/growth/capabilities/check', {
+    // Early check at day 0 returns 409 CHECK_NOT_DUE
+    const earlyRes = await callGrowthRoute('POST', '/api/growth/capabilities/check', {
       artifactId: done.artifact.id,
       intervalDay: 1,
       passed: true,
       assistanceLevel: 'independent',
-      note: '次日独立默写通过',
     });
-    assert.equal(chkRes.status, 200);
-    assert.equal(chkRes.body.capabilityProof.level, 'L3');
-    assert.equal(chkRes.body.capabilityProof.independentVerified, true);
+    assert.equal(earlyRes.status, 409);
+    assert.equal(earlyRes.body.code, 'CHECK_NOT_DUE');
 
     const badChk = await callGrowthRoute('POST', '/api/growth/capabilities/check', {
       artifactId: done.artifact.id,

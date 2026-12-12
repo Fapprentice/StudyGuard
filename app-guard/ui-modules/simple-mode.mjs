@@ -470,6 +470,8 @@ export function initSimpleMode() {
   let companionBrief = null; // 5.0 unified companion partner brief
   let twinState = null; // 4.8 personal growth digital twin
   let evalSummary = null; // 4.6 local AI self-eval summary
+  let projectCoachState = null; // 4.9 project coach gap & next action
+  let lastLoggedHeroKey = ''; // dedup recommendation 'shown' telemetry
   let companionChat = []; // 5.0 AI partner conversation history
   let companionSending = false;
   let discoverResult = null; // 5.0 3-question direction discovery result
@@ -1502,6 +1504,7 @@ export function initSimpleMode() {
     const twinEnergy = twinState && twinState.energyState;
     const twinCap = twinState && twinState.capabilityState;
     const dueDelayed = (twinCap && Array.isArray(twinCap.pendingDelayedChecks) ? twinCap.pendingDelayedChecks : []).slice(0, 2);
+    const coachAction = projectCoachState && projectCoachState.nextCoachAction;
     const todayCockpitHtml = (twinEnergy || twinCap) ? `
       <div class="simple-card">
         <div class="simple-card-head">
@@ -1516,6 +1519,11 @@ export function initSimpleMode() {
           <div class="simple-metric-cell"><strong>${twinCap ? twinCap.crossSceneCount : 0}</strong><span>跨场景验证</span></div>
           <div class="simple-metric-cell"><strong>${twinCap ? twinCap.aiAssistedCount : 0}</strong><span>待独立复测</span></div>
         </div>
+        ${coachAction ? `
+          <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--hairline);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+            <div><strong>项目教练建议：</strong>${escText(coachAction.title)}<div class="simple-card-sub" style="margin:2px 0 0;">${escText(coachAction.reason)}</div></div>
+            <button type="button" class="simple-btn-soft" data-simple-act="start-hero">▶ 立即推进</button>
+          </div>` : ''}
         ${dueDelayed.length ? `
           <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;">
             ${dueDelayed.map((d) => `
@@ -1548,7 +1556,7 @@ export function initSimpleMode() {
           <div class="simple-metric-cell"><strong>${evalCausal && evalCausal.netLift != null ? `${Math.round(evalCausal.netLift * 100)}%` : '--'}</strong><span>干预净增益</span></div>
           <div class="simple-metric-cell"><strong>${fsrsShadow ? fsrsShadow.sampleCount : 0}</strong><span>FSRS 样本</span></div>
           <div class="simple-metric-cell"><strong>${evalSummary.safety ? `${Math.round(evalSummary.safety.revokeRate * 100)}%` : '0%'}</strong><span>撤销率</span></div>
-          <div class="simple-metric-cell"><strong>${evalSummary.inference ? `${evalSummary.inference.avgMs}ms` : '0ms'}</strong><span>平均推理</span></div>
+          <div class="simple-metric-cell"><strong>${evalSummary.inference && evalSummary.inference.count > 0 ? `${evalSummary.inference.avgMs}ms` : '暂无数据'}</strong><span>平均推理</span></div>
         </div>
       </div>` : '';
 
@@ -2121,8 +2129,19 @@ export function initSimpleMode() {
         }
         heroTask = result.item;
       }
-      if (act === 'start-hero') await startFocusTask(heroTask, selectedMinutes || 25);
-      else if (heroTask) await completeTask(heroTask);
+      if (act === 'start-hero') {
+        apiJson('/api/eval/recommendation', {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'hero', event: 'accepted', itemId: (heroTask && heroTask.id) || '' }),
+        }).catch((err) => console.warn('[SimpleMode] eval accept skipped:', err.message));
+        await startFocusTask(heroTask, selectedMinutes || 25);
+      } else if (heroTask) {
+        apiJson('/api/eval/recommendation', {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'hero', event: 'completed', itemId: heroTask.id }),
+        }).catch((err) => console.warn('[SimpleMode] eval complete skipped:', err.message));
+        await completeTask(heroTask);
+      }
     } else if (act === 'finish-active') {
       const activeSess = getActiveSessionInfo(lastDashboard);
       if (activeSess) {
@@ -2400,6 +2419,26 @@ export function initSimpleMode() {
       ]);
       if (tw && tw.ok) twinState = tw;
       if (ev && ev.ok) evalSummary = ev;
+      if (pj && pj.ok && pj.activeResume && pj.activeResume.projectId) {
+        apiJson(`/api/projects/coach?id=${encodeURIComponent(pj.activeResume.projectId)}`)
+          .then((coached) => {
+            if (coached && coached.ok) {
+              projectCoachState = coached;
+              render();
+            }
+          })
+          .catch((err) => console.warn('[SimpleMode] project coach skipped:', err.message));
+      } else {
+        projectCoachState = null;
+      }
+      const heroKey = (pj && pj.activeResume && pj.activeResume.nextConcreteStep) || (dash && dash.quests && dash.quests.main && dash.quests.main[0] && dash.quests.main[0].title) || '';
+      if (heroKey && heroKey !== lastLoggedHeroKey) {
+        lastLoggedHeroKey = heroKey;
+        apiJson('/api/eval/recommendation', {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'hero', event: 'shown', itemId: heroKey.slice(0, 60) }),
+        }).catch((err) => console.warn('[SimpleMode] eval shown skipped:', err.message));
+      }
       if (qs && qs.ok) qualitySummary = qs;
       if (au && au.ok) {
         autonomyState = au;

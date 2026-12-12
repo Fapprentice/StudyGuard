@@ -150,7 +150,12 @@ test('4.7-B: hybrid vector cosine similarity, provenance ranking, TTL expiry, an
     assert.equal(corr.item.revisions.length, 1);
     assert.match(corr.item.revisions[0].summary, /前端动画/);
 
-    // 5) Real HTTP routes: /api/memory/search & /api/memory/correct
+    // 5) Real HTTP routes: /api/memory/add indexes vector & /api/memory/search calls hybrid embedText
+    const embedCalls = [];
+    const mockEmbed = async (text) => {
+      embedCalls.push(text);
+      return text.includes('完全无重合语义测试') || text.includes('后端架构') ? [0.99, 0.01, 0.0] : [0.0, 1.0, 0.0];
+    };
     const invoke = async (method, url, payload = null) => {
       const res = makeMockRes();
       await handleGrowthRoutes(makeJsonReq(payload, { method, url }), res, {
@@ -161,12 +166,17 @@ test('4.7-B: hybrid vector cosine similarity, provenance ranking, TTL expiry, an
         isExtOrigin: () => false,
         readBody: readJsonBody,
         MEMORY_STORE: store,
+        embedText: mockEmbed,
       });
       return { status: res.out.status, body: JSON.parse(res.out.body) };
     };
-    const searchRes = await invoke('GET', `/api/memory/search?q=${encodeURIComponent('后端架构')}&limit=5`);
+    const addVecRes = await invoke('POST', '/api/memory/add', { category: 'capability', provenance: 'user_confirmed', summary: '精通后端架构与高并发系统设计' });
+    assert.equal(addVecRes.status, 200);
+    const searchRes = await invoke('GET', `/api/memory/search?q=${encodeURIComponent('完全无重合语义测试')}&limit=5`);
     assert.equal(searchRes.status, 200);
-    assert.equal(searchRes.body.items[0].id, mAi.item.id);
+    assert.ok(embedCalls.length >= 2);
+    assert.equal(searchRes.body.items[0].id, addVecRes.body.item.id);
+    assert.ok(searchRes.body.items[0].matchSignals.semantic > 0.99);
     const badLim = await invoke('GET', '/api/memory/search?q=test&limit=-1');
     assert.equal(badLim.status, 400);
   } finally {

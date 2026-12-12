@@ -88,6 +88,7 @@ export async function handleGrowthRoutes(req, res, {
   PROJECTS = null,
   COMPANION = null,
   EVAL_ENGINE = null,
+  embedText = null,
   PAGE,
   cfg,
   emitSystemPulse,
@@ -149,7 +150,8 @@ export async function handleGrowthRoutes(req, res, {
           assistanceLevel: body?.assistanceLevel === undefined ? 'independent' : body.assistanceLevel,
           note: typeof body?.note === 'string' ? body.note : '',
         });
-        return sendJson(res, r.ok ? 200 : 404, r, cors);
+        const statusCode = r.ok ? 200 : (r.code === 'CHECK_NOT_DUE' ? 409 : 404);
+        return sendJson(res, statusCode, r, cors);
       } catch (err) {
         return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
       }
@@ -297,10 +299,16 @@ export async function handleGrowthRoutes(req, res, {
         const rawLim = u.searchParams.get('limit');
         const limit = rawLim === null || rawLim === '' ? 8 : Number(rawLim);
         try {
-          const items = MEMORY_STORE.searchMemories(qStr, {
-            limit,
-            category: u.searchParams.get('category') || '',
-          });
+          const items = typeof MEMORY_STORE.searchMemoriesHybrid === 'function'
+            ? await MEMORY_STORE.searchMemoriesHybrid(qStr, {
+                limit,
+                category: u.searchParams.get('category') || '',
+                embedFn: typeof embedText === 'function' ? embedText : null,
+              })
+            : MEMORY_STORE.searchMemories(qStr, {
+                limit,
+                category: u.searchParams.get('category') || '',
+              });
           return sendJson(res, 200, { ok: true, items }, cors);
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
@@ -310,7 +318,12 @@ export async function handleGrowthRoutes(req, res, {
       const body = await readBody(req);
       if (url === '/api/memory/add' && req.method === 'POST') {
         try {
-          return sendJson(res, 200, MEMORY_STORE.addMemory(body || {}), cors);
+          const r = MEMORY_STORE.addMemory(body || {});
+          if (r.ok && r.item && typeof embedText === 'function' && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
+            const vec = await embedText(r.item.summary);
+            if (Array.isArray(vec) && vec.length) MEMORY_STORE.indexMemoryEmbedding(r.item.id, vec);
+          }
+          return sendJson(res, 200, r, cors);
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
         }
@@ -321,6 +334,10 @@ export async function handleGrowthRoutes(req, res, {
       if (url === '/api/memory/correct' && req.method === 'POST') {
         try {
           const r = MEMORY_STORE.correctMemory(body?.id, { summary: body?.summary, reason: body?.reason });
+          if (r.ok && r.item && typeof embedText === 'function' && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
+            const vec = await embedText(r.item.summary);
+            if (Array.isArray(vec) && vec.length) MEMORY_STORE.indexMemoryEmbedding(r.item.id, vec);
+          }
           return sendJson(res, r.ok ? 200 : 404, r, cors);
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);

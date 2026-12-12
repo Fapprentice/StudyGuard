@@ -19,6 +19,7 @@ export const REAL_WORLD_OUTCOMES = Object.freeze({
 });
 
 export const ASSISTANCE_LEVELS = Object.freeze({
+  unknown: '未标注辅助程度',
   independent: '独立完成',
   ai_hint: 'AI 提示',
   ai_collab: 'AI 协作',
@@ -182,10 +183,10 @@ export function computeGrowthLayers(receipt) {
   };
 }
 
-// StudyGuard 4.6 · 五级能力证明体系（L1 接触过 → L5 能创造）+ AI 辅助程度区分 + 1/7/30 天延迟验证
+// StudyGuard 4.6/4.9.1 · 五级能力证明体系（L1 接触过 → L5 能创造）+ AI 辅助程度区分 + 1/7/30 天延迟验证
 export function computeCapabilityProof({
   receipt,
-  assistanceLevel = 'independent',
+  assistanceLevel = 'unknown',
   projectId = '',
   delayedChecks = [],
 } = {}) {
@@ -204,6 +205,7 @@ export function computeCapabilityProof({
   const passedChecks = delayedChecks.filter((c) => c && c.passed === true);
   const passedIndependentCheck = passedChecks.some((c) => c.assistanceLevel === 'independent');
   const passedCrossWeekCheck = passedChecks.some((c) => c.assistanceLevel === 'independent' && Number(c.intervalDay) >= 7);
+  // 未知辅助程度（unknown）与 AI 辅助产物都不能直接认定为独立能力，必须显式标注 independent 或通过独立复测
   const isIndependent = assistanceLevel === 'independent' || passedIndependentCheck;
 
   let level = 'L1';

@@ -1,7 +1,7 @@
 {
   "name": "study-guard",
-  "version": "4.0.0",
-  "description": "StudyGuard 4.0 · 自主进化个人成长外挂系统",
+  "version": "4.9.1",
+  "description": "StudyGuard 4.9.1 · 个人成长智能体与自主进化系统",
   "main": "main.js",
   "author": "lianyue",
   "private": true,

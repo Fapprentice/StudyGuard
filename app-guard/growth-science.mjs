@@ -168,7 +168,9 @@ export function fsrsNextState({
   return { stability: nextStability, difficulty: nextDifficulty, retrievability: Number(r.toFixed(4)), intervalDays };
 }
 
-// StudyGuard 4.8 · FSRS-7 Shadow 并行预测器（11 参数小数时间间隔 + 同日短间隔巩固 + 记忆类型衰减修正）
+// StudyGuard 4.9.1 · 实验性小数间隔遗忘曲线 Shadow 预测器（5 个全部参与运算的有效参数，与 FSRS-6 并行校准）
+// 参数：[0] decayBase 衰减指数, [1] sameDayGain 同日多次复习增益, [2] difficultySlope 难度敏感度,
+//      [3] subDayAlpha 小数天时间指数, [4] stabilityScale 稳定度缩放
 export const MEMORY_TYPES = Object.freeze(['concept', 'coding_skill', 'reasoning', 'expression', 'project_practice']);
 const MEMORY_TYPE_DECAY = Object.freeze({
   concept: 1.0,
@@ -177,14 +179,12 @@ const MEMORY_TYPE_DECAY = Object.freeze({
   expression: 0.94,
   project_practice: 0.82,
 });
-export const FSRS7_DEFAULT_PARAMS = Object.freeze([
-  0.212, 1.293, 2.306, 8.295, 6.413, 0.833, 3.019, 0.001, 1.872, 0.166, 0.796,
-]);
+export const FSRS7_DEFAULT_PARAMS = Object.freeze([0.212, 0.166, 0.08, 0.92, 1.0]);
 
 export function fsrs7Retention(
   daysElapsed,
   stabilityDays,
-  { sameDayCount = 0, memoryType = 'concept', params = FSRS7_DEFAULT_PARAMS } = {},
+  { sameDayCount = 0, difficulty = 5, memoryType = 'concept', params = FSRS7_DEFAULT_PARAMS } = {},
 ) {
   if (typeof daysElapsed !== 'number' || !Number.isFinite(daysElapsed) || daysElapsed < 0) {
     throw new RangeError('daysElapsed must be a non-negative finite number');
@@ -192,19 +192,33 @@ export function fsrs7Retention(
   if (typeof stabilityDays !== 'number' || !Number.isFinite(stabilityDays) || stabilityDays <= 0) {
     throw new RangeError('stabilityDays must be a positive finite number');
   }
+  if (typeof difficulty !== 'number' || !Number.isFinite(difficulty) || difficulty < 1 || difficulty > 10) {
+    throw new RangeError('difficulty must be a finite number in 1..10');
+  }
   if (!MEMORY_TYPES.includes(memoryType)) {
     throw new TypeError(`memoryType must be one of ${MEMORY_TYPES.join(', ')}`);
   }
-  if (!Array.isArray(params) || params.length < 11) {
-    throw new TypeError('FSRS-7 params must be an array of 11 finite numbers');
+  if (!Array.isArray(params) || params.length < 5) {
+    throw new TypeError('FSRS shadow params must be an array of 5 finite numbers');
   }
-  const decayBase = Math.max(0.1, Math.min(0.85, Number(params[0]) * MEMORY_TYPE_DECAY[memoryType]));
+  for (let i = 0; i < 5; i++) {
+    if (typeof params[i] !== 'number' || !Number.isFinite(params[i])) {
+      throw new TypeError(`FSRS shadow param[${i}] must be a finite number`);
+    }
+  }
+  const [pDecay, pSameDay, pDiffSlope, pSubDayAlpha, pStabScale] = params;
+  if (pDecay <= 0 || pStabScale <= 0 || pSubDayAlpha <= 0) {
+    throw new RangeError('FSRS shadow decay, subDayAlpha, and stabilityScale must be positive');
+  }
+  const diffMod = 1 + pDiffSlope * ((difficulty - 5) / 5);
+  const decayBase = Math.max(0.08, Math.min(0.85, pDecay * MEMORY_TYPE_DECAY[memoryType] * Math.max(0.5, diffMod)));
   const subDayBoost = daysElapsed < 1 && sameDayCount > 0
-    ? 1 + Math.min(0.45, sameDayCount * Number(params[9]) * 0.65)
+    ? 1 + Math.min(0.5, sameDayCount * Math.max(0, pSameDay) * 0.65)
     : 1;
-  const effStability = Math.max(0.25, stabilityDays * subDayBoost);
+  const effStability = Math.max(0.25, stabilityDays * pStabScale * subDayBoost);
+  const effDays = daysElapsed < 1 ? Math.pow(daysElapsed, pSubDayAlpha) : daysElapsed;
   const factor = Math.pow(0.9, -1 / decayBase) - 1;
-  const raw = Math.pow(1 + factor * (daysElapsed / effStability), -decayBase);
+  const raw = Math.pow(1 + factor * (effDays / effStability), -decayBase);
   return Math.max(0.001, Math.min(0.999, Number(raw.toFixed(6))));
 }
 

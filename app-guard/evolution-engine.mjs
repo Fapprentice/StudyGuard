@@ -205,35 +205,55 @@ export function createEvolutionEngine({
     const candidates = [];
     const eligibleArms = ACTION_ARMS.filter((arm) => !(gentleOverride && arm.intensity === 'medium'));
 
-    for (const arm of eligibleArms) {
-      const stats = arms[arm.id];
-      const draw = sampleBeta(stats.alpha, stats.beta, rng);
-      const meanRate = stats.alpha / (stats.alpha + stats.beta);
-      candidates.push({
-        id: arm.id,
-        name: arm.name,
-        draw: Math.round(draw * 1000) / 1000,
-        meanRate: Math.round(meanRate * 1000) / 1000,
-        pulls: stats.pulls,
-      });
-      if (draw > bestScore) {
-        bestScore = draw;
-        bestArm = arm;
-      }
-    }
-
-    // StudyGuard 4.6 · 微随机对照试验（MRT）：在允许干预情境中保留 25% 静默对照概率并记录 propensity
+    // StudyGuard 4.9.1 · 严格 MRT 两阶段分组：
+    //   1) 若允许干预且存在静默对照臂，先以精确 25% 概率分配到 silent_observe（记录 propensity = 0.25）
+    //   2) 其余 75% 仅在主动干预臂中做 Thompson Sampling（记录 propensity = 0.75），彻底消除静默重复抽样偏差
     const MRT_CONTROL_PROB = 0.25;
     const silentArm = eligibleArms.find((a) => a.id === 'silent_observe') || null;
+    const activeArms = eligibleArms.filter((a) => a.id !== 'silent_observe');
     let propensity = 1;
     let mrtForcedControl = false;
-    if (silentArm && eligibleArms.length > 1) {
+
+    if (silentArm && activeArms.length > 0) {
       if (rng() < MRT_CONTROL_PROB) {
         bestArm = silentArm;
         propensity = MRT_CONTROL_PROB;
         mrtForcedControl = true;
       } else {
-        propensity = bestArm.id === 'silent_observe' ? MRT_CONTROL_PROB : (1 - MRT_CONTROL_PROB);
+        for (const arm of activeArms) {
+          const stats = arms[arm.id];
+          const draw = sampleBeta(stats.alpha, stats.beta, rng);
+          const meanRate = stats.alpha / (stats.alpha + stats.beta);
+          candidates.push({
+            id: arm.id,
+            name: arm.name,
+            draw: Math.round(draw * 1000) / 1000,
+            meanRate: Math.round(meanRate * 1000) / 1000,
+            pulls: stats.pulls,
+          });
+          if (draw > bestScore) {
+            bestScore = draw;
+            bestArm = arm;
+          }
+        }
+        propensity = 1 - MRT_CONTROL_PROB;
+      }
+    } else {
+      for (const arm of eligibleArms) {
+        const stats = arms[arm.id];
+        const draw = sampleBeta(stats.alpha, stats.beta, rng);
+        const meanRate = stats.alpha / (stats.alpha + stats.beta);
+        candidates.push({
+          id: arm.id,
+          name: arm.name,
+          draw: Math.round(draw * 1000) / 1000,
+          meanRate: Math.round(meanRate * 1000) / 1000,
+          pulls: stats.pulls,
+        });
+        if (draw > bestScore) {
+          bestScore = draw;
+          bestArm = arm;
+        }
       }
     }
     const isControl = bestArm.id === 'silent_observe';

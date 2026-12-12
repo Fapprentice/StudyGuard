@@ -1070,7 +1070,7 @@ export function createGrowthEngine({
       },
     };
     receipt.growthScore = computeGrowthLayers(receipt);
-    const rawAssistance = opts.assistanceLevel === undefined ? 'independent' : opts.assistanceLevel;
+    const rawAssistance = opts.assistanceLevel === undefined ? 'unknown' : opts.assistanceLevel;
     if (typeof rawAssistance !== 'string' || !Object.prototype.hasOwnProperty.call(ASSISTANCE_LEVELS, rawAssistance)) {
       throw new TypeError(`assistanceLevel must be one of ${Object.keys(ASSISTANCE_LEVELS).join(', ')}`);
     }
@@ -1592,6 +1592,12 @@ export function createGrowthEngine({
       receipt.mastery.status = 'recall_passed';
       receipt.mastery.summary = '通过跨日独立回忆复测（已认证长期掌握）';
       receipt.growthScore = computeGrowthLayers(receipt);
+      art.capabilityProof = computeCapabilityProof({
+        receipt,
+        assistanceLevel: art.assistanceLevel || 'unknown',
+        projectId: art.projectId || '',
+        delayedChecks: Array.isArray(art.delayedChecks) ? art.delayedChecks : [],
+      });
     }
 
     // 主动回忆巩固奖励：记住了 +10 EXP；模糊但重新温习了 +15 EXP；已觉醒「记忆回响」额外 +5 EXP
@@ -1684,8 +1690,14 @@ export function createGrowthEngine({
       passed: true,
     };
     receipt.growthScore = computeGrowthLayers(receipt);
+    src.capabilityProof = computeCapabilityProof({
+      receipt,
+      assistanceLevel: src.assistanceLevel || 'unknown',
+      projectId: src.projectId || '',
+      delayedChecks: Array.isArray(src.delayedChecks) ? src.delayedChecks : [],
+    });
     saveQuests(q);
-    return { ok: true, artifact: src, growthScore: src.receipt.growthScore };
+    return { ok: true, artifact: src, growthScore: src.receipt.growthScore, capabilityProof: src.capabilityProof };
   }
 
   // 1 秒中断/结束微归因标签（卡住了 / 累了 / 没兴趣 / 忘我投入 / 例行应付）
@@ -1743,8 +1755,14 @@ export function createGrowthEngine({
       passed: true,
     };
     receipt.growthScore = computeGrowthLayers(receipt);
+    art.capabilityProof = computeCapabilityProof({
+      receipt,
+      assistanceLevel: art.assistanceLevel || 'unknown',
+      projectId: art.projectId || '',
+      delayedChecks: Array.isArray(art.delayedChecks) ? art.delayedChecks : [],
+    });
     saveQuests(q);
-    return { ok: true, artifact: art, growthScore: art.receipt.growthScore };
+    return { ok: true, artifact: art, growthScore: art.receipt.growthScore, capabilityProof: art.capabilityProof };
   }
 
   function getGrowthQualitySummary({ days = 30 } = {}) {
@@ -1813,8 +1831,26 @@ export function createGrowthEngine({
     }
     let slot = art.delayedChecks.find((c) => Number(c.intervalDay) === intervalDay);
     if (!slot) {
-      slot = { intervalDay, dueAt: new Date(createdMs + intervalDay * 86_400_000).toISOString() };
+      slot = { intervalDay, dueAt: new Date(createdMs + intervalDay * 86_400_000).toISOString(), status: 'pending', passed: null, assistanceLevel: null, note: '', checkedAt: '' };
       art.delayedChecks.push(slot);
+    }
+    const nowMs = nowFn().getTime();
+    const dueMs = Date.parse(slot.dueAt || '') || (createdMs + intervalDay * 86_400_000);
+    if (nowMs < dueMs) {
+      return {
+        ok: false,
+        code: 'CHECK_NOT_DUE',
+        error: `尚未到达第 ${intervalDay} 天延迟复测窗口，无法提前通过`,
+        dueAt: new Date(dueMs).toISOString(),
+      };
+    }
+    if (slot.status === 'passed') {
+      return {
+        ok: true,
+        alreadyPassed: true,
+        artifact: art,
+        capabilityProof: art.capabilityProof,
+      };
     }
     slot.status = passed ? 'passed' : 'retry';
     slot.passed = passed;
@@ -1830,12 +1866,12 @@ export function createGrowthEngine({
     }
     art.capabilityProof = computeCapabilityProof({
       receipt,
-      assistanceLevel: art.assistanceLevel || 'independent',
+      assistanceLevel: art.assistanceLevel || 'unknown',
       projectId: art.projectId || '',
       delayedChecks: art.delayedChecks,
     });
     saveQuests(q);
-    return { ok: true, artifact: art, capabilityProof: art.capabilityProof };
+    return { ok: true, alreadyPassed: false, artifact: art, capabilityProof: art.capabilityProof };
   }
 
   function getFsrsShadowReport({ minSamples = 20 } = {}) {
@@ -1862,18 +1898,16 @@ export function createGrowthEngine({
     const pendingDelayedChecks = [];
     for (const a of recent) {
       const receipt = a.receipt && typeof a.receipt === 'object' ? a.receipt : ensureArtifactReceipt({ ...a });
-      const proof = a.capabilityProof && a.capabilityProof.level
-        ? a.capabilityProof
-        : computeCapabilityProof({
-            receipt,
-            assistanceLevel: a.assistanceLevel || 'independent',
-            projectId: a.projectId || '',
-            delayedChecks: Array.isArray(a.delayedChecks) ? a.delayedChecks : [],
-          });
+      const proof = computeCapabilityProof({
+        receipt,
+        assistanceLevel: a.assistanceLevel || 'unknown',
+        projectId: a.projectId || '',
+        delayedChecks: Array.isArray(a.delayedChecks) ? a.delayedChecks : [],
+      });
       byLevel[proof.level] = (byLevel[proof.level] || 0) + 1;
       if (proof.independentVerified) independentCount += 1;
       if (proof.crossSceneVerified) crossSceneCount += 1;
-      if (proof.needsIndependentRetest || a.assistanceLevel === 'ai_collab' || a.assistanceLevel === 'ai_generated') {
+      if (proof.needsIndependentRetest) {
         aiAssistedCount += 1;
       }
       for (const chk of (Array.isArray(a.delayedChecks) ? a.delayedChecks : [])) {
