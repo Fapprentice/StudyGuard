@@ -1,4 +1,4 @@
-import { renderQrSvg } from '/assets/qrcode-svg.mjs';
+import { renderQrSvg } from './qrcode-svg.mjs';
 
 const STORAGE_MODE_KEY = 'sg_ui_mode_v4';
 const STORAGE_STRENGTH_KEY = 'sg_strength_profile_v1';
@@ -90,18 +90,56 @@ export const STRENGTH_CATALOG = Object.freeze([
   },
 ]);
 
+export const STRENGTH_MICRO_STEPS = Object.freeze({
+  create: [
+    '先花 2 分钟列出最想做出来的 1 个核心零件或功能',
+    '专注 10 分钟做出能运行/能看见的最小成品',
+    '最后 3 分钟检查并打磨 1 处最显眼的细节',
+  ],
+  logic: [
+    '先花 2 分钟把题目已知条件和目标写在纸上',
+    '专注 10 分钟拆解关键卡点并写出完整推导',
+    '最后 3 分钟用自己的话总结 1 条可复用规律',
+  ],
+  visual: [
+    '先花 2 分钟定下主体构图与 2 个主色调',
+    '专注 10 分钟快速铺出整体轮廓与层次',
+    '最后 3 分钟微调对比度与视觉焦点细节',
+  ],
+  express: [
+    '先花 2 分钟写出最想传达的 1 句核心观点',
+    '专注 10 分钟补上 1 个具体例子把观点展开',
+    '最后 3 分钟通读一遍，删掉多余词句让表达更利落',
+  ],
+  explore: [
+    '先花 2 分钟写下 1 个本次最想弄懂的问题',
+    '专注 10 分钟带着问题精读并圈出关键线索',
+    '最后 3 分钟合上资料，用 2 句话复述新收获',
+  ],
+  body: [
+    '先花 2 分钟活动关节，让身体平稳热身',
+    '专注 10 分钟按稳定节奏完成核心动作组',
+    '最后 3 分钟缓慢拉伸并记录本次体感状态',
+  ],
+});
+
+export function getMicroStepsForStrength(strengthId) {
+  return STRENGTH_MICRO_STEPS[strengthId] || STRENGTH_MICRO_STEPS.create;
+}
+
 function readStrengthProfile() {
   try {
     const raw = localStorage.getItem(STORAGE_STRENGTH_KEY);
-    if (!raw) return { primaryId: '', counts: {} };
+    if (!raw) return { primaryId: '', counts: {}, highlights: [] };
     const parsed = JSON.parse(raw);
     return {
       primaryId: typeof parsed.primaryId === 'string' ? parsed.primaryId : '',
       counts: parsed.counts && typeof parsed.counts === 'object' ? parsed.counts : {},
+      highlights: Array.isArray(parsed.highlights) ? parsed.highlights.slice(0, 30) : [],
     };
   } catch (err) {
     console.warn('[SimpleMode] strength profile reset:', err.message);
-    return { primaryId: '', counts: {} };
+    return { primaryId: '', counts: {}, highlights: [] };
   }
 }
 
@@ -159,7 +197,7 @@ async function apiJson(url, opts = {}) {
   return res.json();
 }
 
-function analyzeRealStrengths(dash, strengthProfile) {
+export function analyzeRealStrengths(dash, strengthProfile) {
   const scores = {};
   for (const s of STRENGTH_CATALOG) {
     scores[s.id] = Number((strengthProfile && strengthProfile.counts && strengthProfile.counts[s.id]) || 0) * 2;
@@ -200,7 +238,7 @@ function analyzeRealStrengths(dash, strengthProfile) {
   };
 }
 
-function getStrengthStageIndex(count) {
+export function getStrengthStageIndex(count) {
   if (count >= 12) return 3;
   if (count >= 6) return 2;
   if (count >= 2) return 1;
@@ -302,10 +340,12 @@ export function initSimpleMode() {
   // 3-step welcome guide (only shown on first run if no strength chosen yet, or manually opened)
   let onboardStep = (localStorage.getItem(STORAGE_ONBOARD_KEY) === '1' || strengthProfile.primaryId) ? 0 : 1;
   let qrModal = null; // { loading, uri, configured, copied }
+  let archiveModalOpen = false;
+  let microStepsState = null; // { strengthId, loading, steps: [{ text, done }] }
   let lastDashboard = null;
   let tickTimer = null;
   let undoTimer = null;
-  let lastUndo = null;
+  let lastUndo = null; // { message, artifactId, title, strengthId, tagged }
 
   const root = document.createElement('section');
   root.id = 'simpleModeRoot';
@@ -352,17 +392,68 @@ export function initSimpleMode() {
     }
   }
 
-  function showUndoNotice(message, artifactId) {
+  function showUndoNotice(message, artifactId, meta = {}) {
     if (undoTimer) {
       clearTimeout(undoTimer);
       undoTimer = null;
     }
-    lastUndo = { message, artifactId };
+    lastUndo = {
+      message,
+      artifactId,
+      title: meta.title || '',
+      strengthId: meta.strengthId || '',
+      tagged: false,
+    };
     render();
     undoTimer = setTimeout(() => {
       lastUndo = null;
       render();
-    }, 6000);
+    }, 9000);
+  }
+
+  function recordHighlightTag(tag) {
+    if (!lastUndo || lastUndo.tagged) return;
+    const list = Array.isArray(strengthProfile.highlights) ? strengthProfile.highlights : [];
+    list.unshift({
+      strengthId: lastUndo.strengthId || strengthProfile.primaryId || 'create',
+      title: lastUndo.title || '专注完成',
+      tag,
+      at: new Date().toISOString(),
+    });
+    strengthProfile.highlights = list.slice(0, 30);
+    saveStrengthProfile(strengthProfile);
+    lastUndo.tagged = true;
+    render();
+  }
+
+  async function buildMicroStepsForCurrent(strength) {
+    if (!strength) return;
+    const count = strengthProfile.counts[strength.id] || 0;
+    const stageIdx = getStrengthStageIndex(count);
+    const step = strength.ladder[stageIdx] || strength.ladder[0];
+    microStepsState = { strengthId: strength.id, loading: true, steps: [] };
+    render();
+
+    let steps = getMicroStepsForStrength(strength.id);
+    try {
+      const res = await apiJson('/api/growth/ai/decompose', {
+        method: 'POST',
+        body: JSON.stringify({ goal: `${strength.name}：${step.goal}` }),
+      });
+      const aiSteps = res && res.ok && Array.isArray(res.steps)
+        ? res.steps.map((x) => (typeof x === 'string' ? x : (x && (x.title || x.step || x.text)))).filter(Boolean).slice(0, 3)
+        : [];
+      if (aiSteps.length >= 2) steps = aiSteps;
+    } catch (err) {
+      console.warn('[SimpleMode] micro-steps fallback:', err.message);
+    }
+
+    microStepsState = {
+      strengthId: strength.id,
+      loading: false,
+      steps: steps.map((text) => ({ text: String(text), done: false })),
+    };
+    render();
   }
 
   function startVoiceTaskCapture(onText) {
@@ -497,7 +588,10 @@ export function initSimpleMode() {
       : `已完成${quest.title}，增加${rewardMin}分钟自由时间。`;
     triggerCelebration('破壁', curStrength ? `${curStrength.name} · +1` : 'ORDER · ALIGNED', spoken);
     const artId = res && res.artifact && res.artifact.id ? res.artifact.id : null;
-    showUndoNotice(`已完成「${quest.title}」· +${rewardMin} 分钟自由时间${strengthNote}`, artId);
+    showUndoNotice(`已完成「${quest.title}」· +${rewardMin} 分钟自由时间${strengthNote}`, artId, {
+      title: quest.title,
+      strengthId: curStrength ? curStrength.id : '',
+    });
     await loadAndRender();
   }
 
@@ -676,6 +770,54 @@ export function initSimpleMode() {
       </div>`;
   }
 
+  function renderArchiveOverlay(discovery) {
+    if (!archiveModalOpen) return '';
+    const maxScore = Math.max(1, ...STRENGTH_CATALOG.map((s) => discovery.scores[s.id] || 0));
+    const highlights = Array.isArray(strengthProfile.highlights) ? strengthProfile.highlights.slice(0, 6) : [];
+    const primary = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
+    const pCount = strengthProfile.counts[primary.id] || 0;
+    const pStage = primary.ladder[getStrengthStageIndex(pCount)] || primary.ladder[0];
+    return `
+      <div class="simple-modal-backdrop" data-simple-act="close-archive">
+        <div class="simple-modal-card simple-archive-card" role="dialog" aria-modal="true" aria-label="优势成长档案">
+          <div class="simple-card-head">
+            <div>
+              <h3>优势成长档案</h3>
+              <p class="simple-card-sub">结合真实完成记录与专注轮次，持续发掘并放大你的核心长板</p>
+            </div>
+            <button type="button" class="simple-link-btn" data-simple-act="close-archive">关闭</button>
+          </div>
+          <div class="simple-archive-bars">
+            ${STRENGTH_CATALOG.map((s) => {
+              const sc = discovery.scores[s.id] || 0;
+              const pct = sc > 0 ? Math.max(12, Math.round((sc / maxScore) * 100)) : 4;
+              const isTop = primary && primary.id === s.id;
+              return `
+                <div class="simple-bar-row ${isTop ? 'is-top' : ''}">
+                  <span class="simple-bar-label">${escText(s.name)}</span>
+                  <div class="simple-bar-track"><div class="simple-bar-fill" style="width:${pct}%"></div></div>
+                  <span class="simple-bar-val">${sc}</span>
+                </div>`;
+            }).join('')}
+          </div>
+          <div class="simple-challenge-box">
+            <div class="simple-challenge-text">
+              <span class="simple-challenge-tag">当前优势超越建议 · ${escText(primary.name)}（${escText(pStage.stage)}）</span>
+              <strong>${escText(pStage.goal)}</strong>
+            </div>
+            <button type="button" class="simple-btn-accent" data-simple-act="archive-challenge">立刻挑战</button>
+          </div>
+          <div class="simple-archive-highlights">
+            <div class="simple-challenge-tag">近期高光突破记录</div>
+            ${highlights.length ? highlights.map((h) => {
+              const st = STRENGTH_CATALOG.find((x) => x.id === h.strengthId);
+              return `<div class="simple-hl-item"><strong>${escText(h.tag)}</strong><span>${escText(h.title)}${st ? ` · ${escText(st.name)}` : ''}</span></div>`;
+            }).join('') : '<div class="simple-empty">完成任意一项专注后，点一下突破标签，你的高光证据就会沉淀在这里。</div>'}
+          </div>
+        </div>
+      </div>`;
+  }
+
   function renderQrOverlay() {
     if (!qrModal) return '';
     const svgMarkup = qrModal.loading
@@ -822,7 +964,10 @@ export function initSimpleMode() {
                 <p class="simple-card-sub">已累计专注 ${count} 轮 · 当前处于「${escText(step.stage)}」阶段</p>
               </div>
             </div>
-            <button type="button" class="simple-link-btn" data-simple-act="repick-strength">切换方向</button>
+            <div class="simple-head-links">
+              <button type="button" class="simple-link-btn" data-simple-act="open-archive">优势档案</button>
+              <button type="button" class="simple-link-btn" data-simple-act="repick-strength">切换方向</button>
+            </div>
           </div>
           <div class="simple-ladder">
             ${strength.ladder.map((lv, idx) => `
@@ -837,16 +982,39 @@ export function initSimpleMode() {
               <span class="simple-challenge-tag">下一阶段进阶练习</span>
               <strong>${escText(step.goal)}</strong>
             </div>
-            <button type="button" class="simple-btn-accent" data-simple-act="accept-challenge">开始练习</button>
+            <div class="simple-challenge-btns">
+              <button type="button" class="simple-btn-soft" data-simple-act="decompose-challenge">拆成 3 小步</button>
+              <button type="button" class="simple-btn-accent" data-simple-act="accept-challenge">开始练习</button>
+            </div>
           </div>
+          ${microStepsState && microStepsState.strengthId === strength.id ? `
+            <div class="simple-micro-box">
+              ${microStepsState.loading
+                ? '<div class="simple-card-sub">正在为你拆解 3 个轻松起步微步…</div>'
+                : microStepsState.steps.map((st, idx) => `
+                  <button type="button" class="simple-micro-step ${st.done ? 'done' : ''}" data-micro-idx="${idx}">
+                    <span class="simple-micro-num">${st.done ? '✓' : (idx + 1)}</span>
+                    <span>${escText(st.text)}</span>
+                  </button>
+                `).join('')}
+            </div>` : ''}
           ${hiddenSpark ? `<div class="simple-hidden-spark">补充发现：近期记录显示你在「${escText(hiddenSpark.name)}」同样具备潜力，可随时切换探索。</div>` : ''}
         </div>`;
     }
 
     const undoHtml = lastUndo ? `
-      <div class="simple-undo-bar" role="status">
-        <span>${escText(lastUndo.message)}</span>
-        ${lastUndo.artifactId ? '<button type="button" class="simple-undo-btn" data-simple-act="undo-last">撤销</button>' : ''}
+      <div class="simple-undo-wrap" role="status">
+        <div class="simple-undo-bar">
+          <span>${escText(lastUndo.message)}</span>
+          ${lastUndo.artifactId ? '<button type="button" class="simple-undo-btn" data-simple-act="undo-last">撤销</button>' : ''}
+        </div>
+        ${!lastUndo.tagged ? `
+          <div class="simple-hl-prompt">
+            <span>记下本次突破点：</span>
+            ${['思路更清晰', '比上次更顺手', '有了新创意'].map((tag) => `
+              <button type="button" class="simple-hl-chip" data-hl-tag="${tag}">+ ${tag}</button>
+            `).join('')}
+          </div>` : '<div class="simple-hl-prompt"><span>✓ 已收入「优势成长档案」</span></div>'}
       </div>` : '';
 
     const quickChips = strength
@@ -910,20 +1078,35 @@ export function initSimpleMode() {
         ${tasksHtml}
       </main>
       ${renderQrOverlay()}
+      ${renderArchiveOverlay(discovery)}
     `;
 
     syncCountdownTimer();
   }
 
   root.addEventListener('click', async (e) => {
-    // Clicking backdrop closes QR modal
+    // Clicking backdrop closes QR or Archive modal
     if (e.target && e.target.classList && e.target.classList.contains('simple-modal-backdrop')) {
       qrModal = null;
+      archiveModalOpen = false;
       render();
       return;
     }
     const target = e.target.closest('button');
     if (!target) return;
+
+    const hlTag = target.getAttribute('data-hl-tag');
+    if (hlTag) {
+      recordHighlightTag(hlTag);
+      return;
+    }
+
+    const microIdx = target.getAttribute('data-micro-idx');
+    if (microIdx !== null && microStepsState && microStepsState.steps[Number(microIdx)]) {
+      microStepsState.steps[Number(microIdx)].done = !microStepsState.steps[Number(microIdx)].done;
+      render();
+      return;
+    }
 
     const obStrength = target.getAttribute('data-ob-strength');
     if (obStrength) {
@@ -1052,6 +1235,20 @@ export function initSimpleMode() {
     } else if (act === 'cancel-pick') {
       pickingStrength = false;
       render();
+    } else if (act === 'open-archive') {
+      archiveModalOpen = true;
+      render();
+    } else if (act === 'close-archive') {
+      archiveModalOpen = false;
+      render();
+    } else if (act === 'archive-challenge') {
+      const discovery = analyzeRealStrengths(lastDashboard, strengthProfile);
+      const s = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
+      archiveModalOpen = false;
+      if (s) await acceptStrengthChallenge(s);
+    } else if (act === 'decompose-challenge') {
+      const s = getCurrentStrength();
+      if (s) await buildMicroStepsForCurrent(s);
     } else if (act === 'accept-challenge') {
       const s = getCurrentStrength();
       if (s) await acceptStrengthChallenge(s);
@@ -1075,8 +1272,9 @@ export function initSimpleMode() {
         if (e.target.value.trim()) await addSimpleTask(e.target.value.trim());
         finishOnboarding();
       }
-    } else if (e.key === 'Escape' && qrModal) {
+    } else if (e.key === 'Escape' && (qrModal || archiveModalOpen)) {
       qrModal = null;
+      archiveModalOpen = false;
       render();
     }
   });
@@ -1103,6 +1301,7 @@ export function initSimpleMode() {
     setMode,
     openOnboarding: () => { onboardStep = 1; render(); },
     openQrSync: openQrSyncModal,
+    openArchive: () => { archiveModalOpen = true; render(); },
     refresh: loadAndRender,
   };
   window.StudyGuardSimpleMode = controller;

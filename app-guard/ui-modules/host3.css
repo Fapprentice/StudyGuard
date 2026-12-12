@@ -1081,6 +1081,73 @@
       .simple-str-icon * { animation: none !important; }
     }
 
+    /* Phase 4: Micro-steps, Highlight Reflection Chips & Strength Archive Modal */
+    .simple-head-links { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .simple-challenge-btns { display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
+    .simple-micro-box {
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 12px; border-radius: 14px;
+      background: var(--bg); border: 1px solid var(--hairline-strong);
+    }
+    .simple-micro-step {
+      display: flex; align-items: center; gap: 10px; text-align: left;
+      padding: 9px 12px; border-radius: 10px; cursor: pointer;
+      background: var(--surface); border: 1px solid var(--hairline-strong);
+      color: var(--ink); font-size: 13.5px; line-height: 1.4;
+      transition: border-color .16s ease, opacity .16s ease;
+    }
+    .simple-micro-step:hover { border-color: var(--gold); }
+    .simple-micro-step.done { opacity: 0.62; text-decoration: line-through; }
+    .simple-micro-num {
+      width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
+      display: grid; place-items: center; font-size: 12px; font-weight: 700;
+      background: var(--gold-soft); color: var(--gold);
+    }
+    .simple-micro-step.done .simple-micro-num { background: var(--gold); color: #161410; }
+    .simple-undo-wrap {
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 12px 16px; border-radius: 16px;
+      background: color-mix(in srgb, var(--gold) 12%, var(--surface));
+      border: 1px solid color-mix(in srgb, var(--gold) 42%, transparent);
+    }
+    .simple-undo-wrap .simple-undo-bar {
+      padding: 0; background: none; border: none; border-radius: 0;
+    }
+    .simple-hl-prompt {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      font-size: 12.5px; color: var(--muted);
+    }
+    .simple-hl-chip {
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; cursor: pointer;
+      background: var(--surface); border: 1px solid var(--hairline-strong); color: var(--ink);
+    }
+    .simple-hl-chip:hover { border-color: var(--gold); color: var(--gold); }
+    .simple-archive-card { width: min(500px, 94vw); max-height: 86vh; overflow-y: auto; }
+    .simple-archive-bars { display: flex; flex-direction: column; gap: 9px; }
+    .simple-bar-row {
+      display: grid; grid-template-columns: 78px 1fr 28px; align-items: center; gap: 10px;
+      font-size: 13px; color: var(--muted);
+    }
+    .simple-bar-row.is-top { color: var(--ink); font-weight: 600; }
+    .simple-bar-track {
+      height: 8px; border-radius: 999px; background: var(--bg);
+      border: 1px solid var(--hairline-strong); overflow: hidden;
+    }
+    .simple-bar-fill {
+      height: 100%; border-radius: 999px;
+      background: color-mix(in srgb, var(--gold) 65%, var(--muted));
+    }
+    .simple-bar-row.is-top .simple-bar-fill { background: var(--gold); }
+    .simple-bar-val { text-align: right; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+    .simple-archive-highlights { display: flex; flex-direction: column; gap: 8px; }
+    .simple-hl-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 12px; border-radius: 10px; background: var(--bg);
+      border: 1px solid var(--hairline-strong); font-size: 13px;
+    }
+    .simple-hl-item strong { color: var(--gold); flex-shrink: 0; }
+    .simple-hl-item span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
     /* Chronicle Vertical Scroll Timeline */
     .chronicle-timeline { position: relative; padding-left: 18px; }
     .chronicle-timeline::before {
