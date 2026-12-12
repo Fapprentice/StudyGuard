@@ -17,8 +17,11 @@ import {
   effectiveBudgetSoftCap,
   evaluateEvidence,
   computeGrowthLayers,
+  computeCapabilityProof,
   FRICTION_TAGS,
   REAL_WORLD_OUTCOMES,
+  ASSISTANCE_LEVELS,
+  DELAYED_CHECK_DAYS,
   defaultQuests,
 } from './growth-evidence.mjs';
 export { latestMtimeOfTarget, isSubstantiveNote, evaluateEvidence };
@@ -1064,6 +1067,29 @@ export function createGrowthEngine({
       },
     };
     receipt.growthScore = computeGrowthLayers(receipt);
+    const rawAssistance = opts.assistanceLevel === undefined ? 'independent' : opts.assistanceLevel;
+    if (typeof rawAssistance !== 'string' || !Object.prototype.hasOwnProperty.call(ASSISTANCE_LEVELS, rawAssistance)) {
+      throw new TypeError(`assistanceLevel must be one of ${Object.keys(ASSISTANCE_LEVELS).join(', ')}`);
+    }
+    const nowIso = nowFn().toISOString();
+    const nowMs = nowFn().getTime();
+    const delayedChecks = pendingReview
+      ? []
+      : DELAYED_CHECK_DAYS.map((day) => ({
+          intervalDay: day,
+          dueAt: new Date(nowMs + day * 86_400_000).toISOString(),
+          status: 'pending',
+          passed: null,
+          assistanceLevel: null,
+          note: '',
+          checkedAt: '',
+        }));
+    const capabilityProof = computeCapabilityProof({
+      receipt,
+      assistanceLevel: rawAssistance,
+      projectId: item.projectId || '',
+      delayedChecks: [],
+    });
     const artifact = {
       id: 'art_' + randomUUID().replace(/-/g, '').slice(0, 10),
       questId: item.id,
@@ -1074,10 +1100,13 @@ export function createGrowthEngine({
       kind: item.kind,
       attrId: item.attrId,
       evidenceType,
+      assistanceLevel: rawAssistance,
       trustTier: pendingReview ? 'pending_review' : ev.trustTier,
       trustLabel: pendingReview ? '待核对' : ev.label,
       proofs: ev.proofs,
       receipt,
+      capabilityProof,
+      delayedChecks,
       note: note || (ev.trustTier === 'self_report' ? '仅口头勾选（未兑换娱乐预算）' : '已完成实测推进'),
       resumeTarget: item.resumeTarget || '',
       estMin: Math.max(0, Math.round(Number(item.estMin) || 0)),
@@ -1087,7 +1116,7 @@ export function createGrowthEngine({
       rewardExp,
       rewardCoins,
       crit,
-      ts: nowFn().toISOString(),
+      ts: nowIso,
     };
     if (bucket === 'main') item.lastReceipt = receipt;
     q.artifacts.unshift(artifact);
@@ -1723,6 +1752,125 @@ export function createGrowthEngine({
       counts,
       avgScore: total > 0 ? Math.round((scoreSum / total) * 10) / 10 : 0,
       realGrowthRatePct: total > 0 ? Math.round(((counts.output + counts.mastery + counts.transfer) / total) * 100) : 0,
+    };
+  }
+
+  // StudyGuard 4.6 · 记录 1 / 7 / 30 天延迟能力抽查结果并重算 L1-L5 能力等级
+  function recordDelayedCapabilityCheck(artifactId, {
+    intervalDay,
+    passed,
+    assistanceLevel = 'independent',
+    note = '',
+  } = {}) {
+    const aid = typeof artifactId === 'string' ? artifactId.trim() : '';
+    if (!aid) throw new TypeError('artifactId must be a non-empty string');
+    if (!DELAYED_CHECK_DAYS.includes(intervalDay)) {
+      throw new RangeError(`intervalDay must be one of ${DELAYED_CHECK_DAYS.join(', ')}`);
+    }
+    if (typeof passed !== 'boolean') {
+      throw new TypeError('passed must be a boolean');
+    }
+    if (typeof assistanceLevel !== 'string' || !Object.prototype.hasOwnProperty.call(ASSISTANCE_LEVELS, assistanceLevel)) {
+      throw new TypeError(`assistanceLevel must be one of ${Object.keys(ASSISTANCE_LEVELS).join(', ')}`);
+    }
+    const q = loadQuests();
+    const art = (q.artifacts || []).find((a) => a && a.id === aid && a.status === 'verified');
+    if (!art) return { ok: false, error: 'artifact not found' };
+    const nowIso = nowFn().toISOString();
+    const createdMs = Date.parse(art.ts || '') || nowFn().getTime();
+    if (!Array.isArray(art.delayedChecks) || !art.delayedChecks.length) {
+      art.delayedChecks = DELAYED_CHECK_DAYS.map((day) => ({
+        intervalDay: day,
+        dueAt: new Date(createdMs + day * 86_400_000).toISOString(),
+        status: 'pending',
+        passed: null,
+        assistanceLevel: null,
+        note: '',
+        checkedAt: '',
+      }));
+    }
+    let slot = art.delayedChecks.find((c) => Number(c.intervalDay) === intervalDay);
+    if (!slot) {
+      slot = { intervalDay, dueAt: new Date(createdMs + intervalDay * 86_400_000).toISOString() };
+      art.delayedChecks.push(slot);
+    }
+    slot.status = passed ? 'passed' : 'retry';
+    slot.passed = passed;
+    slot.assistanceLevel = assistanceLevel;
+    slot.note = typeof note === 'string' ? note.trim().slice(0, 200) : '';
+    slot.checkedAt = nowIso;
+
+    const receipt = ensureArtifactReceipt(art);
+    if (passed && assistanceLevel === 'independent') {
+      receipt.mastery.nextDayRecallPassed = true;
+      receipt.mastery.status = 'recall_passed';
+      receipt.growthScore = computeGrowthLayers(receipt);
+    }
+    art.capabilityProof = computeCapabilityProof({
+      receipt,
+      assistanceLevel: art.assistanceLevel || 'independent',
+      projectId: art.projectId || '',
+      delayedChecks: art.delayedChecks,
+    });
+    saveQuests(q);
+    return { ok: true, artifact: art, capabilityProof: art.capabilityProof };
+  }
+
+  function getCapabilitySummary({ days = 30 } = {}) {
+    if (typeof days !== 'number' || !Number.isFinite(days) || days <= 0) {
+      throw new RangeError('days must be a positive finite number');
+    }
+    const q = loadQuests();
+    const nowMs = nowFn().getTime();
+    const cutoff = nowMs - days * 86_400_000;
+    const recent = (q.artifacts || []).filter((a) => {
+      if (!a || a.status !== 'verified') return false;
+      const ts = Date.parse(a.ts || '');
+      return !Number.isFinite(ts) || ts >= cutoff;
+    });
+    const byLevel = { L1: 0, L2: 0, L3: 0, L4: 0, L5: 0 };
+    let independentCount = 0;
+    let crossSceneCount = 0;
+    let aiAssistedCount = 0;
+    const pendingDelayedChecks = [];
+    for (const a of recent) {
+      const receipt = a.receipt && typeof a.receipt === 'object' ? a.receipt : ensureArtifactReceipt({ ...a });
+      const proof = a.capabilityProof && a.capabilityProof.level
+        ? a.capabilityProof
+        : computeCapabilityProof({
+            receipt,
+            assistanceLevel: a.assistanceLevel || 'independent',
+            projectId: a.projectId || '',
+            delayedChecks: Array.isArray(a.delayedChecks) ? a.delayedChecks : [],
+          });
+      byLevel[proof.level] = (byLevel[proof.level] || 0) + 1;
+      if (proof.independentVerified) independentCount += 1;
+      if (proof.crossSceneVerified) crossSceneCount += 1;
+      if (proof.needsIndependentRetest || a.assistanceLevel === 'ai_collab' || a.assistanceLevel === 'ai_generated') {
+        aiAssistedCount += 1;
+      }
+      for (const chk of (Array.isArray(a.delayedChecks) ? a.delayedChecks : [])) {
+        if (chk && chk.status === 'pending' && Date.parse(chk.dueAt || '') <= nowMs) {
+          pendingDelayedChecks.push({
+            artifactId: a.id,
+            title: a.questTitle || a.title || '',
+            intervalDay: chk.intervalDay,
+            dueAt: chk.dueAt,
+          });
+        }
+      }
+    }
+    const summaryText = `近 ${days} 天新增 ${independentCount} 项可独立使用能力，${crossSceneCount} 项通过跨场景/项目验证，${aiAssistedCount} 项仍依赖 AI 辅助`;
+    return {
+      ok: true,
+      days,
+      total: recent.length,
+      byLevel,
+      independentCount,
+      crossSceneCount,
+      aiAssistedCount,
+      pendingDelayedChecks: pendingDelayedChecks.slice(0, 20),
+      summaryText,
     };
   }
 
@@ -3891,6 +4039,8 @@ export function createGrowthEngine({
     recordFrictionTag,
     recordRealWorldFeedback,
     getGrowthQualitySummary,
+    recordDelayedCapabilityCheck,
+    getCapabilitySummary,
     completeNeuralReset,
     settleAmbientBlock,
     settleGitCommit,

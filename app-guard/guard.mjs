@@ -82,6 +82,7 @@ import { launchDetachedProcess } from './process-launch.mjs';
 import { buildFullObsidianContext } from './local-ai.mjs';
 import { createAiAutopilot } from './ai-autopilot.mjs';
 import { createEvolutionEngine } from './evolution-engine.mjs';
+import { createEvalEngine } from './eval-engine.mjs';
 import { createLearningPath } from './learning-path.mjs';
 import { gradeFeynmanOffline } from './causal-insights.mjs';
 // StudyGuard 3.0 个人成长核心：宿主档案 + 多维属性 + 三类任务流
@@ -1214,6 +1215,12 @@ const COMPANION = createCompanionEngine({
       local: isLocal,
     };
   },
+});
+const EVAL_ENGINE = createEvalEngine({
+  dataDir: DATA_DIR,
+  GROWTH,
+  EVOLUTION,
+  PROACTIVE,
 });
 setInterval(() => {
   try {
@@ -5842,6 +5849,7 @@ function startUi(port) {
         MEMORY_STORE,
         PROJECTS,
         COMPANION,
+        EVAL_ENGINE,
         LEARNING_PATH,
         dataDir: DATA_DIR,
         projectRoot: path.resolve(DIR, '..'),
@@ -5967,7 +5975,7 @@ function startUi(port) {
         pairUri,
       }));
     }
-    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url.startsWith('/api/memory/') || url.startsWith('/api/projects') || url.startsWith('/api/companion/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, STRENGTH_FRONTIER, MEMORY_STORE, PROJECTS, COMPANION, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
+    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url.startsWith('/api/memory/') || url.startsWith('/api/projects') || url.startsWith('/api/companion/') || url.startsWith('/api/eval/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, STRENGTH_FRONTIER, MEMORY_STORE, PROJECTS, COMPANION, EVAL_ENGINE, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
     if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH, MIJIA, MOBILE, LEARNING_PATH, EVOLUTION, SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext, isSubstantiveNote, log })) return;
 
     if (url === '/api/ledger/adjust' && req.method === 'POST') {

@@ -3,7 +3,7 @@ import { buildDiagnosticBundle, exportBackupArchive, restoreBackupArchive } from
 import { SYSTEM_TEMPLATES } from './growth-templates.mjs';
 import { sendJson } from './http-utils.mjs';
 
-export async function handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, VALIDT = null, EVOLUTION = null, AI_AUTOPILOT = null, PROACTIVE = null, MEMORY_STORE = null, PROJECTS = null, COMPANION = null, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, onAfterRestore = null, spawnProcess, platform = process.platform }) {
+export async function handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, VALIDT = null, EVOLUTION = null, AI_AUTOPILOT = null, PROACTIVE = null, MEMORY_STORE = null, PROJECTS = null, COMPANION = null, EVAL_ENGINE = null, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, onAfterRestore = null, spawnProcess, platform = process.platform }) {
     // 1) 统一链路健康诊断、脱敏诊断包、系统剧本与加密备份/恢复接口
     if (url === '/api/system/templates' && req.method === 'GET') {
       return sendJson(res, 200, {
@@ -73,6 +73,7 @@ export async function handleSystemRoutes(req, res, { url, port, cors, originOk, 
         if (MEMORY_STORE && typeof MEMORY_STORE.reload === 'function') { MEMORY_STORE.reload(); reloadedModules.push('memory_store'); }
         if (PROJECTS && typeof PROJECTS.reload === 'function') { PROJECTS.reload(); reloadedModules.push('projects'); }
         if (COMPANION && typeof COMPANION.reload === 'function') { COMPANION.reload(); reloadedModules.push('companion'); }
+        if (EVAL_ENGINE && typeof EVAL_ENGINE.reload === 'function') { EVAL_ENGINE.reload(); reloadedModules.push('eval_engine'); }
         if (typeof onAfterRestore === 'function') {
           const cfgReloaded = onAfterRestore(r);
           if (cfgReloaded === false) {

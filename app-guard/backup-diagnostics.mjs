@@ -49,6 +49,7 @@ export const BACKUP_WHITELIST = [
   'projects.json',
   'strength-profile.json',
   'companion-chat.json',
+  'eval-metrics.json',
 ];
 
 const SECRET_KEY_RE = /(token|secret|apikey|api_key|password|passphrase|cookie|ssecurity|bindkey|authorization)/i;

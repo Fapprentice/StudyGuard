@@ -768,6 +768,13 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       }
     }
   
+    if (url === '/api/evolution/causal-lift' && req.method === 'GET') {
+      if (!EVOLUTION || typeof EVOLUTION.computeCausalLift !== 'function') {
+        return sendJson(res, 503, { ok: false, error: 'evolution causal lift unavailable' }, cors);
+      }
+      return sendJson(res, 200, EVOLUTION.computeCausalLift(), cors);
+    }
+
     if (url === '/api/ai/blindspots' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;

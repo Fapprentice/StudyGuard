@@ -18,6 +18,23 @@ export const REAL_WORLD_OUTCOMES = Object.freeze({
   received_feedback: '收到反馈',
 });
 
+export const ASSISTANCE_LEVELS = Object.freeze({
+  independent: '独立完成',
+  ai_hint: 'AI 提示',
+  ai_collab: 'AI 协作',
+  ai_generated: 'AI 代完成',
+});
+
+export const CAPABILITY_LEVELS = Object.freeze({
+  L1: '接触过',
+  L2: '能理解',
+  L3: '能独立完成',
+  L4: '能迁移应用',
+  L5: '能创造',
+});
+
+export const DELAYED_CHECK_DAYS = Object.freeze([1, 7, 30]);
+
 // 仅针对用户主动绑定的本地项目目录，按需读取 git diff --stat 局部产出语义（纯本地、只读、防网络路径）
 export function inspectLocalOutputDelta(target) {
   const t = typeof target === 'string' ? target.trim() : '';
@@ -162,6 +179,53 @@ export function computeGrowthLayers(receipt) {
       mastery: masteryPassed,
       transfer: transferPassed,
     },
+  };
+}
+
+// StudyGuard 4.6 · 五级能力证明体系（L1 接触过 → L5 能创造）+ AI 辅助程度区分 + 1/7/30 天延迟验证
+export function computeCapabilityProof({
+  receipt,
+  assistanceLevel = 'independent',
+  projectId = '',
+  delayedChecks = [],
+} = {}) {
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
+    throw new TypeError('receipt must be a plain object');
+  }
+  if (typeof assistanceLevel !== 'string' || !Object.prototype.hasOwnProperty.call(ASSISTANCE_LEVELS, assistanceLevel)) {
+    throw new TypeError(`assistanceLevel must be one of ${Object.keys(ASSISTANCE_LEVELS).join(', ')}`);
+  }
+  if (!Array.isArray(delayedChecks)) {
+    throw new TypeError('delayedChecks must be an array');
+  }
+  const growth = (receipt.growthScore && receipt.growthScore.layers)
+    ? receipt.growthScore
+    : computeGrowthLayers(receipt);
+  const passedChecks = delayedChecks.filter((c) => c && c.passed === true);
+  const passedIndependentCheck = passedChecks.some((c) => c.assistanceLevel === 'independent');
+  const passedCrossWeekCheck = passedChecks.some((c) => c.assistanceLevel === 'independent' && Number(c.intervalDay) >= 7);
+  const isIndependent = assistanceLevel === 'independent' || passedIndependentCheck;
+
+  let level = 'L1';
+  if (isIndependent && growth.layers.transfer && (Boolean(String(projectId || '').trim()) || (receipt.transfer && receipt.transfer.status === 'real_world_validated'))) {
+    level = 'L5';
+  } else if (isIndependent && (growth.layers.transfer || passedCrossWeekCheck)) {
+    level = 'L4';
+  } else if (isIndependent && (growth.layers.output || growth.layers.mastery)) {
+    level = 'L3';
+  } else if (growth.layers.mastery || (growth.layers.output && assistanceLevel !== 'ai_generated')) {
+    level = 'L2';
+  }
+
+  return {
+    level,
+    label: CAPABILITY_LEVELS[level],
+    assistanceLevel,
+    assistanceLabel: ASSISTANCE_LEVELS[assistanceLevel],
+    independentVerified: isIndependent && (level === 'L3' || level === 'L4' || level === 'L5'),
+    crossSceneVerified: level === 'L4' || level === 'L5',
+    needsIndependentRetest: !isIndependent && (assistanceLevel === 'ai_collab' || assistanceLevel === 'ai_generated'),
+    passedDelayedDays: passedChecks.map((c) => Number(c.intervalDay)).filter((d) => Number.isFinite(d)),
   };
 }
 

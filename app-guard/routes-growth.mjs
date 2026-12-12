@@ -15,6 +15,7 @@ function pickUserCompletionFields(body) {
     markFinished: body?.markFinished === true,
     status: body?.status === 'pending_review' ? 'pending_review' : undefined,
     feynmanAnswer: typeof body?.feynmanAnswer === 'string' ? body.feynmanAnswer : undefined,
+    assistanceLevel: body?.assistanceLevel !== undefined ? body.assistanceLevel : undefined,
   };
 }
 
@@ -85,6 +86,7 @@ export async function handleGrowthRoutes(req, res, {
   MEMORY_STORE = null,
   PROJECTS = null,
   COMPANION = null,
+  EVAL_ENGINE = null,
   PAGE,
   cfg,
   emitSystemPulse,
@@ -95,6 +97,47 @@ export async function handleGrowthRoutes(req, res, {
   quotaAudit,
   log,
 }) {
+
+    if (url.startsWith('/api/eval/') && EVAL_ENGINE) {
+      if (url === '/api/eval/summary' && req.method === 'GET') {
+        return sendJson(res, 200, EVAL_ENGINE.getEvalSummary({ days: 30 }), cors);
+      }
+      if (url === '/api/eval/recommendation' && req.method === 'POST') {
+        if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+        let body;
+        try { body = await readBody(req); } catch (err) {
+          return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
+        }
+        try {
+          return sendJson(res, 200, EVAL_ENGINE.recordRecommendationOutcome(body || {}), cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
+      }
+    }
+
+    if (url === '/api/growth/capabilities' && req.method === 'GET') {
+      return sendJson(res, 200, GROWTH.getCapabilitySummary({ days: 30 }), cors);
+    }
+
+    if (url === '/api/growth/capabilities/check' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      let body;
+      try { body = await readBody(req); } catch (err) {
+        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
+      }
+      try {
+        const r = GROWTH.recordDelayedCapabilityCheck(body?.artifactId, {
+          intervalDay: body?.intervalDay,
+          passed: body?.passed,
+          assistanceLevel: body?.assistanceLevel === undefined ? 'independent' : body.assistanceLevel,
+          note: typeof body?.note === 'string' ? body.note : '',
+        });
+        return sendJson(res, r.ok ? 200 : 404, r, cors);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+      }
+    }
 
     if (url.startsWith('/api/companion/') && COMPANION) {
       if (url === '/api/companion/brief' && req.method === 'GET') {

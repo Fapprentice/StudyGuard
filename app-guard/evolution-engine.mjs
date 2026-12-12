@@ -203,10 +203,9 @@ export function createEvolutionEngine({
     let bestArm = ACTION_ARMS[0];
     let bestScore = -1;
     const candidates = [];
+    const eligibleArms = ACTION_ARMS.filter((arm) => !(gentleOverride && arm.intensity === 'medium'));
 
-    for (const arm of ACTION_ARMS) {
-      // 生活事件语义保护：生病/出差/低耗期间过滤掉中等强度的契约/考题干扰
-      if (gentleOverride && arm.intensity === 'medium') continue;
+    for (const arm of eligibleArms) {
       const stats = arms[arm.id];
       const draw = sampleBeta(stats.alpha, stats.beta, rng);
       const meanRate = stats.alpha / (stats.alpha + stats.beta);
@@ -223,6 +222,22 @@ export function createEvolutionEngine({
       }
     }
 
+    // StudyGuard 4.6 · 微随机对照试验（MRT）：在允许干预情境中保留 25% 静默对照概率并记录 propensity
+    const MRT_CONTROL_PROB = 0.25;
+    const silentArm = eligibleArms.find((a) => a.id === 'silent_observe') || null;
+    let propensity = 1;
+    let mrtForcedControl = false;
+    if (silentArm && eligibleArms.length > 1) {
+      if (rng() < MRT_CONTROL_PROB) {
+        bestArm = silentArm;
+        propensity = MRT_CONTROL_PROB;
+        mrtForcedControl = true;
+      } else {
+        propensity = bestArm.id === 'silent_observe' ? MRT_CONTROL_PROB : (1 - MRT_CONTROL_PROB);
+      }
+    }
+    const isControl = bestArm.id === 'silent_observe';
+
     let episodeId = '';
     if (recordEpisode && !(state.pendingEpisodes || []).some((ep) => nowMs < Number(ep.evaluateAfterMs || 0))) {
       episodeId = `ep_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
@@ -230,6 +245,9 @@ export function createEvolutionEngine({
         id: episodeId,
         contextKey,
         armId: bestArm.id,
+        isControl,
+        propensity: Math.round(propensity * 1000) / 1000,
+        mrtForcedControl,
         startedAtMs: nowMs,
         evaluateAfterMs: nowMs + 10 * 60 * 1000, // 10 分钟客观观察窗口
         baselineStudySec: Number(getStudySecToday() || 0),
@@ -244,6 +262,8 @@ export function createEvolutionEngine({
       gentleOverride,
       activeLifeContexts: activeLC,
       selected: bestArm,
+      isControl,
+      propensity: Math.round(propensity * 1000) / 1000,
       episodeId,
       candidates,
     };
@@ -645,6 +665,81 @@ export function createEvolutionEngine({
     };
   }
 
+  // StudyGuard 4.6 · MRT 因果增益评估（提醒回流率 vs 静默对照回流率 + IPW 逆概率加权估计）
+  function computeCausalLift({ contextKey = '', minSamplesPerArm = 3 } = {}) {
+    if (!Number.isInteger(minSamplesPerArm) || minSamplesPerArm < 1) {
+      throw new RangeError('minSamplesPerArm must be a positive integer');
+    }
+    const cleanCtx = typeof contextKey === 'string' ? contextKey.trim() : '';
+    const validEpisodes = (state.settledEpisodes || []).filter((ep) => {
+      if (!ep) return false;
+      if (['planned_rest', 'output_only', 'declined_reminder'].includes(ep.experienceResponse)) return false;
+      if (cleanCtx && ep.contextKey !== cleanCtx) return false;
+      return true;
+    });
+
+    const summarizeBucket = (episodes) => {
+      const treated = episodes.filter((e) => e.armId !== 'silent_observe');
+      const control = episodes.filter((e) => e.armId === 'silent_observe');
+      const tCount = treated.length;
+      const cCount = control.length;
+      const tRate = tCount > 0 ? Math.round((treated.filter((e) => e.reward === 1).length / tCount) * 1000) / 1000 : null;
+      const cRate = cCount > 0 ? Math.round((control.filter((e) => e.reward === 1).length / cCount) * 1000) / 1000 : null;
+      if (tCount < minSamplesPerArm || cCount < minSamplesPerArm) {
+        return {
+          status: 'insufficient_data',
+          treatmentCount: tCount,
+          controlCount: cCount,
+          treatmentRate: tRate,
+          controlRate: cRate,
+          netLift: null,
+          ipwLift: null,
+          verdict: `样本不足（干预 ${tCount} / 静默对照 ${cCount}，每组需至少 ${minSamplesPerArm} 条）`,
+        };
+      }
+      const netLift = Math.round((tRate - cRate) * 1000) / 1000;
+      const ipwMean = (arr, fallbackProp) => {
+        let wSum = 0;
+        let wySum = 0;
+        for (const e of arr) {
+          const p = (Number.isFinite(Number(e.propensity)) && Number(e.propensity) > 0 && Number(e.propensity) <= 1)
+            ? Number(e.propensity)
+            : fallbackProp;
+          const w = 1 / p;
+          wSum += w;
+          wySum += w * (e.reward ? 1 : 0);
+        }
+        return wSum > 0 ? wySum / wSum : 0;
+      };
+      const ipwLift = Math.round((ipwMean(treated, 0.75) - ipwMean(control, 0.25)) * 1000) / 1000;
+      const verdict = netLift >= 0.05
+        ? 'positive_lift'
+        : (netLift <= -0.05 ? 'negative_lift' : 'no_clear_lift');
+      return {
+        status: 'sufficient',
+        treatmentCount: tCount,
+        controlCount: cCount,
+        treatmentRate: tRate,
+        controlRate: cRate,
+        netLift,
+        ipwLift,
+        verdict,
+      };
+    };
+
+    const byContext = {};
+    const ctxKeys = [...new Set(validEpisodes.map((e) => e.contextKey).filter(Boolean))];
+    for (const k of ctxKeys) {
+      byContext[k] = summarizeBucket(validEpisodes.filter((e) => e.contextKey === k));
+    }
+    return {
+      ok: true,
+      minSamplesPerArm,
+      overall: summarizeBucket(validEpisodes),
+      byContext,
+    };
+  }
+
   function reload() {
     state = loadState();
     return getSnapshot();
@@ -659,6 +754,7 @@ export function createEvolutionEngine({
     recordExperience,
     settlePendingEpisodes,
     settleDelayedGrowthEvaluations,
+    computeCausalLift,
     autoEvolveFlow,
     evolveSkillsAndContracts,
     rollbackEvolution,
