@@ -713,10 +713,14 @@
       display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     }
     .simple-play-pill {
-      display: inline-flex; align-items: center; gap: 4px;
+      display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
       padding: 6px 12px; border-radius: 999px; font-size: 13px;
       background: var(--surface); border: 1px solid var(--hairline-strong);
-      color: var(--ink);
+      color: var(--ink); transition: border-color .18s ease;
+    }
+    .simple-play-pill:hover { border-color: var(--gold); }
+    .simple-hero.is-break {
+      border-color: color-mix(in srgb, #2e9e62 55%, var(--hairline-strong));
     }
     .simple-play-pill strong { color: var(--gold); font-size: 14px; }
     .simple-icon-btn {

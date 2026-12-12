@@ -245,6 +245,167 @@ export function getStrengthStageIndex(count) {
   return 0;
 }
 
+export function buildTranscendenceChallenge(strength, count = 0, highlights = []) {
+  const safeStrength = strength || STRENGTH_CATALOG[0];
+  const n = Math.max(0, Number(count) || 0);
+  const isBeyond = n >= 20;
+  const stageIdx = getStrengthStageIndex(n);
+  const baseStep = safeStrength.ladder[stageIdx] || safeStrength.ladder[0];
+  const latest = Array.isArray(highlights)
+    ? highlights.find((h) => h && h.strengthId === safeStrength.id)
+    : null;
+
+  if (isBeyond) {
+    return {
+      stageLabel: '突破边界',
+      isBeyond: true,
+      goal: `【超越级 · 第 ${n + 1} 轮】在「${safeStrength.name}」中自定一个此前从未尝试过的高阶命题并独立完成`,
+    };
+  }
+  if (latest && latest.tag === '思路更清晰') {
+    return {
+      stageLabel: baseStep.stage,
+      isBeyond: false,
+      goal: `${baseStep.goal}（顺势提速：尝试用更简洁的步骤完成）`,
+    };
+  }
+  if (latest && latest.tag === '比上次更顺手') {
+    return {
+      stageLabel: baseStep.stage,
+      isBeyond: false,
+      goal: `${baseStep.goal}（顺势加码：主动提高一点难度或增加一个新约束）`,
+    };
+  }
+  if (latest && latest.tag === '有了新创意') {
+    return {
+      stageLabel: baseStep.stage,
+      isBeyond: false,
+      goal: `${baseStep.goal}（顺势放大：把刚冒出的新创意做成可展示的独立成果）`,
+    };
+  }
+  return {
+    stageLabel: baseStep.stage,
+    isBeyond: false,
+    goal: baseStep.goal,
+  };
+}
+
+function exportStrengthCardPng(primary, discovery, strengthProfile) {
+  const canvas = document.createElement('canvas');
+  const dpr = 2;
+  const W = 760;
+  const H = 920;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+  ctx.scale(dpr, dpr);
+
+  // Obsidian ceremonial card background
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#14151a');
+  bg.addColorStop(1, '#0c0d10');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle brass frame
+  ctx.strokeStyle = 'rgba(217, 179, 108, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(24, 24, W - 48, H - 48);
+
+  // Decorative astrolabe rings (top-right corner)
+  ctx.save();
+  ctx.strokeStyle = 'rgba(217, 179, 108, 0.16)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(W - 110, 120, 74, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(W - 110, 120, 52, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+
+  // Header
+  ctx.fillStyle = '#d9b36c';
+  ctx.font = '600 14px ui-monospace, Menlo, Consolas, monospace';
+  ctx.fillText('STUDYGUARD · STRENGTH ARCHIVE', 56, 76);
+
+  const count = (strengthProfile.counts && strengthProfile.counts[primary.id]) || 0;
+  const challenge = buildTranscendenceChallenge(primary, count, strengthProfile.highlights);
+
+  ctx.fillStyle = '#f4f2ec';
+  ctx.font = '700 38px "Microsoft YaHei", "PingFang SC", sans-serif';
+  ctx.fillText(`核心优势 · ${primary.name}`, 56, 134);
+
+  ctx.fillStyle = '#a8a69f';
+  ctx.font = '400 18px "Microsoft YaHei", "PingFang SC", sans-serif';
+  ctx.fillText(`当前阶段：${challenge.stageLabel}  ·  累计专注 ${count} 轮`, 56, 172);
+
+  // Divider
+  ctx.strokeStyle = 'rgba(217, 179, 108, 0.28)';
+  ctx.beginPath(); ctx.moveTo(56, 204); ctx.lineTo(W - 56, 204); ctx.stroke();
+
+  // 6-dimension strength bars
+  ctx.fillStyle = '#d9b36c';
+  ctx.font = '600 16px "Microsoft YaHei", "PingFang SC", sans-serif';
+  ctx.fillText('六维优势能量分布', 56, 246);
+
+  const maxScore = Math.max(1, ...STRENGTH_CATALOG.map((s) => discovery.scores[s.id] || 0));
+  STRENGTH_CATALOG.forEach((s, idx) => {
+    const y = 286 + idx * 46;
+    const sc = discovery.scores[s.id] || 0;
+    const pct = sc > 0 ? Math.max(0.1, sc / maxScore) : 0.04;
+    const isTop = s.id === primary.id;
+    ctx.fillStyle = isTop ? '#f4f2ec' : '#a8a69f';
+    ctx.font = `${isTop ? '700' : '400'} 16px "Microsoft YaHei", sans-serif`;
+    ctx.fillText(s.name, 56, y);
+
+    const barX = 186;
+    const barW = 468;
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(barX, y - 13, barW, 12);
+    ctx.fillStyle = isTop ? '#d9b36c' : 'rgba(217, 179, 108, 0.55)';
+    ctx.fillRect(barX, y - 13, Math.round(barW * pct), 12);
+
+    ctx.fillStyle = '#d9b36c';
+    ctx.font = '600 15px ui-monospace, Menlo, monospace';
+    ctx.fillText(String(sc), barX + barW + 18, y);
+  });
+
+  // Highlights section
+  ctx.fillStyle = '#d9b36c';
+  ctx.font = '600 16px "Microsoft YaHei", "PingFang SC", sans-serif';
+  ctx.fillText('近期高光突破', 56, 596);
+
+  const highlights = Array.isArray(strengthProfile.highlights) ? strengthProfile.highlights.slice(0, 4) : [];
+  if (highlights.length) {
+    highlights.forEach((h, idx) => {
+      const y = 638 + idx * 44;
+      ctx.fillStyle = 'rgba(217, 179, 108, 0.14)';
+      ctx.fillRect(56, y - 22, W - 112, 34);
+      ctx.fillStyle = '#d9b36c';
+      ctx.font = '700 15px "Microsoft YaHei", sans-serif';
+      ctx.fillText(h.tag, 70, y);
+      ctx.fillStyle = '#e5e3dc';
+      ctx.font = '400 15px "Microsoft YaHei", sans-serif';
+      const title = String(h.title || '').slice(0, 28);
+      ctx.fillText(title, 190, y);
+    });
+  } else {
+    ctx.fillStyle = '#8b8a92';
+    ctx.font = '400 15px "Microsoft YaHei", sans-serif';
+    ctx.fillText('持续专注并点选突破标签，记录你的每一次进阶证据。', 56, 642);
+  }
+
+  // Footer
+  const today = new Date().toISOString().slice(0, 10);
+  ctx.fillStyle = '#8b8a92';
+  ctx.font = '400 13px ui-monospace, Menlo, monospace';
+  ctx.fillText(`GENERATED ${today} · FOCUS & STRENGTHS`, 56, H - 52);
+
+  const link = document.createElement('a');
+  link.download = `StudyGuard-优势名片-${today}.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+  return true;
+}
+
 function escText(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -342,6 +503,8 @@ export function initSimpleMode() {
   let qrModal = null; // { loading, uri, configured, copied }
   let archiveModalOpen = false;
   let microStepsState = null; // { strengthId, loading, steps: [{ text, done }] }
+  let breakUntilMs = 0;
+  let breakTotalSec = 0;
   let lastDashboard = null;
   let tickTimer = null;
   let undoTimer = null;
@@ -429,8 +592,7 @@ export function initSimpleMode() {
   async function buildMicroStepsForCurrent(strength) {
     if (!strength) return;
     const count = strengthProfile.counts[strength.id] || 0;
-    const stageIdx = getStrengthStageIndex(count);
-    const step = strength.ladder[stageIdx] || strength.ladder[0];
+    const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights);
     microStepsState = { strengthId: strength.id, loading: true, steps: [] };
     render();
 
@@ -438,7 +600,7 @@ export function initSimpleMode() {
     try {
       const res = await apiJson('/api/growth/ai/decompose', {
         method: 'POST',
-        body: JSON.stringify({ goal: `${strength.name}：${step.goal}` }),
+        body: JSON.stringify({ goal: `${strength.name}：${challenge.goal}` }),
       });
       const aiSteps = res && res.ok && Array.isArray(res.steps)
         ? res.steps.map((x) => (typeof x === 'string' ? x : (x && (x.title || x.step || x.text)))).filter(Boolean).slice(0, 3)
@@ -615,13 +777,12 @@ export function initSimpleMode() {
 
   async function acceptStrengthChallenge(strength) {
     const count = strengthProfile.counts[strength.id] || 0;
-    const stageIdx = getStrengthStageIndex(count);
-    const step = strength.ladder[stageIdx] || strength.ladder[0];
+    const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights);
     const created = await apiJson('/api/growth/quests', {
       method: 'POST',
       body: JSON.stringify({
         kind: 'main',
-        title: `【${strength.name}】${step.goal}`,
+        title: `【${strength.name}】${challenge.goal}`,
         estMin: selectedMinutes,
         rewardMin: 15,
         rewardExp: 40,
@@ -673,17 +834,48 @@ export function initSimpleMode() {
     render();
   }
 
+  function startBreakTimer(minutes = 5) {
+    breakTotalSec = Math.max(60, minutes * 60);
+    breakUntilMs = Date.now() + breakTotalSec * 1000;
+    render();
+  }
+
+  function stopBreakTimer() {
+    breakUntilMs = 0;
+    breakTotalSec = 0;
+    render();
+  }
+
   function syncCountdownTimer() {
     if (tickTimer) {
       clearInterval(tickTimer);
       tickTimer = null;
     }
     const sess = getActiveSessionInfo(lastDashboard);
-    if (mode === 'simple' && sess) {
+    const onBreak = breakUntilMs > Date.now();
+    if (mode === 'simple' && (sess || onBreak)) {
       tickTimer = setInterval(() => {
         if (mode !== 'simple') {
           clearInterval(tickTimer);
           tickTimer = null;
+          return;
+        }
+        if (breakUntilMs > 0) {
+          const left = Math.max(0, Math.ceil((breakUntilMs - Date.now()) / 1000));
+          const timerEl = root.querySelector('#simpleBreakCountdown');
+          const barEl = root.querySelector('#simpleBreakFill');
+          if (left <= 0) {
+            breakUntilMs = 0;
+            playGentleChime();
+            if (voiceOn) speakNotice('休息结束，随时可以开始下一轮专注。');
+            render();
+            return;
+          }
+          if (timerEl) timerEl.textContent = formatMMSS(left);
+          if (barEl && breakTotalSec > 0) {
+            const pct = Math.min(100, Math.round(((breakTotalSec - left) / breakTotalSec) * 100));
+            barEl.style.width = `${pct}%`;
+          }
           return;
         }
         const live = getActiveSessionInfo(lastDashboard);
@@ -776,7 +968,7 @@ export function initSimpleMode() {
     const highlights = Array.isArray(strengthProfile.highlights) ? strengthProfile.highlights.slice(0, 6) : [];
     const primary = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
     const pCount = strengthProfile.counts[primary.id] || 0;
-    const pStage = primary.ladder[getStrengthStageIndex(pCount)] || primary.ladder[0];
+    const pChallenge = buildTranscendenceChallenge(primary, pCount, strengthProfile.highlights);
     return `
       <div class="simple-modal-backdrop" data-simple-act="close-archive">
         <div class="simple-modal-card simple-archive-card" role="dialog" aria-modal="true" aria-label="优势成长档案">
@@ -802,8 +994,8 @@ export function initSimpleMode() {
           </div>
           <div class="simple-challenge-box">
             <div class="simple-challenge-text">
-              <span class="simple-challenge-tag">当前优势超越建议 · ${escText(primary.name)}（${escText(pStage.stage)}）</span>
-              <strong>${escText(pStage.goal)}</strong>
+              <span class="simple-challenge-tag">当前优势超越建议 · ${escText(primary.name)}（${escText(pChallenge.stageLabel)}）</span>
+              <strong>${escText(pChallenge.goal)}</strong>
             </div>
             <button type="button" class="simple-btn-accent" data-simple-act="archive-challenge">立刻挑战</button>
           </div>
@@ -813,6 +1005,10 @@ export function initSimpleMode() {
               const st = STRENGTH_CATALOG.find((x) => x.id === h.strengthId);
               return `<div class="simple-hl-item"><strong>${escText(h.tag)}</strong><span>${escText(h.title)}${st ? ` · ${escText(st.name)}` : ''}</span></div>`;
             }).join('') : '<div class="simple-empty">完成任意一项专注后，点一下突破标签，你的高光证据就会沉淀在这里。</div>'}
+          </div>
+          <div class="simple-hero-actions">
+            <button type="button" class="simple-btn-soft" data-simple-act="export-archive-card">导出成长名片 PNG</button>
+            <button type="button" class="simple-btn-primary" data-simple-act="close-archive">关闭</button>
           </div>
         </div>
       </div>`;
@@ -878,7 +1074,23 @@ export function initSimpleMode() {
     }
 
     let heroHtml = '';
-    if (activeSess) {
+    const onBreak = breakUntilMs > Date.now();
+    if (onBreak) {
+      const leftSec = Math.max(0, Math.ceil((breakUntilMs - Date.now()) / 1000));
+      const bPct = breakTotalSec > 0 ? Math.min(100, Math.round(((breakTotalSec - leftSec) / breakTotalSec) * 100)) : 0;
+      heroHtml = `
+        <div class="simple-hero is-break">
+          <div class="simple-status-badge running">● 安心休息中</div>
+          <h2 class="simple-hero-title">离开屏幕活动一下，恢复状态</h2>
+          <div class="simple-countdown" id="simpleBreakCountdown">${formatMMSS(leftSec)}</div>
+          <div class="simple-progress-track">
+            <div class="simple-progress-fill" id="simpleBreakFill" style="width:${bPct}%"></div>
+          </div>
+          <div class="simple-hero-actions">
+            <button type="button" class="simple-btn-primary" data-simple-act="stop-break">结束休息，回到专注</button>
+          </div>
+        </div>`;
+    } else if (activeSess) {
       heroHtml = `
         <div class="simple-hero is-running">
           <div class="simple-status-badge running">● 专注进行中</div>
@@ -950,7 +1162,7 @@ export function initSimpleMode() {
     } else {
       const count = strengthProfile.counts[strength.id] || 0;
       const stageIdx = getStrengthStageIndex(count);
-      const step = strength.ladder[stageIdx] || strength.ladder[0];
+      const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights);
       const hiddenSpark = discovery.topDiscovered && discovery.topDiscovered.id !== strength.id
         ? discovery.topDiscovered
         : (discovery.secondDiscovered && discovery.secondDiscovered.id !== strength.id ? discovery.secondDiscovered : null);
@@ -960,8 +1172,8 @@ export function initSimpleMode() {
             <div class="simple-strength-active-head">
               ${renderStrengthIconSvg(strength.id, true)}
               <div>
-                <h3>核心优势：${escText(strength.name)}</h3>
-                <p class="simple-card-sub">已累计专注 ${count} 轮 · 当前处于「${escText(step.stage)}」阶段</p>
+                <h3>核心优势：${escText(strength.name)}${challenge.isBeyond ? ' <span class="simple-auto-tag">★ 突破边界</span>' : ''}</h3>
+                <p class="simple-card-sub">已累计专注 ${count} 轮 · 当前处于「${escText(challenge.stageLabel)}」阶段</p>
               </div>
             </div>
             <div class="simple-head-links">
@@ -980,7 +1192,7 @@ export function initSimpleMode() {
           <div class="simple-challenge-box">
             <div class="simple-challenge-text">
               <span class="simple-challenge-tag">下一阶段进阶练习</span>
-              <strong>${escText(step.goal)}</strong>
+              <strong>${escText(challenge.goal)}</strong>
             </div>
             <div class="simple-challenge-btns">
               <button type="button" class="simple-btn-soft" data-simple-act="decompose-challenge">拆成 3 小步</button>
@@ -1064,7 +1276,7 @@ export function initSimpleMode() {
           <span class="simple-brand-sub">专注与优势</span>
         </div>
         <div class="simple-topbar-actions">
-          <span class="simple-play-pill" title="完成专注即可持续累积自由时间">自由时间 <strong>${remainMin}</strong> 分钟</span>
+          <button type="button" class="simple-play-pill" data-simple-act="start-break-5" title="点击开始 5 分钟安心休息倒计时">自由时间 <strong>${remainMin}</strong> 分钟 · 休 5 分</button>
           <button type="button" class="simple-icon-btn" data-simple-act="open-qr" title="手机扫码一键连接">连手机</button>
           <button type="button" class="simple-icon-btn ${voiceOn ? 'active' : ''}" data-simple-act="toggle-voice" title="完成事项时语音播报反馈">${voiceOn ? '🔊 语音开' : '🔇 语音关'}</button>
           <button type="button" class="simple-icon-btn" data-simple-act="toggle-theme" title="切换明暗护眼主题">☀/🌙</button>
@@ -1235,6 +1447,14 @@ export function initSimpleMode() {
     } else if (act === 'cancel-pick') {
       pickingStrength = false;
       render();
+    } else if (act === 'start-break-5') {
+      startBreakTimer(5);
+    } else if (act === 'stop-break') {
+      stopBreakTimer();
+    } else if (act === 'export-archive-card') {
+      const discovery = analyzeRealStrengths(lastDashboard, strengthProfile);
+      const primary = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
+      exportStrengthCardPng(primary, discovery, strengthProfile);
     } else if (act === 'open-archive') {
       archiveModalOpen = true;
       render();

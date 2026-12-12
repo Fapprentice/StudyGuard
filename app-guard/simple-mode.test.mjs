@@ -5,6 +5,7 @@ import {
   analyzeRealStrengths,
   getStrengthStageIndex,
   getMicroStepsForStrength,
+  buildTranscendenceChallenge,
 } from './ui-modules/simple-mode.mjs';
 
 test('simple-mode: STRENGTH_CATALOG defines 6 all-ages strengths with 4-stage ladders', () => {
@@ -37,4 +38,20 @@ test('simple-mode: getStrengthStageIndex advances cleanly across 4 mastery stage
   assert.equal(getStrengthStageIndex(2), 1);
   assert.equal(getStrengthStageIndex(6), 2);
   assert.equal(getStrengthStageIndex(12), 3);
+});
+
+test('simple-mode: buildTranscendenceChallenge adapts to recent highlights and unlocks beyond-ceiling stage', () => {
+  const create = STRENGTH_CATALOG.find((s) => s.id === 'create');
+  const base = buildTranscendenceChallenge(create, 0, []);
+  assert.equal(base.stageLabel, '萌芽');
+  assert.equal(base.isBeyond, false);
+
+  const stretched = buildTranscendenceChallenge(create, 3, [{ strengthId: 'create', tag: '比上次更顺手' }]);
+  assert.equal(stretched.stageLabel, '拿手');
+  assert.match(stretched.goal, /顺势加码/);
+
+  const beyond = buildTranscendenceChallenge(create, 20, []);
+  assert.equal(beyond.stageLabel, '突破边界');
+  assert.equal(beyond.isBeyond, true);
+  assert.match(beyond.goal, /第 21 轮/);
 });
