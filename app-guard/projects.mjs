@@ -221,6 +221,55 @@ export function createProjectStore({ dataDir, stateDb = null, nowFn = () => new 
     return { ok: true, filename: `project-${proj.id}.md`, markdown: lines.join('\n') };
   }
 
+  // StudyGuard 4.9 · 自主项目教练：分析里程碑推进、独立产出与 AI 辅助缺口、卡点与下一步最小行动
+  function analyzeProjectCoaching(projectId, { artifacts = [], frictionTags = [] } = {}) {
+    const pid = typeof projectId === 'string' ? projectId.trim() : '';
+    if (!pid) throw new TypeError('projectId is required');
+    const proj = state.projects.find((p) => p.id === pid);
+    if (!proj) return { ok: false, error: 'project not found' };
+    const milestones = Array.isArray(proj.milestones) ? proj.milestones : [];
+    const doneMs = milestones.filter((m) => m.status === 'done').length;
+    const activeMs = milestones.find((m) => m.status === 'active') || milestones.find((m) => m.status === 'pending') || null;
+    const linkedIds = new Set(proj.artifactIds || []);
+    const linkedArts = (Array.isArray(artifacts) ? artifacts : []).filter((a) => a && (linkedIds.has(a.id) || a.projectId === pid) && a.status === 'verified');
+    const independentCount = linkedArts.filter((a) => (a.capabilityProof && a.capabilityProof.independentVerified) || (a.assistanceLevel || 'independent') === 'independent').length;
+    const aiAssistedCount = linkedArts.filter((a) => a.assistanceLevel === 'ai_collab' || a.assistanceLevel === 'ai_generated').length;
+    const stuckNotes = (Array.isArray(frictionTags) ? frictionTags : [])
+      .filter((f) => f && f.tag === 'stuck' && (linkedIds.has(f.artifactId) || f.projectId === pid))
+      .slice(-5)
+      .map((f) => f.note || f.label);
+
+    const gaps = [];
+    if (proj.contextCheckpoint && proj.contextCheckpoint.currentBlocker) {
+      gaps.push({ kind: 'blocker', summary: `当前卡点未清零：${proj.contextCheckpoint.currentBlocker}` });
+    }
+    if (aiAssistedCount > 0 && independentCount < aiAssistedCount) {
+      gaps.push({ kind: 'independence_gap', summary: `已有 ${aiAssistedCount} 项 AI 辅助产出，建议安排 1 轮脱离 AI 独立复现验证` });
+    }
+    if (linkedArts.length === 0) {
+      gaps.push({ kind: 'no_artifact', summary: '项目尚无已验证的真实成果，建议先做出最小可运行版本' });
+    }
+    const nextCoachAction = {
+      projectId: proj.id,
+      milestoneId: activeMs ? activeMs.id : '',
+      title: (proj.contextCheckpoint && proj.contextCheckpoint.currentBlocker)
+        ? `拆解卡点：${proj.contextCheckpoint.currentBlocker}`
+        : ((proj.contextCheckpoint && proj.contextCheckpoint.nextConcreteStep) || (activeMs && activeMs.title) || `推进「${proj.title}」`),
+      durationMin: stuckNotes.length >= 2 ? 15 : 25,
+      reason: gaps.length ? gaps[0].summary : `里程碑进度 ${doneMs}/${milestones.length}，节奏稳定，可独立推进下一阶段`,
+    };
+    return {
+      ok: true,
+      projectId: proj.id,
+      title: proj.title,
+      progress: { done: doneMs, total: milestones.length, pct: milestones.length ? Math.round((doneMs / milestones.length) * 100) : 0 },
+      artifactSummary: { total: linkedArts.length, independentCount, aiAssistedCount },
+      stuckNotes,
+      gaps,
+      nextCoachAction,
+    };
+  }
+
   function reload() {
     state = loadState();
     return listProjects();
@@ -234,6 +283,7 @@ export function createProjectStore({ dataDir, stateDb = null, nowFn = () => new 
     listProjects,
     getActiveResumeContext,
     exportProjectMarkdown,
+    analyzeProjectCoaching,
     reload,
     filePath,
   };

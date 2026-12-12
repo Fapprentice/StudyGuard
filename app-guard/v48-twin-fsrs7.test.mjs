@@ -151,6 +151,13 @@ test('4.8-B: completeRecall records real FSRS-6 vs FSRS-7 shadow logs & Digital 
     const fsrsRes = await callGet('/api/growth/fsrs-shadow');
     assert.equal(fsrsRes.status, 200);
     assert.equal(fsrsRes.body.sampleCount, 1);
+
+    // 4.9 Project coach gap analysis route
+    const coachRes = await callGet(`/api/projects/coach?id=${encodeURIComponent(proj.project.id)}`);
+    assert.equal(coachRes.status, 200);
+    assert.equal(coachRes.body.ok, true);
+    assert.ok(coachRes.body.gaps.some((g) => g.kind === 'blocker'));
+    assert.match(coachRes.body.nextCoachAction.title, /Room 数据库迁移脚本报错/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

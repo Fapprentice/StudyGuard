@@ -468,6 +468,8 @@ export function initSimpleMode() {
   let projectsState = { projects: [], activeResume: null }; // 4.4 real-world projects
   let memoryState = { items: [], neverRecordTopics: [] }; // 4.3 five-category long-term memory
   let companionBrief = null; // 5.0 unified companion partner brief
+  let twinState = null; // 4.8 personal growth digital twin
+  let evalSummary = null; // 4.6 local AI self-eval summary
   let companionChat = []; // 5.0 AI partner conversation history
   let companionSending = false;
   let discoverResult = null; // 5.0 3-question direction discovery result
@@ -1497,11 +1499,58 @@ export function initSimpleMode() {
     const realCount = (qCounts.output || 0) + (qCounts.mastery || 0) + (qCounts.transfer || 0);
     const autoStageLabel = (autonomyState && autonomyState.stage && autonomyState.stage.label) || autonomy.label;
 
+    const twinEnergy = twinState && twinState.energyState;
+    const twinCap = twinState && twinState.capabilityState;
+    const dueDelayed = (twinCap && Array.isArray(twinCap.pendingDelayedChecks) ? twinCap.pendingDelayedChecks : []).slice(0, 2);
+    const todayCockpitHtml = (twinEnergy || twinCap) ? `
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>个人成长驾驶舱</h3>
+            <p class="simple-card-sub">${escText((twinEnergy && twinEnergy.evidence && twinEnergy.evidence[0]) || '基于近期真实产出与行为节律')}</p>
+          </div>
+        </div>
+        <div class="simple-metric-grid">
+          <div class="simple-metric-cell"><strong>${twinEnergy ? `${twinEnergy.score}%` : '--'}</strong><span>今日精力</span></div>
+          <div class="simple-metric-cell"><strong>${twinCap ? twinCap.independentCount : realCount}</strong><span>独立能力</span></div>
+          <div class="simple-metric-cell"><strong>${twinCap ? twinCap.crossSceneCount : 0}</strong><span>跨场景验证</span></div>
+          <div class="simple-metric-cell"><strong>${twinCap ? twinCap.aiAssistedCount : 0}</strong><span>待独立复测</span></div>
+        </div>
+        ${dueDelayed.length ? `
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;">
+            ${dueDelayed.map((d) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+                <span>第 ${d.intervalDay} 天延迟复测：<strong>${escText(d.title)}</strong></span>
+                <button type="button" class="simple-btn-soft" data-delayed-pass="${escText(d.artifactId)}" data-delayed-day="${d.intervalDay}">✓ 独立通过</button>
+              </div>
+            `).join('')}
+          </div>` : ''}
+      </div>` : '';
+
     const todayFooterHtml = `
+      ${todayCockpitHtml}
       <div class="simple-footer-summary">
         近 30 天真实产出/掌握/迁移 <strong>${realCount}</strong> 项 · 当前自主阶段：<strong>${escText(autoStageLabel)}</strong>
         · <button type="button" class="simple-link-btn" data-simple-act="toggle-rest-day">${restDayActive ? '已开启今日静默休息（点击取消）' : '今天想休息'}</button>
       </div>`;
+
+    const evalCausal = evalSummary && evalSummary.causalLift && evalSummary.causalLift.overall;
+    const fsrsShadow = twinState && twinState.fsrsShadow;
+    const evalCardHtml = evalSummary ? `
+      <div class="simple-card">
+        <div class="simple-card-head">
+          <div>
+            <h3>AI 自评测与因果校准（4.6 / 4.8）</h3>
+            <p class="simple-card-sub">${escText((evalCausal && evalCausal.verdict) || '对照样本积累中')} · ${escText((fsrsShadow && fsrsShadow.verdict) || 'FSRS-7 Shadow 采样中')}</p>
+          </div>
+        </div>
+        <div class="simple-metric-grid">
+          <div class="simple-metric-cell"><strong>${evalCausal && evalCausal.netLift != null ? `${Math.round(evalCausal.netLift * 100)}%` : '--'}</strong><span>干预净增益</span></div>
+          <div class="simple-metric-cell"><strong>${fsrsShadow ? fsrsShadow.sampleCount : 0}</strong><span>FSRS 样本</span></div>
+          <div class="simple-metric-cell"><strong>${evalSummary.safety ? `${Math.round(evalSummary.safety.revokeRate * 100)}%` : '0%'}</strong><span>撤销率</span></div>
+          <div class="simple-metric-cell"><strong>${evalSummary.inference ? `${evalSummary.inference.avgMs}ms` : '0ms'}</strong><span>平均推理</span></div>
+        </div>
+      </div>` : '';
 
     const wr = companionBrief && companionBrief.weeklyReview;
     const weeklyReviewHtml = wr ? `
@@ -1521,6 +1570,7 @@ export function initSimpleMode() {
 
     const growthTabHtml = `
       ${weeklyReviewHtml}
+      ${evalCardHtml}
       <div class="simple-card">
         <div class="simple-card-head">
           <div>
@@ -1914,6 +1964,17 @@ export function initSimpleMode() {
       return;
     }
 
+    const delayedPassId = target.getAttribute('data-delayed-pass');
+    if (delayedPassId) {
+      const intervalDay = Number(target.getAttribute('data-delayed-day')) || 1;
+      await apiJson('/api/growth/capabilities/check', {
+        method: 'POST',
+        body: JSON.stringify({ artifactId: delayedPassId, intervalDay, passed: true, assistanceLevel: 'independent' }),
+      });
+      await loadAndRender();
+      return;
+    }
+
     const dismissCue = target.getAttribute('data-dismiss-cue');
     if (dismissCue) {
       dismissedProactiveKind = dismissCue;
@@ -2290,7 +2351,7 @@ export function initSimpleMode() {
 
   async function loadAndRender() {
     try {
-      const [dash, pr, fr, qs, au, pj, mm, sp, cb, ch] = await Promise.all([
+      const [dash, pr, fr, qs, au, pj, mm, sp, cb, ch, tw, ev] = await Promise.all([
         apiJson('/api/growth/dashboard'),
         apiJson('/api/proactive/state').catch((err) => {
           console.warn('[SimpleMode] proactive state skipped:', err.message);
@@ -2328,7 +2389,17 @@ export function initSimpleMode() {
           console.warn('[SimpleMode] companion chat history skipped:', err.message);
           return null;
         }),
+        apiJson('/api/twin/state').catch((err) => {
+          console.warn('[SimpleMode] twin state skipped:', err.message);
+          return null;
+        }),
+        apiJson('/api/eval/summary').catch((err) => {
+          console.warn('[SimpleMode] eval summary skipped:', err.message);
+          return null;
+        }),
       ]);
+      if (tw && tw.ok) twinState = tw;
+      if (ev && ev.ok) evalSummary = ev;
       if (qs && qs.ok) qualitySummary = qs;
       if (au && au.ok) {
         autonomyState = au;

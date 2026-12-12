@@ -344,6 +344,17 @@ export async function handleGrowthRoutes(req, res, {
       if (url === '/api/projects' && req.method === 'GET') {
         return sendJson(res, 200, { ...PROJECTS.listProjects(), activeResume: PROJECTS.getActiveResumeContext() }, cors);
       }
+      if (url.split('?')[0] === '/api/projects/coach' && req.method === 'GET') {
+        const parsed = new URL(req.url || url, 'http://127.0.0.1');
+        const pid = String(parsed.searchParams.get('id') || '').trim();
+        if (!pid) return sendJson(res, 400, { ok: false, error: 'id is required' }, cors);
+        const q = GROWTH.loadQuests();
+        const coached = PROJECTS.analyzeProjectCoaching(pid, {
+          artifacts: q.artifacts || [],
+          frictionTags: q.frictionTags || [],
+        });
+        return sendJson(res, coached.ok ? 200 : 404, coached, cors);
+      }
       if (url.split('?')[0] === '/api/projects/export' && req.method === 'GET') {
         const parsed = new URL(req.url, 'http://127.0.0.1');
         const pid = String(parsed.searchParams.get('id') || '').trim();
