@@ -248,14 +248,40 @@ function detectSubNiche(strength, texts) {
   return bestName;
 }
 
+export function timeDecayWeight(isoDate, nowMs = Date.now(), halfLifeDays = 30) {
+  if (!isoDate) return 1.0;
+  const ts = typeof isoDate === 'number' ? isoDate : Date.parse(String(isoDate));
+  if (!Number.isFinite(ts)) return 1.0;
+  const ageDays = Math.max(0, (nowMs - ts) / 86_400_000);
+  const decay = 0.5 ** (ageDays / Math.max(1, halfLifeDays));
+  return Math.max(0.2, Math.round(decay * 1000) / 1000);
+}
+
+export function resolveStrengthFrontier(strength, frontierOverrides) {
+  const base = (strength && strength.frontier) || {
+    era: CURRENT_ERA_VERSION,
+    direction: '',
+    why: '',
+    stretchPrompt: '',
+  };
+  const custom = frontierOverrides && strength && frontierOverrides[strength.id];
+  if (!custom || typeof custom !== 'object') return base;
+  return {
+    era: typeof custom.era === 'string' && custom.era.trim() ? custom.era.trim() : base.era,
+    direction: typeof custom.direction === 'string' && custom.direction.trim() ? custom.direction.trim() : base.direction,
+    why: typeof custom.why === 'string' && custom.why.trim() ? custom.why.trim() : base.why,
+    stretchPrompt: typeof custom.stretchPrompt === 'string' && custom.stretchPrompt.trim() ? custom.stretchPrompt.trim() : base.stretchPrompt,
+  };
+}
+
 /**
- * Three-signal strength discovery:
- * 1) Behavioral flow investment (completed artifacts, duration weight)
- * 2) Subjective flow vs. duty signal (忘我投入 +3.5, 突破进步 +2.5, 例行应付 -1.8)
+ * Three-signal strength discovery with 30-day exponential time-decay:
+ * 1) Behavioral flow investment (completed artifacts, duration weight * time decay)
+ * 2) Subjective flow vs. duty signal (忘我投入 +3.5, 突破进步 +2.5, 例行应付 -1.8, time-decayed)
  * 3) Self-initiated practice rounds
  * Explicitly separates high-frequency drudgery/duty from genuine talent!
  */
-export function analyzeRealStrengths(dash, strengthProfile) {
+export function analyzeRealStrengths(dash, strengthProfile, nowMs = Date.now()) {
   const scores = {};
   const dutyPenalty = {};
   const matchedTexts = {};
@@ -265,15 +291,16 @@ export function analyzeRealStrengths(dash, strengthProfile) {
     matchedTexts[s.id] = [];
   }
 
-  // Signal 1: Recent completed artifacts weighted by real duration (deep flow > quick chore)
+  // Signal 1: Recent completed artifacts weighted by real duration + 30-day time decay
   const arts = (dash && dash.recentArtifacts) || [];
   for (const a of arts) {
     const text = `${(a && a.title) || ''} ${(a && a.note) || ''}`.trim();
     if (!text) continue;
     const durMin = Number((a && (a.durationMin || a.minutes || a.estMin)) || 15);
     const flowWeight = durMin >= 30 ? 2.0 : (durMin >= 20 ? 1.5 : 1.0);
+    const recency = timeDecayWeight(a && (a.at || a.completedAt || a.createdAt), nowMs);
     for (const id of matchStrengthIds(text)) {
-      scores[id] += flowWeight;
+      scores[id] += flowWeight * recency;
       matchedTexts[id].push(text);
     }
   }
@@ -290,18 +317,19 @@ export function analyzeRealStrengths(dash, strengthProfile) {
     }
   }
 
-  // Signal 2: Subjective flow vs. duty reflection tags (crucial anti-drudgery filter!)
+  // Signal 2: Subjective flow vs. duty reflection tags (crucial anti-drudgery filter + time decay!)
   const highlights = (strengthProfile && Array.isArray(strengthProfile.highlights)) ? strengthProfile.highlights : [];
   for (const h of highlights) {
     if (!h) continue;
     const weight = FLOW_FEEDBACK_WEIGHTS[h.tag];
     if (typeof weight !== 'number') continue;
+    const recency = timeDecayWeight(h.at, nowMs);
     const targetIds = h.strengthId && scores[h.strengthId] != null
       ? [h.strengthId]
       : matchStrengthIds(h.title || '');
     for (const id of targetIds) {
-      scores[id] += weight;
-      if (weight < 0) dutyPenalty[id] += Math.abs(weight);
+      scores[id] += weight * recency;
+      if (weight < 0) dutyPenalty[id] += Math.abs(weight * recency);
       if (h.title) matchedTexts[id].push(String(h.title));
     }
   }
@@ -340,8 +368,9 @@ export function analyzeRealStrengths(dash, strengthProfile) {
   };
 }
 
-export function buildTranscendenceChallenge(strength, count = 0, highlights = [], recentArtifacts = []) {
+export function buildTranscendenceChallenge(strength, count = 0, highlights = [], recentArtifacts = [], frontierOverrides = null) {
   const safeStrength = strength || STRENGTH_CATALOG[0];
+  const frontier = resolveStrengthFrontier(safeStrength, frontierOverrides);
   const n = Math.max(0, Number(count) || 0);
   const isBeyond = n >= 20;
   const stageIdx = getStrengthStageIndex(n);
@@ -360,23 +389,23 @@ export function buildTranscendenceChallenge(strength, count = 0, highlights = []
     return {
       stageLabel: '突破边界',
       isBeyond: true,
-      frontier: safeStrength.frontier,
-      goal: `【超越级 · 第 ${n + 1} 轮】${anchorPrefix}结合「${safeStrength.frontier.direction}」，自定一个高阶命题并独立完成`,
+      frontier,
+      goal: `【超越级 · 第 ${n + 1} 轮】${anchorPrefix}结合「${frontier.direction}」，自定一个高阶命题并独立完成`,
     };
   }
   if (latest && (latest.tag === '忘我投入' || latest.tag === '有了新创意')) {
     return {
       stageLabel: baseStep.stage,
       isBeyond: false,
-      frontier: safeStrength.frontier,
-      goal: `${anchorPrefix}${baseStep.goal}（${safeStrength.frontier.stretchPrompt}）`,
+      frontier,
+      goal: `${anchorPrefix}${baseStep.goal}（${frontier.stretchPrompt}）`,
     };
   }
   if (latest && (latest.tag === '突破进步' || latest.tag === '比上次更顺手')) {
     return {
       stageLabel: baseStep.stage,
       isBeyond: false,
-      frontier: safeStrength.frontier,
+      frontier,
       goal: `${anchorPrefix}${baseStep.goal}（顺势加码：主动提高一点难度或增加一个新约束）`,
     };
   }
@@ -384,14 +413,14 @@ export function buildTranscendenceChallenge(strength, count = 0, highlights = []
     return {
       stageLabel: baseStep.stage,
       isBeyond: false,
-      frontier: safeStrength.frontier,
+      frontier,
       goal: `${anchorPrefix}${baseStep.goal}（顺势提速：尝试用更简洁的步骤完成）`,
     };
   }
   return {
     stageLabel: baseStep.stage,
     isBeyond: false,
-    frontier: safeStrength.frontier,
+    frontier,
     goal: `${anchorPrefix}${baseStep.goal}`,
   };
 }

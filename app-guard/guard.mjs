@@ -89,6 +89,7 @@ import { createGrowthEngine, isSubstantiveNote } from './growth.mjs';
 import { openStateDb } from './state-db.mjs';
 // StudyGuard 4.0 主动智能决策引擎（可打断性门控 + 隐式反馈闭环 + Sleep-Time 记忆整合 + 跨端联合推理）
 import { createProactiveEngine } from './proactive-engine.mjs';
+import { createStrengthFrontierStore } from './strength-frontier.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -496,6 +497,10 @@ const PROACTIVE = createProactiveEngine({
   dataDir: DATA_DIR,
   stateDb: STATE_DB,
   log: (...a) => log(...a),
+});
+const STRENGTH_FRONTIER = createStrengthFrontierStore({
+  dataDir: DATA_DIR,
+  ttlDays: 30,
 });
 const LEARNING_PATH = createLearningPath(DATA_DIR);
 
@@ -5878,6 +5883,30 @@ function startUi(port) {
         pairUri,
       }));
     }
+    if (url === '/api/growth/strength-frontier' && req.method === 'GET') {
+      const state = STRENGTH_FRONTIER.getState();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+      return res.end(JSON.stringify({ ok: true, state }));
+    }
+
+    if (url === '/api/growth/strength-frontier/refresh' && req.method === 'POST') {
+      if (!originOk(req, port)) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+        return res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' }));
+      }
+      const body = await readBody(req).catch((err) => {
+        log('GUARD-WARN', '', (err && err.message) || String(err));
+        return {};
+      });
+      const dash = GROWTH.getDashboard({});
+      const result = await STRENGTH_FRONTIER.refresh({
+        recentArtifacts: (dash && dash.recentArtifacts) || [],
+        force: Boolean(body && body.force),
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+      return res.end(JSON.stringify(result));
+    }
+
     if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
     if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH, MIJIA, MOBILE, LEARNING_PATH, EVOLUTION, SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext, isSubstantiveNote, log })) return;
 

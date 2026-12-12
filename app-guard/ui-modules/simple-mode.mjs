@@ -7,6 +7,8 @@ import {
   getStrengthStageIndex,
   getAutonomyMode,
   detectStagePromotion,
+  timeDecayWeight,
+  resolveStrengthFrontier,
   analyzeRealStrengths,
   buildTranscendenceChallenge,
 } from './strength-engine.mjs';
@@ -19,6 +21,8 @@ export {
   getStrengthStageIndex,
   getAutonomyMode,
   detectStagePromotion,
+  timeDecayWeight,
+  resolveStrengthFrontier,
   analyzeRealStrengths,
   buildTranscendenceChallenge,
 };
@@ -381,6 +385,8 @@ export function initSimpleMode() {
   let breakTotalSec = 0;
   let lastDashboard = null;
   let lastProactive = null;
+  let frontierState = null; // persisted era-frontier pack from /api/growth/strength-frontier
+  let frontierRefreshing = false;
   let dismissedProactiveKind = '';
   let justFinishedRound = null; // { title, rewardMin } — consent-first break offer
   let autoSettlingQuestId = null;
@@ -920,22 +926,28 @@ export function initSimpleMode() {
     const highlights = Array.isArray(strengthProfile.highlights) ? strengthProfile.highlights.slice(0, 6) : [];
     const primary = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
     const pCount = strengthProfile.counts[primary.id] || 0;
-    const pChallenge = buildTranscendenceChallenge(primary, pCount, strengthProfile.highlights, (lastDashboard && lastDashboard.recentArtifacts) || []);
+    const frontierDirs = frontierState && frontierState.directions ? frontierState.directions : null;
+    const pFrontier = resolveStrengthFrontier(primary, frontierDirs);
+    const pChallenge = buildTranscendenceChallenge(primary, pCount, strengthProfile.highlights, (lastDashboard && lastDashboard.recentArtifacts) || [], frontierDirs);
     const pSub = (discovery.subNiches && discovery.subNiches[primary.id]) || '';
+    const updatedDay = frontierState && frontierState.updatedAt ? String(frontierState.updatedAt).slice(0, 10) : '';
     return `
       <div class="simple-modal-backdrop" data-simple-act="close-archive">
         <div class="simple-modal-card simple-archive-card" role="dialog" aria-modal="true" aria-label="优势成长档案">
           <div class="simple-card-head">
             <div>
               <h3>优势成长档案 · ${escText(discovery.confidence || '初步发现')}</h3>
-              <p class="simple-card-sub">融合真实专注投入与体感信号（已过滤例行应付任务）${pSub ? ` · 细分专长：${escText(pSub)}` : ''}</p>
+              <p class="simple-card-sub">30 天衰减加权 + 真实体感校准（已过滤例行应付）${pSub ? ` · 细分专长：${escText(pSub)}` : ''}</p>
             </div>
             <button type="button" class="simple-link-btn" data-simple-act="close-archive">关闭</button>
           </div>
           <div class="simple-frontier-box">
-            <span class="simple-challenge-tag">${escText(primary.frontier.era)} · 时代前沿方向</span>
-            <strong>${escText(primary.frontier.direction)}</strong>
-            <p>${escText(primary.frontier.why)}</p>
+            <div class="simple-card-head">
+              <span class="simple-challenge-tag">${escText(pFrontier.era)} · 时代前沿方向${updatedDay ? `（${escText(updatedDay)}）` : ''}</span>
+              <button type="button" class="simple-link-btn" data-simple-act="refresh-frontier">${frontierRefreshing ? '更新中…' : '刷新前沿'}</button>
+            </div>
+            <strong>${escText(pFrontier.direction)}</strong>
+            <p>${escText(pFrontier.why)}</p>
           </div>
           <div class="simple-archive-bars">
             ${STRENGTH_CATALOG.map((s) => {
@@ -1198,7 +1210,9 @@ export function initSimpleMode() {
     } else {
       const count = strengthProfile.counts[strength.id] || 0;
       const stageIdx = getStrengthStageIndex(count);
-      const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights, (dash && dash.recentArtifacts) || []);
+      const frontierDirs = frontierState && frontierState.directions ? frontierState.directions : null;
+      const activeFrontier = resolveStrengthFrontier(strength, frontierDirs);
+      const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights, (dash && dash.recentArtifacts) || [], frontierDirs);
       const activeSubNiche = (discovery.subNiches && discovery.subNiches[strength.id]) || '';
       const hiddenSpark = discovery.topDiscovered && discovery.topDiscovered.id !== strength.id
         ? discovery.topDiscovered
@@ -1219,8 +1233,8 @@ export function initSimpleMode() {
             </div>
           </div>
           <div class="simple-frontier-line">
-            <span>${escText(strength.frontier.era)}前沿：</span>
-            <strong>${escText(strength.frontier.direction)}</strong>
+            <span>${escText(activeFrontier.era)}前沿：</span>
+            <strong>${escText(activeFrontier.direction)}</strong>
           </div>
           <div class="simple-ladder">
             ${strength.ladder.map((lv, idx) => `
@@ -1537,6 +1551,22 @@ export function initSimpleMode() {
       }
     } else if (act === 'stop-break') {
       stopBreakTimer();
+    } else if (act === 'refresh-frontier') {
+      if (!frontierRefreshing) {
+        frontierRefreshing = true;
+        render();
+        try {
+          const r = await apiJson('/api/growth/strength-frontier/refresh', {
+            method: 'POST',
+            body: JSON.stringify({ force: true }),
+          });
+          if (r && r.ok && r.state) frontierState = r.state;
+        } catch (err) {
+          console.warn('[SimpleMode] frontier refresh failed:', err.message);
+        }
+        frontierRefreshing = false;
+        render();
+      }
     } else if (act === 'export-archive-card') {
       const discovery = analyzeRealStrengths(lastDashboard, strengthProfile);
       const primary = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
@@ -1584,13 +1614,35 @@ export function initSimpleMode() {
 
   async function loadAndRender() {
     try {
-      const [dash, pr] = await Promise.all([
+      const [dash, pr, fr] = await Promise.all([
         apiJson('/api/growth/dashboard'),
         apiJson('/api/proactive/state').catch((err) => {
           console.warn('[SimpleMode] proactive state skipped:', err.message);
           return null;
         }),
+        frontierState
+          ? Promise.resolve({ ok: true, state: frontierState })
+          : apiJson('/api/growth/strength-frontier').catch((err) => {
+              console.warn('[SimpleMode] frontier fetch skipped:', err.message);
+              return null;
+            }),
       ]);
+      if (fr && fr.ok && fr.state) {
+        frontierState = fr.state;
+        // Stale-while-revalidate: silently refresh expired/cross-year frontier pack in background
+        if (fr.state.stale && !frontierRefreshing) {
+          frontierRefreshing = true;
+          apiJson('/api/growth/strength-frontier/refresh', { method: 'POST', body: '{}' })
+            .then((refreshed) => {
+              if (refreshed && refreshed.ok && refreshed.state) {
+                frontierState = refreshed.state;
+                render();
+              }
+            })
+            .catch((err) => console.warn('[SimpleMode] background frontier SWR skipped:', err.message))
+            .finally(() => { frontierRefreshing = false; });
+        }
+      }
       if (dash && dash.ok) {
         const prevCount = lastAutoArtCount;
         const nextArtCount = Array.isArray(dash.recentArtifacts) ? dash.recentArtifacts.length : 0;

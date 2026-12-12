@@ -74,6 +74,7 @@
           "sensor-bus.mjs",
           "signal-fetcher.mjs",
           "state-db.mjs",
+          "strength-frontier.mjs",
           "system.mjs",
           "taskv2.mjs",
           "validtime.mjs",

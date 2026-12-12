@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   STRENGTH_CATALOG,
   analyzeRealStrengths,
@@ -10,7 +13,9 @@ import {
   getAutonomyMode,
   snapFocusDuration,
   computeProactiveDecision,
+  timeDecayWeight,
 } from './ui-modules/simple-mode.mjs';
+import { createStrengthFrontierStore, validateFrontierDirections } from './strength-frontier.mjs';
 
 test('simple-mode: STRENGTH_CATALOG defines 6 all-ages strengths with 4-stage ladders', () => {
   assert.equal(STRENGTH_CATALOG.length, 6);
@@ -122,4 +127,70 @@ test('strength-engine: filters out high-frequency duty chores and anchors guidan
   assert.match(challenge.goal, /承接「搭建 AI Agent/);
   assert.match(challenge.frontier.era, /2026/);
   assert.ok(challenge.frontier.direction.length > 6);
+});
+
+test('strength-engine: 30-day time-decay lets recent genuine focus outweigh stale 120-day-old records', () => {
+  const now = Date.parse('2026-12-12T12:00:00Z');
+  const recentIso = new Date(now - 2 * 86_400_000).toISOString();
+  const staleIso = new Date(now - 120 * 86_400_000).toISOString();
+
+  assert.ok(timeDecayWeight(recentIso, now) > 0.9);
+  assert.equal(timeDecayWeight(staleIso, now), 0.2);
+
+  const dash = {
+    recentArtifacts: [
+      { title: '水彩画练习 1', durationMin: 30, at: staleIso },
+      { title: '水彩画练习 2', durationMin: 30, at: staleIso },
+      { title: '搭建自动化脚本工具', durationMin: 30, at: recentIso },
+    ],
+    quests: { main: [], daily: [] },
+  };
+  const res = analyzeRealStrengths(dash, { counts: {}, highlights: [] }, now);
+  assert.equal(res.topDiscovered.id, 'create');
+  assert.ok(res.scores.create > res.scores.visual);
+});
+
+test('strength-frontier: fail-fast validation, TTL staleness, AI refresh & malformed payload rejection', async () => {
+  assert.throws(() => createStrengthFrontierStore({}), TypeError);
+  assert.throws(() => createStrengthFrontierStore({ dataDir: 'x', ttlDays: 0 }), TypeError);
+  assert.throws(() => validateFrontierDirections({}, 2027), TypeError);
+  assert.throws(() => validateFrontierDirections({ create: { direction: '', why: '' } }, 2027), TypeError);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-frontier-'));
+  try {
+    const t0 = Date.parse('2026-12-12T00:00:00Z');
+    const store = createStrengthFrontierStore({
+      dataDir: tmpDir,
+      ttlDays: 30,
+      aiCall: async () => JSON.stringify({
+        create: {
+          direction: '2027 自主多智能体系统架构',
+          why: '单点代码已完全商品化，系统编排成为核心竞争力',
+          stretchPrompt: '用多智能体协作完成一个端到端工具',
+        },
+      }),
+    });
+
+    const refreshed = await store.refresh({ recentArtifacts: [{ title: '搭建脚本' }], nowMs: t0, force: true });
+    assert.equal(refreshed.ok, true);
+    assert.equal(refreshed.refreshed, true);
+    assert.equal(refreshed.state.source, 'ai');
+    assert.match(refreshed.state.directions.create.direction, /2027/);
+    assert.equal(refreshed.state.stale, false);
+
+    // 35 days later -> automatically marked stale!
+    const later = store.getState(t0 + 35 * 86_400_000);
+    assert.equal(later.stale, true);
+
+    // Malformed AI output must throw and NEVER corrupt persisted cache
+    const badStore = createStrengthFrontierStore({
+      dataDir: tmpDir,
+      ttlDays: 30,
+      aiCall: async () => '{"create":{"direction":""}}',
+    });
+    await assert.rejects(() => badStore.refresh({ nowMs: t0 + 35 * 86_400_000, force: true }), TypeError);
+    assert.match(badStore.getState(t0).directions.create.direction, /2027/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
