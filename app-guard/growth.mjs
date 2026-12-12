@@ -212,25 +212,46 @@ export function createGrowthEngine({
         evolutions: Array.isArray(raw.evolutions) ? raw.evolutions.slice(0, 40) : [],
         protocols: Array.isArray(raw.protocols) ? raw.protocols : defaultQuests(today).protocols,
         activeSession: raw.activeSession && typeof raw.activeSession === 'object' ? raw.activeSession : null,
+        settledSessionIds: Array.isArray(raw.settledSessionIds) ? raw.settledSessionIds.slice(-200) : [],
+        verifiedFeynmanPasses: Array.isArray(raw.verifiedFeynmanPasses) ? raw.verifiedFeynmanPasses.slice(-50) : [],
         lastRecallDate: String(raw.lastRecallDate || ''),
         lastNeuralResetDate: String(raw.lastNeuralResetDate || ''),
         autoSettledDate: String(raw.autoSettledDate || today),
         autoSettledValidSec: Math.max(0, Number(raw.autoSettledValidSec) || 0),
+        autoSettledSeq: raw.autoSettledSeq === undefined
+          ? (String(raw.autoSettledDate || today) === today && Number(raw.autoSettledValidSec) > 0
+            ? Math.max(
+                1,
+                (Array.isArray(raw.artifacts) ? raw.artifacts.filter((a) => a && a.evidenceType === 'ambient_auto' && String(a.ts || '').startsWith(today)).length : 0),
+                Math.floor(Number(raw.autoSettledValidSec) / 600),
+              )
+            : 0)
+          : Math.max(0, Math.floor(Number(raw.autoSettledSeq) || 0)),
         lastGitCommitHash: String(raw.lastGitCommitHash || ''),
         artifacts: Array.isArray(raw.artifacts) ? raw.artifacts.slice(0, 500) : [],
         feed: Array.isArray(raw.feed) ? raw.feed.slice(0, 40) : [],
         shop: Array.isArray(raw.shop) ? raw.shop : defaultQuests(today).shop,
         shopLog: Array.isArray(raw.shopLog) ? raw.shopLog.slice(0, 40) : [],
       };
+      // 旧版本活动会话兼容迁移：为升级前遗留的无 sessionId 活动会话补齐稳定 sessionId 并回写
+      let migratedLegacySession = false;
+      if (q.activeSession && q.activeSession.questId && !q.activeSession.sessionId) {
+        const startedStamp = Date.parse(q.activeSession.startedAt || '') || 0;
+        q.activeSession.sessionId = `legacy_${q.activeSession.questId}_${startedStamp}`;
+        migratedLegacySession = true;
+      }
       // 跨天刷新日常支线状态，但保留主线进度与历史成果
       if (q.date !== today) {
         q.date = today;
         q.autoSettledDate = today;
         q.autoSettledValidSec = 0;
+        q.autoSettledSeq = 0;
         for (const d of q.daily) {
           d.status = d.doneDate === today ? 'done' : 'active';
         }
         q.events = q.events.filter((e) => e.date === today);
+        atomicWriteJson(questsPath, q);
+      } else if (migratedLegacySession) {
         atomicWriteJson(questsPath, q);
       }
       return q;
@@ -251,6 +272,8 @@ export function createGrowthEngine({
     q.trialMatches = [...pendingMatches, ...resolvedMatches];
     q.feed = (q.feed || []).slice(0, 40);
     q.shopLog = (q.shopLog || []).slice(0, 40);
+    q.settledSessionIds = Array.isArray(q.settledSessionIds) ? q.settledSessionIds.slice(-200) : [];
+    q.verifiedFeynmanPasses = Array.isArray(q.verifiedFeynmanPasses) ? q.verifiedFeynmanPasses.slice(-50) : [];
     atomicWriteJson(questsPath, q);
     if (stateDb && typeof stateDb.setJson === 'function') {
       try {
@@ -705,6 +728,52 @@ export function createGrowthEngine({
     return { ok: true, item };
   }
 
+  function recordFeynmanPass(questId, { ttlMs = 30 * 60_000 } = {}) {
+    const qid = typeof questId === 'string' ? questId.trim() : '';
+    if (!qid) return { ok: false, error: 'questId is required' };
+    const q = loadQuests();
+    const nowMs = nowFn().getTime();
+    const active = (q.verifiedFeynmanPasses || []).filter((x) => x && Number(x.expiresAtMs) > nowMs);
+    const token = 'feyn_' + randomUUID().replace(/-/g, '').slice(0, 12);
+    active.push({
+      questId: qid,
+      token,
+      verifiedAt: nowFn().toISOString(),
+      expiresAtMs: nowMs + Math.max(60_000, Number(ttlMs) || 30 * 60_000),
+    });
+    q.verifiedFeynmanPasses = active.slice(-50);
+    saveQuests(q);
+    return { ok: true, questId: qid, token };
+  }
+
+  function consumeFeynmanPass(questId, token = '') {
+    const qid = typeof questId === 'string' ? questId.trim() : '';
+    const tok = typeof token === 'string' ? token.trim() : '';
+    if (!qid || !tok) return false;
+    const q = loadQuests();
+    const nowMs = nowFn().getTime();
+    const valid = (q.verifiedFeynmanPasses || []).filter((x) => x && Number(x.expiresAtMs) > nowMs);
+    let matchIdx = -1;
+    for (let i = valid.length - 1; i >= 0; i -= 1) {
+      const entry = valid[i];
+      if (entry.questId === qid && entry.token === tok) {
+        matchIdx = i;
+        break;
+      }
+    }
+    if (matchIdx < 0) {
+      if (valid.length !== (q.verifiedFeynmanPasses || []).length) {
+        q.verifiedFeynmanPasses = valid;
+        saveQuests(q);
+      }
+      return false;
+    }
+    valid.splice(matchIdx, 1);
+    q.verifiedFeynmanPasses = valid;
+    saveQuests(q);
+    return true;
+  }
+
   function startSession(questId, { validSec = 0, durationMin } = {}) {
     const q = loadQuests();
     const hit = findQuest(q, questId);
@@ -718,12 +787,14 @@ export function createGrowthEngine({
       ? Math.max(1, Math.min(180, Math.round(Number(item.estMin) || 25)))
       : durationMin;
     const session = {
+      sessionId: 'sess_' + randomUUID().replace(/-/g, '').slice(0, 10),
       questId: item.id,
       title: item.title,
       estMin,
       startedAt: now.toISOString(),
       endAt: new Date(now.getTime() + estMin * 60_000).toISOString(),
       startValidSec: Math.max(0, Math.round(Number(validSec) || 0)),
+      startResumeTarget: String(item.resumeTarget || '').trim(),
       startFileMtimeMs: latestMtimeOfTarget(item.resumeTarget),
     };
     q.activeSession = session;
@@ -736,6 +807,82 @@ export function createGrowthEngine({
     q.activeSession = null;
     saveQuests(q);
     return { ok: true };
+  }
+
+  function settleSession(opts = {}) {
+    const q = loadQuests();
+    const sid = typeof opts?.sessionId === 'string' ? opts.sessionId.trim() : '';
+    if (!sid) {
+      return { ok: false, error: 'session_id_required' };
+    }
+    const settledIds = Array.isArray(q.settledSessionIds) ? q.settledSessionIds : [];
+    if (settledIds.includes(sid)) {
+      const existingArt = (q.artifacts || []).find((a) => a && a.sessionId === sid) || null;
+      return { ok: true, alreadySettled: true, sessionId: sid, artifact: existingArt, rewardMin: 0, rewardExp: 0 };
+    }
+    const active = q.activeSession;
+    if (!active || !active.questId) {
+      return { ok: false, error: 'session_not_found' };
+    }
+    if (active.sessionId && active.sessionId !== sid) {
+      return { ok: false, error: 'session_mismatch' };
+    }
+    if (opts && opts.questId && String(opts.questId) !== active.questId) {
+      return { ok: false, error: 'quest_mismatch' };
+    }
+    const effectiveSessionId = active.sessionId || sid;
+    // 严格隔离客户端伪造证据：实测学习时长、文件变更与奖励倍率一律由服务端观测决定
+    const r = completeQuest(active.questId, {
+      evidenceType: opts.evidenceType,
+      note: opts.note,
+      resumeTarget: opts.resumeTarget,
+      nextStep: opts.nextStep,
+      currentValidSec: opts.currentValidSec,
+      watchSleepHours: opts.watchSleepHours,
+      remainMin: opts.remainMin,
+      feynmanPassed: opts.feynmanPassed === true,
+    });
+    if (!r.ok) return r;
+    const q2 = loadQuests();
+    if (r.artifact && r.artifact.id) {
+      const art = (q2.artifacts || []).find((a) => a && a.id === r.artifact.id);
+      if (art) art.sessionId = effectiveSessionId;
+      r.artifact.sessionId = effectiveSessionId;
+    }
+    const nextIds = Array.isArray(q2.settledSessionIds) ? q2.settledSessionIds : [];
+    if (!nextIds.includes(effectiveSessionId)) nextIds.push(effectiveSessionId);
+    q2.settledSessionIds = nextIds.slice(-200);
+    if (q2.activeSession && (!q2.activeSession.sessionId || q2.activeSession.sessionId === effectiveSessionId)) {
+      q2.activeSession = null;
+    }
+    saveQuests(q2);
+    return { ...r, sessionId: effectiveSessionId, alreadySettled: false };
+  }
+
+  function settleExpiredSession({ nowMs = nowFn().getTime(), currentValidSec, watchSleepHours, remainMin } = {}) {
+    const q = loadQuests();
+    const active = q.activeSession;
+    if (!active || !active.questId || !active.endAt) {
+      return { ok: true, settled: false, reason: 'no_active_session' };
+    }
+    const endMs = Date.parse(active.endAt);
+    if (!Number.isFinite(endMs) || nowMs < endMs) {
+      return {
+        ok: true,
+        settled: false,
+        reason: 'not_expired',
+        remainSec: Number.isFinite(endMs) ? Math.max(0, Math.ceil((endMs - nowMs) / 1000)) : 0,
+      };
+    }
+    const r = settleSession({
+      sessionId: active.sessionId,
+      questId: active.questId,
+      evidenceType: 'process',
+      currentValidSec,
+      watchSleepHours,
+      remainMin,
+    });
+    return { ...r, settled: Boolean(r.ok && !r.alreadySettled) };
   }
 
   function deleteQuest(id) {
@@ -802,15 +949,20 @@ export function createGrowthEngine({
     const hasOptimalBuff = bucket === 'main' && q.events.some((e) => e.triggerCode === 'optimal' && e.date === today);
     const buffMult = hasOptimalBuff ? 1.25 : 1;
 
-    // 计算无感物理铁证（文件变动 & 会话实测有效秒数）
+    // 计算无感物理铁证（文件变动 & 会话实测有效秒数；限制不超过未结算余量，防止跨流程重复计奖）
     const activeSess = q.activeSession && q.activeSession.questId === item.id ? q.activeSession : null;
+    const alreadyAccountedValidSec = q.autoSettledDate === today ? Math.max(0, Number(q.autoSettledValidSec) || 0) : 0;
     let sessionValidSec = Math.max(0, Number(opts.sessionValidSec) || 0);
     if (!sessionValidSec && activeSess && opts.currentValidSec != null) {
-      sessionValidSec = Math.max(0, Number(opts.currentValidSec) - (Number(activeSess.startValidSec) || 0));
+      const curSec = Math.max(0, Number(opts.currentValidSec) || 0);
+      const rawSessionSec = Math.max(0, curSec - (Number(activeSess.startValidSec) || 0));
+      const unaccountedSec = Math.max(0, curSec - alreadyAccountedValidSec);
+      sessionValidSec = Math.min(rawSessionSec, unaccountedSec);
     }
     let fileChanged = !!opts.fileChanged;
-    if (!fileChanged && activeSess && activeSess.startFileMtimeMs > 0) {
-      const nowMtime = latestMtimeOfTarget(resumeTarget || item.resumeTarget);
+    const baselineTarget = activeSess ? String(activeSess.startResumeTarget || '').trim() : '';
+    if (!fileChanged && activeSess && activeSess.startFileMtimeMs > 0 && baselineTarget) {
+      const nowMtime = latestMtimeOfTarget(baselineTarget);
       if (nowMtime > activeSess.startFileMtimeMs) fileChanged = true;
     }
 
@@ -922,6 +1074,12 @@ export function createGrowthEngine({
       pushFeed(q, p, `「${item.title}」已记为待核对，可随时补充成果或重新回答追问`, 'review');
     }
 
+    // 仅当本次完成实际消耗 OS 有效学习时间并产生有效奖励时，才按本次会话实占秒数扣减，完整保留此前积累的无感余量
+    if (!pendingReview && ev.trustTier !== 'self_report' && rewardMin > 0 && sessionValidSec > 0 && opts.currentValidSec != null) {
+      const curSec = Math.max(0, Math.floor(Number(opts.currentValidSec) || 0));
+      q.autoSettledDate = today;
+      q.autoSettledValidSec = Math.min(curSec, alreadyAccountedValidSec + Math.floor(sessionValidSec));
+    }
     if (q.activeSession && q.activeSession.questId === item.id) {
       q.activeSession = null;
     }
@@ -1884,6 +2042,10 @@ export function createGrowthEngine({
       return { ok: true, settled: false, disabled: true };
     }
     const q = loadQuests();
+    // 显式专注会话进行中时，暂停无感托管自动结算，由会话结束时统一结算，避免同一段学习时间被两套流程重复奖励
+    if (q.activeSession && q.activeSession.questId) {
+      return { ok: true, settled: false, deferredToActiveSession: true };
+    }
     const today = ymd(nowFn());
     const validSec = Math.max(0, Math.floor(Number(currentValidSec) || 0));
     const safeBlockMin = Math.max(10, Math.min(45, Math.round(Number(blockMin) || 25)));
@@ -1892,6 +2054,7 @@ export function createGrowthEngine({
     if (q.autoSettledDate !== today) {
       q.autoSettledDate = today;
       q.autoSettledValidSec = 0;
+      q.autoSettledSeq = 0;
     }
     // 防止跨重启时 validSec 低于上次已结算值造成死锁
     if (validSec < q.autoSettledValidSec) {
@@ -1912,7 +2075,8 @@ export function createGrowthEngine({
     }
 
     q.autoSettledValidSec += blockSec;
-    const blockIndex = Math.max(1, Math.floor(q.autoSettledValidSec / blockSec));
+    q.autoSettledSeq = Math.max(0, Math.floor(Number(q.autoSettledSeq) || 0)) + 1;
+    const blockIndex = q.autoSettledSeq;
     const eventId = `auto_deep:${today}:${blockIndex}`;
 
     const mainTop = (q.main || [])[0] || null;
@@ -3450,7 +3614,11 @@ export function createGrowthEngine({
       activeSession: quests.activeSession || null,
       recallCard,
       artifacts: quests.artifacts || [],
-      recentArtifacts: quests.artifacts.slice(0, 8),
+      recentArtifacts: quests.artifacts.slice(0, 8).map((a) => ({
+        ...a,
+        title: a.title || a.questTitle || '',
+        at: a.at || a.ts || '',
+      })),
       feed: quests.feed.slice(0, 12),
       personaPresets: Object.values(PERSONA_PRESETS),
       systemTemplates: Object.values(SYSTEM_TEMPLATES),
@@ -3495,6 +3663,10 @@ export function createGrowthEngine({
     deleteQuest,
     startSession,
     clearSession,
+    settleSession,
+    settleExpiredSession,
+    recordFeynmanPass,
+    consumeFeynmanPass,
     completeQuest,
     revokeArtifact,
     completeRecall,

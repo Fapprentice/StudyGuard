@@ -216,5 +216,10 @@ export function createValidTime({ file, cfg = {}, log = () => {} }) {
     return { ok: true, droppedSec: back };
   }
 
-  return { tick, settle, summary, dropMinute, state: () => ensure() };
+  function reload() {
+    st = null;
+    return summary();
+  }
+
+  return { tick, settle, summary, dropMinute, reload, state: () => ensure() };
 }

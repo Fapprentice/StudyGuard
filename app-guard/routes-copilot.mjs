@@ -459,7 +459,12 @@ export async function handleCopilotRoutes(req, res, {
         feedback = grade.ok ? grade.feedback : grade.error;
         offline = true;
       }
-      return sendJson(res, 200, { ok: true, verdict, feedback, offline }, cors);
+      let feynmanToken = '';
+      if (verdict === 'pass' && typeof body.questId === 'string' && body.questId.trim() && GROWTH && typeof GROWTH.recordFeynmanPass === 'function') {
+        const rec = GROWTH.recordFeynmanPass(body.questId.trim());
+        if (rec && rec.ok) feynmanToken = rec.token;
+      }
+      return sendJson(res, 200, { ok: true, verdict, feedback, offline, feynmanToken }, cors);
     }
 
     if (url === '/api/growth/quests/review' && req.method === 'POST') {

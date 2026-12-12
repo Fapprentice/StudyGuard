@@ -4,6 +4,58 @@ import { sendJson } from './http-utils.mjs';
 let lastCameraCarePulseAt = 0;
 const todayStr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+// 统一任务/会话完成的用户输入白名单，严禁客户端注入 sessionValidSec / fileChanged / feynmanPassed / forceCrit 等服务端证据
+function pickUserCompletionFields(body) {
+  return {
+    note: typeof body?.note === 'string' ? body.note : '',
+    evidenceType: ['process', 'artifact', 'check'].includes(body?.evidenceType) ? body.evidenceType : 'process',
+    resumeTarget: typeof body?.resumeTarget === 'string' ? body.resumeTarget : undefined,
+    nextStep: typeof body?.nextStep === 'string' ? body.nextStep : undefined,
+    markFinished: body?.markFinished === true,
+    status: body?.status === 'pending_review' ? 'pending_review' : undefined,
+    feynmanAnswer: typeof body?.feynmanAnswer === 'string' ? body.feynmanAnswer : undefined,
+  };
+}
+
+export function finalizeSettledSession(r, { LEARNING_PATH, QUOTA2, MOBILE, quotaAudit, emitSystemPulse, note = '' }) {
+  let creditedMin = 0;
+  if (!r || !r.ok || r.alreadySettled || r.alreadyDone) {
+    return { creditedMin };
+  }
+  if (!r.pendingReview && r.item && r.item.status && LEARNING_PATH && typeof LEARNING_PATH.get === 'function') {
+    const learningResult = LEARNING_PATH.get().tasks.some((task) => task.questId === r.item.id)
+      ? LEARNING_PATH.recordOutcome({ questId: r.item.id, result: r.item.status === 'done' ? 'completed' : 'partial', difficulty: String(note || '') })
+      : null;
+    if (learningResult && typeof emitSystemPulse === 'function') {
+      emitSystemPulse('learning_feedback', `学习方向任务已收到成长任务反馈：${r.item.title}`, { priority: 'low' });
+    }
+  }
+  if (!r.pendingReview && r.rewardMin > 0 && QUOTA2 && typeof QUOTA2.addEarned === 'function') {
+    const eventId = `session_settle:${r.sessionId || (r.artifact ? r.artifact.id : '')}`;
+    creditedMin = QUOTA2.addEarned(r.rewardMin, {
+      eventId,
+      source: 'growth_session_settle',
+      meta: { sessionId: r.sessionId, questId: r.item && r.item.id, trustTier: r.trustTier },
+    });
+    if (creditedMin > 0 && typeof quotaAudit === 'function') {
+      quotaAudit('earn_quest', creditedMin, `专注会话结算（${r.trustLabel || '已验证'}）：${r.item.title}`, { questId: r.item.id, sessionId: r.sessionId, eventId, trustTier: r.trustTier });
+    }
+  }
+  if (typeof emitSystemPulse === 'function') {
+    emitSystemPulse('session_settled', `已完成专注会话结算：${(r.item && r.item.title) || ''}`, {
+      sessionId: r.sessionId || '',
+      questId: (r.item && r.item.id) || '',
+      artifactId: (r.artifact && r.artifact.id) || '',
+      title: (r.item && r.item.title) || '',
+      rewardMin: creditedMin,
+    });
+  }
+  if (MOBILE && typeof MOBILE.publishQuota === 'function') {
+    MOBILE.publishQuota().catch(() => {});
+  }
+  return { creditedMin };
+}
+
 export async function handleGrowthRoutes(req, res, {
   url,
   port,
@@ -22,6 +74,7 @@ export async function handleGrowthRoutes(req, res, {
   CAMERA_STATE,
   PROACTIVE = null,
   EVOLUTION = null,
+  STRENGTH_FRONTIER = null,
   PAGE,
   cfg,
   emitSystemPulse,
@@ -32,6 +85,55 @@ export async function handleGrowthRoutes(req, res, {
   quotaAudit,
   log,
 }) {
+
+    if (url === '/api/growth/strength-frontier' && req.method === 'GET') {
+      if (!STRENGTH_FRONTIER) return sendJson(res, 503, { ok: false, error: 'frontier store unavailable' }, cors);
+      const state = STRENGTH_FRONTIER.getState();
+      return sendJson(res, 200, { ok: true, state }, cors);
+    }
+
+    if (url === '/api/growth/strength-frontier/refresh' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!STRENGTH_FRONTIER) return sendJson(res, 503, { ok: false, error: 'frontier store unavailable' }, cors);
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
+      }
+      if (body && body.force !== undefined && typeof body.force !== 'boolean') {
+        return sendJson(res, 400, { ok: false, error: 'force must be a boolean' }, cors);
+      }
+      if (body && body.cloudConsent !== undefined && typeof body.cloudConsent !== 'boolean') {
+        return sendJson(res, 400, { ok: false, error: 'cloudConsent must be a boolean' }, cors);
+      }
+      const dash = GROWTH.getDashboard({});
+      try {
+        const result = await STRENGTH_FRONTIER.refresh({
+          recentArtifacts: (dash && dash.recentArtifacts) || [],
+          force: body?.force === true,
+          cloudConsent: body?.cloudConsent === true,
+        });
+        if (result && result.ok && result.refreshed) {
+          emitSystemPulse(
+            'frontier-updated',
+            `时代前沿方向已更新：已结合 ${result.state.eraYear} 年趋势与你的近期成果完成前沿校准`,
+            {
+              title: '时代前沿方向已更新',
+              eraYear: result.state.eraYear,
+              source: result.state.source,
+              updatedAt: result.state.updatedAt,
+            },
+          );
+        }
+        return sendJson(res, 200, result, cors);
+      } catch (err) {
+        if (err && err.code === 'CLOUD_CONSENT_REQUIRED') {
+          return sendJson(res, 403, { ok: false, code: err.code, error: err.message }, cors);
+        }
+        return sendJson(res, 502, { ok: false, error: err.message || String(err) }, cors);
+      }
+    }
 
     if (url === '/api/growth/quests' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
@@ -80,9 +182,18 @@ export async function handleGrowthRoutes(req, res, {
       return sendJson(res, 200, r, cors);
     }
 
-    if (url === '/api/growth/quests/complete' && req.method === 'POST') {
+    if (url === '/api/growth/session/settle' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      const body = await readBody(req);
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
+      }
+      const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+      if (!sessionId) {
+        return sendJson(res, 400, { ok: false, error: 'sessionId is required' }, cors);
+      }
       const currentValidSec = (VALIDT.summary() || {}).validSec || 0;
       const wLatest = (WATCH.status() || {}).latest;
       const sleepMeta = wLatest && wLatest.metricMeta && wLatest.metricMeta.sleep;
@@ -90,8 +201,51 @@ export async function handleGrowthRoutes(req, res, {
         ? Number(wLatest.metrics && wLatest.metrics.sleep && wLatest.metrics.sleep.hours)
         : NaN;
 
-      const r = GROWTH.completeQuest(String(body.id || ''), {
-        ...(body || {}),
+      // 仅透传会话标识、任务标识与用户成果说明，严禁客户端注入 sessionValidSec / fileChanged 等服务端实测证据
+      const r = GROWTH.settleSession({
+        ...pickUserCompletionFields(body),
+        sessionId,
+        questId: typeof body?.questId === 'string' ? body.questId.trim() : '',
+        currentValidSec,
+        watchSleepHours,
+        remainMin: (QUOTA2.summary() || {}).remainMin,
+      });
+      const { creditedMin } = finalizeSettledSession(r, {
+        LEARNING_PATH,
+        QUOTA2,
+        MOBILE,
+        quotaAudit,
+        emitSystemPulse,
+        note: typeof body?.note === 'string' ? body.note : '',
+      });
+      return sendJson(res, r.ok ? 200 : 400, { ...r, creditedMin, quota: QUOTA2.summary() }, cors);
+    }
+
+    if (url === '/api/growth/quests/complete' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
+      }
+      const currentValidSec = (VALIDT.summary() || {}).validSec || 0;
+      const wLatest = (WATCH.status() || {}).latest;
+      const sleepMeta = wLatest && wLatest.metricMeta && wLatest.metricMeta.sleep;
+      const watchSleepHours = (sleepMeta && sleepMeta.quality === 'ok' && !sleepMeta.stale)
+        ? Number(wLatest.metrics && wLatest.metrics.sleep && wLatest.metrics.sleep.hours)
+        : NaN;
+
+      const questIdStr = String(body.id || '').trim();
+      const feynmanToken = typeof body?.feynmanToken === 'string' ? body.feynmanToken.trim() : '';
+      const serverFeynmanPassed = Boolean(
+        feynmanToken
+        && typeof GROWTH.consumeFeynmanPass === 'function'
+        && GROWTH.consumeFeynmanPass(questIdStr, feynmanToken),
+      );
+      const r = GROWTH.completeQuest(questIdStr, {
+        ...pickUserCompletionFields(body),
+        feynmanPassed: serverFeynmanPassed,
         currentValidSec,
         watchSleepHours,
         remainMin: (QUOTA2.summary() || {}).remainMin,

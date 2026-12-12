@@ -54,16 +54,21 @@ test('backup-diagnostics: encrypted export & restore round-trip and wrong passph
     const bad = restoreBackupArchive({ dataDir: dir, archive: exp.archive, passphrase: 'wrong-pass' });
     assert.equal(bad.ok, false);
 
-    // 正确口令恢复，且 config.json 中的密钥被脱敏
+    // 正确口令恢复，且脱敏备份恢复时保留本机 config.json 中的原有密钥（不覆写为 <REDACTED>）
     const ok = restoreBackupArchive({ dataDir: dir, archive: exp.archive, passphrase: 'my-strong-passphrase' });
     assert.equal(ok.ok, true);
+    assert.equal(ok.secretsPreserved, true);
     assert.ok(ok.restored.includes('profile.json'));
     assert.equal(JSON.parse(readFileSync(path.join(dir, 'profile.json'), 'utf8')).hostName, '测试宿主');
-    assert.equal(JSON.parse(readFileSync(path.join(dir, 'config.json'), 'utf8')).apiKey, '<REDACTED>');
+    assert.equal(JSON.parse(readFileSync(path.join(dir, 'config.json'), 'utf8')).apiKey, 'sk-super-secret-1234567890');
     for (const [name, content] of Object.entries(v4Files)) {
       assert.equal(readFileSync(path.join(dir, name), 'utf8'), content);
     }
-    assert.equal(existsSync(path.join(ok.preRestoreDir, 'snapshot.json')), true);
+    const snapPath = path.join(ok.preRestoreDir, 'snapshot.json');
+    assert.equal(existsSync(snapPath), true);
+    // pre-restore 本地快照保留本机凭据，确保回滚不丢失密钥
+    const snap = JSON.parse(readFileSync(snapPath, 'utf8'));
+    assert.equal(JSON.parse(snap.files['config.json']).apiKey, 'sk-super-secret-1234567890');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

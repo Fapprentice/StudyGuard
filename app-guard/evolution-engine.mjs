@@ -569,6 +569,11 @@ export function createEvolutionEngine({
     };
   }
 
+  function reload() {
+    state = loadState();
+    return getSnapshot();
+  }
+
   return {
     addLifeContext,
     removeLifeContext,
@@ -581,5 +586,6 @@ export function createEvolutionEngine({
     evolveSkillsAndContracts,
     rollbackEvolution,
     getSnapshot,
+    reload,
   };
 }

@@ -111,8 +111,10 @@ export function createStrengthFrontierStore({ dataDir, aiCall = null, ttlDays = 
     };
   }
 
-  async function refresh({ recentArtifacts = [], nowMs = Date.now(), force = false } = {}) {
+  async function refresh({ recentArtifacts = [], nowMs = Date.now(), force = false, cloudConsent = false } = {}) {
     if (!Number.isFinite(nowMs)) throw new TypeError('nowMs must be a finite timestamp');
+    if (typeof force !== 'boolean') throw new TypeError('force must be a boolean');
+    if (typeof cloudConsent !== 'boolean') throw new TypeError('cloudConsent must be a boolean');
     const current = getState(nowMs);
     if (!force && current.persisted && !current.stale) {
       return { ok: true, refreshed: false, reason: 'fresh', state: current };
@@ -126,7 +128,7 @@ export function createStrengthFrontierStore({ dataDir, aiCall = null, ttlDays = 
     }
 
     const recentSummary = Array.isArray(recentArtifacts)
-      ? recentArtifacts.slice(0, 6).map((a) => (a && a.title ? String(a.title) : '')).filter(Boolean).join('；')
+      ? recentArtifacts.slice(0, 6).map((a) => (a && (a.title || a.questTitle) ? String(a.title || a.questTitle) : '')).filter(Boolean).join('；')
       : '';
     const prompt = [
       `当前年份：${year}年。`,
@@ -134,7 +136,7 @@ export function createStrengthFrontierStore({ dataDir, aiCall = null, ttlDays = 
       '请针对以下 6 个全年龄能力方向（create, logic, visual, express, explore, body），给出当下时代最具长期杠杆的前沿发展方向，返回严格 JSON 对象，键为方向 id，值为 { "direction": "25字内前沿方向", "why": "60字内时代原因", "stretchPrompt": "40字内刻意练习建议" }。',
     ].filter(Boolean).join('\n');
 
-    const aiRaw = await aiCall(prompt);
+    const aiRaw = await aiCall(prompt, { cloudConsent, hasPersonalArtifacts: Boolean(recentSummary) });
     if (aiRaw === null || aiRaw === undefined) {
       const next = buildBaselineState(nowMs, ttlDays);
       writePersisted(next);

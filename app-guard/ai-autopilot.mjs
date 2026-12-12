@@ -400,9 +400,16 @@ export function createAiAutopilot({
     saveState();
   }
 
+  function reload() {
+    state = loadState();
+    failedUntil.clear();
+    return getCache();
+  }
+
   return {
     getCache,
     tick,
     updateCachedField,
+    reload,
   };
 }

@@ -9,6 +9,7 @@
 //   node pagebrain.mjs --file cases.json     跑外部用例
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -152,6 +153,46 @@ export const DEFAULT_PAGE_CFG = {
   },
 };
 
+export function isLocalEndpointUrl(rawUrl) {
+  const text = String(rawUrl || '').trim();
+  if (!text) return false;
+  try {
+    const u = new URL(text);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+    const hostname = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (hostname === 'localhost' || hostname.endsWith('.localhost')) return true;
+    const ipVer = isIP(hostname);
+    if (ipVer === 4) {
+      return /^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(hostname);
+    }
+    if (ipVer === 6) {
+      return hostname === '::1'
+        || hostname === '::'
+        || hostname.startsWith('fe80:')
+        || hostname.startsWith('fc')
+        || hostname.startsWith('fd')
+        || hostname.startsWith('::ffff:127.')
+        || hostname.startsWith('::ffff:10.')
+        || hostname.startsWith('::ffff:192.168.')
+        || /^::ffff:172\.(1[6-9]|2\d|3[0-1])\./.test(hostname);
+    }
+    return false;
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return false;
+  }
+}
+
+export function isLocalModelConfig(resolvedCfg) {
+  if (!resolvedCfg || typeof resolvedCfg !== 'object') return false;
+  if (resolvedCfg.provider === 'agent') return true;
+  const bases = Array.isArray(resolvedCfg.bases) && resolvedCfg.bases.length
+    ? resolvedCfg.bases
+    : [resolvedCfg.baseUrl].filter(Boolean);
+  if (!bases.length) return false;
+  return bases.every((b) => isLocalEndpointUrl(b));
+}
+
 // 把配置补全成一次真实请求需要的参数
 export function resolveT2(cfg = DEFAULT_PAGE_CFG) {
   const t2 = (cfg && cfg.t2) || {};
@@ -161,29 +202,16 @@ export function resolveT2(cfg = DEFAULT_PAGE_CFG) {
   const baseUrl = String(t2.baseUrl || preset.baseUrl || '').replace(/\/+$/, '');
   const model = String(t2.model || (preset.models && preset.models[0]) || '');
   const apiKey = expandKey(t2.apiKey || '', preset.keyEnv || '');
-  let localEndpoint = false;
-  try {
-    const u = new URL(baseUrl);
-    const hostname = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    const isPrivateV4 = /^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(hostname);
-    const isPrivateV6 = hostname === '::1' || hostname === '::' || hostname.startsWith('fe80:') || hostname.startsWith('fc') || hostname.startsWith('fd');
-    localEndpoint = (u.protocol !== 'http:' && u.protocol !== 'https:')
-      || hostname === 'localhost'
-      || hostname.endsWith('.localhost')
-      || isPrivateV4
-      || isPrivateV6;
-  } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
-  }
 
   // 兼容老配置：t2.baseUrls 是同一协议的多个备选端点（本机 11434 常被保留端口占掉）
   let bases = [baseUrl].filter(Boolean);
-  if (providerKey === 'ollama') {
+  if (providerKey === 'ollama' && isLocalEndpointUrl(baseUrl)) {
     // 11434 常落在 Windows 保留端口段里，约定俗成的备选是 12345
     bases = [...new Set([...bases, 'http://127.0.0.1:12345'])];
   }
   if (Array.isArray(t2.baseUrls)) bases = t2.baseUrls.map((b) => String(b).replace(/\/+$/, '')).concat(bases);
   bases = [...new Set(bases.filter(Boolean))];
+  const local = providerKey === 'agent' || (bases.length > 0 && bases.every((b) => isLocalEndpointUrl(b)));
 
   return {
     enabled: t2.enabled !== false,
@@ -199,7 +227,7 @@ export function resolveT2(cfg = DEFAULT_PAGE_CFG) {
     maxTextChars: Number(t2.maxTextChars) || 700,
     temperature: Number(t2.temperature) || 0,
     keepAlive: t2.keepAlive || '30m',
-    local: !!preset.local || protocol === 'ollama' || localEndpoint,
+    local,
   };
 }
 

@@ -376,10 +376,17 @@ export function createSensorBus({ dataDir = '', nowFn = () => Date.now() } = {})
     };
   }
 
+  function reload() {
+    devices.clear();
+    loadPersisted();
+    return listDevices();
+  }
+
   return {
     ingest,
     listDevices,
     fuse,
+    reload,
     schema: () => DEVICE_SIGNAL_SCHEMA,
   };
 }

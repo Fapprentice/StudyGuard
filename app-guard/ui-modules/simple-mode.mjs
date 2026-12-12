@@ -7,6 +7,10 @@ import {
   getStrengthStageIndex,
   getAutonomyMode,
   detectStagePromotion,
+  applyStrengthProgressForCompletion,
+  revertStrengthProgressForUndo,
+  isCountableFocusArtifact,
+  reconcileUnseenFocusArtifacts,
   timeDecayWeight,
   resolveStrengthFrontier,
   analyzeRealStrengths,
@@ -21,6 +25,10 @@ export {
   getStrengthStageIndex,
   getAutonomyMode,
   detectStagePromotion,
+  applyStrengthProgressForCompletion,
+  revertStrengthProgressForUndo,
+  isCountableFocusArtifact,
+  reconcileUnseenFocusArtifacts,
   timeDecayWeight,
   resolveStrengthFrontier,
   analyzeRealStrengths,
@@ -36,16 +44,19 @@ const STORAGE_DURATION_KEY = 'sg_simple_duration_v1';
 function readStrengthProfile() {
   try {
     const raw = localStorage.getItem(STORAGE_STRENGTH_KEY);
-    if (!raw) return { primaryId: '', counts: {}, highlights: [] };
+    if (!raw) return { primaryId: '', counts: {}, highlights: [], countedSessionIds: [] };
     const parsed = JSON.parse(raw);
     return {
       primaryId: typeof parsed.primaryId === 'string' ? parsed.primaryId : '',
       counts: parsed.counts && typeof parsed.counts === 'object' ? parsed.counts : {},
       highlights: Array.isArray(parsed.highlights) ? parsed.highlights.slice(0, 30) : [],
+      countedSessionIds: Array.isArray(parsed.countedSessionIds)
+        ? parsed.countedSessionIds.filter((x) => typeof x === 'string' && x.trim()).slice(-200)
+        : [],
     };
   } catch (err) {
     console.warn('[SimpleMode] strength profile reset:', err.message);
-    return { primaryId: '', counts: {}, highlights: [] };
+    return { primaryId: '', counts: {}, highlights: [], countedSessionIds: [] };
   }
 }
 
@@ -387,16 +398,17 @@ export function initSimpleMode() {
   let lastProactive = null;
   let frontierState = null; // persisted era-frontier pack from /api/growth/strength-frontier
   let frontierRefreshing = false;
+  let lastRenderedChallenge = null; // { strengthId, challenge } so claim matches displayed challenge
   let dismissedProactiveKind = '';
   let justFinishedRound = null; // { title, rewardMin } — consent-first break offer
   let autoSettlingQuestId = null;
-  let lastAutoArtCount = -1;
+  let lastSeenArtifactId = null; // track newest artifact ID (works even when recentArtifacts is capped at 8)
   let sseSource = null;
   let sseDebounce = null;
   let pollTimer = null;
   let tickTimer = null;
   let undoTimer = null;
-  let lastUndo = null; // { message, artifactId, title, strengthId, tagged }
+  let lastUndo = null; // { message, artifactId, title, strengthId, sessionId, counted, tagged }
 
   const root = document.createElement('section');
   root.id = 'simpleModeRoot';
@@ -429,6 +441,7 @@ export function initSimpleMode() {
         }, 320);
       };
       es.onmessage = scheduleSync;
+      es.addEventListener('pulse', scheduleSync);
       es.addEventListener('update', scheduleSync);
       es.addEventListener('session', scheduleSync);
       sseSource = es;
@@ -507,6 +520,8 @@ export function initSimpleMode() {
       artifactId,
       title: meta.title || '',
       strengthId: meta.strengthId || '',
+      sessionId: meta.sessionId || '',
+      counted: meta.counted !== false,
       tagged: false,
     };
     render();
@@ -590,11 +605,12 @@ export function initSimpleMode() {
     const sess = dash && dash.activeSession;
     if (!sess || !sess.questId || !sess.startedAt) return null;
     const startedMs = Date.parse(sess.startedAt) || Date.now();
-    const durationMin = Math.max(5, Number(sess.durationMin) || selectedMinutes);
+    const durationMin = Math.max(5, Number(sess.durationMin || sess.estMin) || selectedMinutes);
     const elapsedSec = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
     const remainSec = Math.max(0, durationMin * 60 - elapsedSec);
     const pct = Math.min(100, Math.round((elapsedSec / (durationMin * 60)) * 100));
     return {
+      sessionId: sess.sessionId || '',
       questId: sess.questId,
       title: sess.title || '当前专注',
       durationMin,
@@ -641,7 +657,7 @@ export function initSimpleMode() {
           rewardExp: 30,
         }),
       });
-      targetId = created && created.quest && created.quest.id;
+      targetId = created && ((created.item && created.item.id) || (created.quest && created.quest.id));
     }
     if (!targetId) return;
     await apiJson('/api/growth/session/start', {
@@ -656,40 +672,53 @@ export function initSimpleMode() {
     await loadAndRender();
   }
 
+  function recordCompletedRound({ title, rewardMin = 15, artifactId = null, sessionId = '' }) {
+    const curStrength = getCurrentStrength();
+    const progress = applyStrengthProgressForCompletion(strengthProfile, curStrength, {
+      sessionId,
+      artifactId: artifactId || '',
+    });
+    if (progress.incremented) {
+      saveStrengthProfile(strengthProfile);
+    }
+    const safeTitle = String(title || '本轮专注');
+    const safeReward = Number(rewardMin || 0);
+    const strengthNote = curStrength && progress.incremented
+      ? (progress.promoted ? ` · 晋升「${progress.stageLabel}」阶段！` : ` · ${curStrength.name} +1`)
+      : '';
+    const spoken = progress.promoted && curStrength
+      ? `恭喜，你的${curStrength.name}已晋升至${progress.stageLabel}阶段，增加${safeReward}分钟自由时间。`
+      : (curStrength && progress.incremented
+        ? `已完成${safeTitle}，${curStrength.name}再进一步，增加${safeReward}分钟自由时间。`
+        : `已完成${safeTitle}，增加${safeReward}分钟自由时间。`);
+    const cerSub = progress.promoted && curStrength
+      ? `晋升 · ${progress.stageLabel}`
+      : (curStrength && progress.incremented ? `${curStrength.name} · +1` : 'ORDER · ALIGNED');
+    triggerCelebration(progress.promoted ? '破壁' : '已证', cerSub, spoken);
+    activeFocusSteps = [];
+    showUndoNotice(`已完成「${safeTitle}」· +${safeReward} 分钟自由时间${strengthNote}`, artifactId, {
+      title: safeTitle,
+      strengthId: curStrength ? curStrength.id : '',
+      sessionId: sessionId || '',
+      counted: progress.incremented,
+    });
+    return progress;
+  }
+
   async function completeTask(quest) {
     if (!quest || !quest.id) return;
     const res = await apiJson('/api/growth/quests/complete', {
       method: 'POST',
       body: JSON.stringify({ id: quest.id, evidenceType: 'process' }),
     });
-    const curStrength = getCurrentStrength();
-    let promo = { promoted: false, stageLabel: '' };
-    if (curStrength) {
-      const prevCount = strengthProfile.counts[curStrength.id] || 0;
-      const nextCount = prevCount + 1;
-      strengthProfile.counts[curStrength.id] = nextCount;
-      saveStrengthProfile(strengthProfile);
-      promo = detectStagePromotion(prevCount, nextCount);
+    if (res && res.ok && !res.alreadyDone) {
+      const artId = res.artifact && res.artifact.id ? res.artifact.id : null;
+      recordCompletedRound({
+        title: quest.title,
+        rewardMin: Number(res.rewardMin ?? quest.rewardMin ?? 15),
+        artifactId: artId,
+      });
     }
-    const rewardMin = Number(quest.rewardMin || 15);
-    const strengthNote = curStrength
-      ? (promo.promoted ? ` · 晋升「${promo.stageLabel}」阶段！` : ` · ${curStrength.name} +1`)
-      : '';
-    const spoken = promo.promoted && curStrength
-      ? `恭喜，你的${curStrength.name}已晋升至${promo.stageLabel}阶段，增加${rewardMin}分钟自由时间。`
-      : (curStrength
-        ? `已完成${quest.title}，${curStrength.name}再进一步，增加${rewardMin}分钟自由时间。`
-        : `已完成${quest.title}，增加${rewardMin}分钟自由时间。`);
-    const cerSub = promo.promoted && curStrength
-      ? `晋升 · ${promo.stageLabel}`
-      : (curStrength ? `${curStrength.name} · +1` : 'ORDER · ALIGNED');
-    triggerCelebration(promo.promoted ? '破壁' : '已证', cerSub, spoken);
-    activeFocusSteps = [];
-    const artId = res && res.artifact && res.artifact.id ? res.artifact.id : null;
-    showUndoNotice(`已完成「${quest.title}」· +${rewardMin} 分钟自由时间${strengthNote}`, artId, {
-      title: quest.title,
-      strengthId: curStrength ? curStrength.id : '',
-    });
     await loadAndRender();
   }
 
@@ -699,10 +728,18 @@ export function initSimpleMode() {
       render();
       return;
     }
-    await apiJson('/api/growth/quests/revoke', {
+    const targetUndo = lastUndo;
+    const res = await apiJson('/api/growth/quests/revoke', {
       method: 'POST',
-      body: JSON.stringify({ artifactId: lastUndo.artifactId }),
+      body: JSON.stringify({ artifactId: targetUndo.artifactId }),
     });
+    if (res && res.ok && targetUndo.strengthId && targetUndo.counted !== false) {
+      const rev = revertStrengthProgressForUndo(strengthProfile, targetUndo.strengthId, {
+        sessionId: targetUndo.sessionId || '',
+        artifactId: targetUndo.artifactId || '',
+      });
+      if (rev.reverted) saveStrengthProfile(strengthProfile);
+    }
     lastUndo = null;
     if (undoTimer) {
       clearTimeout(undoTimer);
@@ -711,10 +748,14 @@ export function initSimpleMode() {
     await loadAndRender();
   }
 
-  async function acceptStrengthChallenge(strength) {
+  async function acceptStrengthChallenge(strength, explicitChallenge = null) {
     prepareActiveFocusSteps(strength);
     const count = strengthProfile.counts[strength.id] || 0;
-    const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights);
+    const frontierDirs = frontierState && frontierState.directions ? frontierState.directions : null;
+    const recentArtifacts = (lastDashboard && lastDashboard.recentArtifacts) || [];
+    const challenge = explicitChallenge
+      || (lastRenderedChallenge && lastRenderedChallenge.strengthId === strength.id ? lastRenderedChallenge.challenge : null)
+      || buildTranscendenceChallenge(strength, count, strengthProfile.highlights, recentArtifacts, frontierDirs);
     const created = await apiJson('/api/growth/quests', {
       method: 'POST',
       body: JSON.stringify({
@@ -725,7 +766,7 @@ export function initSimpleMode() {
         rewardExp: 40,
       }),
     });
-    const q = created && created.quest;
+    const q = created && (created.item || created.quest);
     if (q && q.id) {
       await apiJson('/api/growth/session/start', {
         method: 'POST',
@@ -819,18 +860,29 @@ export function initSimpleMode() {
         const timerEl = root.querySelector('#simpleCountdown');
         const arcEl = root.querySelector('#simpleFocusArc');
         if (!live || !timerEl) return;
-        // Autonomous auto-settle when countdown reaches 00:00 — zero accounting friction, consent-first break!
-        if (live.remainSec <= 0 && autoSettlingQuestId !== live.questId) {
-          autoSettlingQuestId = live.questId;
+        // Autonomous auto-settle when countdown reaches 00:00 — single idempotent backend settle!
+        if (live.remainSec <= 0 && autoSettlingQuestId !== (live.sessionId || live.questId)) {
+          autoSettlingQuestId = live.sessionId || live.questId;
           const all = ((lastDashboard && lastDashboard.quests && lastDashboard.quests.main) || [])
             .concat((lastDashboard && lastDashboard.quests && lastDashboard.quests.daily) || []);
           const q = all.find((x) => x.id === live.questId) || { id: live.questId, title: live.title, rewardMin: 15 };
-          stopFocusSession()
-            .then(() => completeTask(q))
-            .then(() => {
+          apiJson('/api/growth/session/settle', {
+            method: 'POST',
+            body: JSON.stringify({ sessionId: live.sessionId, questId: live.questId }),
+          })
+            .then(async (settled) => {
               autoSettlingQuestId = null;
-              justFinishedRound = { title: q.title, rewardMin: Number(q.rewardMin || 15) };
-              render();
+              if (settled && settled.ok && !settled.alreadySettled) {
+                const rewardMin = Number(settled.rewardMin ?? q.rewardMin ?? 15);
+                recordCompletedRound({
+                  title: q.title,
+                  rewardMin,
+                  artifactId: settled.artifact && settled.artifact.id ? settled.artifact.id : null,
+                  sessionId: settled.sessionId || live.sessionId || '',
+                });
+                justFinishedRound = { title: q.title, rewardMin };
+              }
+              await loadAndRender();
             })
             .catch((err) => {
               console.warn('[SimpleMode] auto-settle failed:', err.message);
@@ -1213,6 +1265,7 @@ export function initSimpleMode() {
       const frontierDirs = frontierState && frontierState.directions ? frontierState.directions : null;
       const activeFrontier = resolveStrengthFrontier(strength, frontierDirs);
       const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights, (dash && dash.recentArtifacts) || [], frontierDirs);
+      lastRenderedChallenge = { strengthId: strength.id, challenge };
       const activeSubNiche = (discovery.subNiches && discovery.subNiches[strength.id]) || '';
       const hiddenSpark = discovery.topDiscovered && discovery.topDiscovered.id !== strength.id
         ? discovery.topDiscovered
@@ -1509,11 +1562,21 @@ export function initSimpleMode() {
     } else if (act === 'finish-active') {
       const activeSess = getActiveSessionInfo(lastDashboard);
       if (activeSess) {
-        const all = ((lastDashboard && lastDashboard.quests && lastDashboard.quests.main) || [])
-          .concat((lastDashboard && lastDashboard.quests && lastDashboard.quests.daily) || []);
-        const q = all.find((x) => x.id === activeSess.questId) || { id: activeSess.questId, title: activeSess.title, rewardMin: 15 };
-        await stopFocusSession();
-        await completeTask(q);
+        const settled = await apiJson('/api/growth/session/settle', {
+          method: 'POST',
+          body: JSON.stringify({ sessionId: activeSess.sessionId, questId: activeSess.questId }),
+        });
+        if (settled && settled.ok && !settled.alreadySettled) {
+          const rewardMin = Number(settled.rewardMin ?? 15);
+          recordCompletedRound({
+            title: activeSess.title,
+            rewardMin,
+            artifactId: settled.artifact && settled.artifact.id ? settled.artifact.id : null,
+            sessionId: settled.sessionId || activeSess.sessionId || '',
+          });
+          justFinishedRound = { title: activeSess.title, rewardMin };
+        }
+        await loadAndRender();
       }
     } else if (act === 'stop-active') {
       await stopFocusSession();
@@ -1544,7 +1607,7 @@ export function initSimpleMode() {
             rewardExp: 45,
           }),
         });
-        const q = created && created.quest;
+        const q = created && (created.item || created.quest);
         if (q && q.id) await startFocusTask(q, selectedMinutes || 25);
       } else if (s) {
         await acceptStrengthChallenge(s);
@@ -1556,10 +1619,20 @@ export function initSimpleMode() {
         frontierRefreshing = true;
         render();
         try {
-          const r = await apiJson('/api/growth/strength-frontier/refresh', {
+          let r = await apiJson('/api/growth/strength-frontier/refresh', {
             method: 'POST',
             body: JSON.stringify({ force: true }),
           });
+          if (r && !r.ok && r.code === 'CLOUD_CONSENT_REQUIRED') {
+            const agreed = typeof confirm === 'function'
+              && confirm('当前配置为云端模型，刷新时代前沿方向会将最多 6 条近期成果标题发送至云端。是否授权本次发送？');
+            if (agreed) {
+              r = await apiJson('/api/growth/strength-frontier/refresh', {
+                method: 'POST',
+                body: JSON.stringify({ force: true, cloudConsent: true }),
+              });
+            }
+          }
           if (r && r.ok && r.state) frontierState = r.state;
         } catch (err) {
           console.warn('[SimpleMode] frontier refresh failed:', err.message);
@@ -1620,12 +1693,10 @@ export function initSimpleMode() {
           console.warn('[SimpleMode] proactive state skipped:', err.message);
           return null;
         }),
-        frontierState
-          ? Promise.resolve({ ok: true, state: frontierState })
-          : apiJson('/api/growth/strength-frontier').catch((err) => {
-              console.warn('[SimpleMode] frontier fetch skipped:', err.message);
-              return null;
-            }),
+        apiJson('/api/growth/strength-frontier').catch((err) => {
+          console.warn('[SimpleMode] frontier fetch skipped:', err.message);
+          return null;
+        }),
       ]);
       if (fr && fr.ok && fr.state) {
         frontierState = fr.state;
@@ -1644,18 +1715,29 @@ export function initSimpleMode() {
         }
       }
       if (dash && dash.ok) {
-        const prevCount = lastAutoArtCount;
-        const nextArtCount = Array.isArray(dash.recentArtifacts) ? dash.recentArtifacts.length : 0;
+        const arts = Array.isArray(dash.recentArtifacts) ? dash.recentArtifacts : [];
+        const newest = arts[0] || null;
+        const newestId = newest && newest.id ? String(newest.id) : '';
+        const prevSeenId = lastSeenArtifactId;
         lastDashboard = dash;
-        lastAutoArtCount = nextArtCount;
-        // Detect background autopilot settlement while user never clicked a button!
-        if (prevCount >= 0 && nextArtCount > prevCount && !lastUndo) {
-          const newest = dash.recentArtifacts[0];
-          if (newest && newest.title) {
-            triggerCelebration('已证', '自动专注已入账', `系统已自动为你记入本轮专注：${newest.title}`);
-            showUndoNotice(`后台已自动完成记账：「${newest.title}」`, newest.id || null, {
-              title: newest.title,
-              strengthId: strengthProfile.primaryId || '',
+        lastSeenArtifactId = newestId;
+        // Reconcile ALL unseen valid focus artifacts (works even when page was closed or multiple sessions finished!)
+        const curStrength = getCurrentStrength();
+        const rec = reconcileUnseenFocusArtifacts(strengthProfile, curStrength, arts);
+        if (rec.reconciledCount > 0) {
+          saveStrengthProfile(strengthProfile);
+          if (prevSeenId !== null) {
+            const latestNew = rec.newlyCounted[rec.newlyCounted.length - 1];
+            const latestTitle = (latestNew && (latestNew.title || latestNew.questTitle)) || '本轮专注';
+            const spoken = rec.lastPromo.promoted && curStrength
+              ? `恭喜，你的${curStrength.name}已晋升至${rec.lastPromo.stageLabel}阶段。`
+              : `系统已为你记入 ${rec.reconciledCount} 轮专注：${latestTitle}`;
+            triggerCelebration(rec.lastPromo.promoted ? '破壁' : '已证', rec.lastPromo.promoted ? `晋升 · ${rec.lastPromo.stageLabel}` : '自动专注已入账', spoken);
+            showUndoNotice(`后台已自动完成记账：「${latestTitle}」`, latestNew.id || null, {
+              title: latestTitle,
+              strengthId: curStrength ? curStrength.id : '',
+              sessionId: latestNew.sessionId || '',
+              counted: true,
             });
           }
         }

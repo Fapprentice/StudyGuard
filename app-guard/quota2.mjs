@@ -602,6 +602,13 @@ export function createQuota2({
 
   function flush({ strict = false } = {}) { return write({ strict }); }
 
+  function reload() {
+    pool = null;
+    pendingConsumeFracSec = 0;
+    lastWriteError = '';
+    return summary();
+  }
+
   function summary() {
     const q = p();
     const c = conf();
@@ -645,7 +652,7 @@ export function createQuota2({
     conf, rollIfNeeded, remainSec, remainMin,
     applyEvent, addEarned, addBonusMin, addPenaltyMin, addAdjustmentSec, consumeSec,
     startPause, endPause, isPaused, activePauses,
-    flush, summary, resetPool,
+    flush, reload, summary, resetPool,
     state: () => p(),
   };
 }

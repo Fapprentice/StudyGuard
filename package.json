@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "lint": "eslint --no-inline-config .",
-    "test": "node --test app-guard/fail-fast-contracts.test.mjs app-guard/core-modules.test.mjs app-guard/proactive-engine.test.mjs app-guard/simple-mode.test.mjs app-guard/growth.test.mjs app-guard/growth-api.test.mjs app-guard/quota2.test.mjs app-guard/mobile.test.mjs app-guard/mobile-e2e.test.mjs app-guard/watch.test.mjs app-guard/sensor-bus.test.mjs app-guard/obsidian-bridge.test.mjs app-guard/local-ai.test.mjs app-guard/learning-path.test.mjs app-guard/evolution-engine.test.mjs app-guard/backup-diagnostics.test.mjs app-guard/causal-insights.test.mjs app-guard/v31-integration.test.mjs app-guard/security-regression.test.mjs app-guard/system-hardening.test.mjs relay/test/relay.test.mjs",
+    "test": "node --test app-guard/fail-fast-contracts.test.mjs app-guard/core-modules.test.mjs app-guard/proactive-engine.test.mjs app-guard/simple-mode.test.mjs app-guard/growth.test.mjs app-guard/growth-api.test.mjs app-guard/quota2.test.mjs app-guard/mobile.test.mjs app-guard/mobile-e2e.test.mjs app-guard/watch.test.mjs app-guard/sensor-bus.test.mjs app-guard/obsidian-bridge.test.mjs app-guard/local-ai.test.mjs app-guard/learning-path.test.mjs app-guard/evolution-engine.test.mjs app-guard/backup-diagnostics.test.mjs app-guard/causal-insights.test.mjs app-guard/v31-integration.test.mjs app-guard/v41-stability.test.mjs app-guard/security-regression.test.mjs app-guard/system-hardening.test.mjs relay/test/relay.test.mjs",
     "verify": "npm run lint && npm test",
     "dist": "electron-builder --win portable --x64"
   },

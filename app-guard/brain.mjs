@@ -211,18 +211,34 @@ export function normalize(obj) {
 }
 
 // ---------- 对外 ----------
-export function modelCfgOf(pageCfg, b) {
+export function modelCfgOf(pageCfg, b = {}) {
   const base = (pageCfg && pageCfg.t2) || {};
+  const override = b && typeof b === 'object' ? b : {};
   const t2 = {
     ...base,
-    timeoutMs: Math.max(2000, Number(b.timeoutMs) || 15000),
-    temperature: Number.isFinite(Number(b.temperature)) ? Number(b.temperature) : 0.85,
+    timeoutMs: Math.max(2000, Number(override.timeoutMs) || 15000),
+    temperature: Number.isFinite(Number(override.temperature)) ? Number(override.temperature) : 0.85,
   };
-  if (b.provider) t2.provider = b.provider;
-  if (b.protocol) t2.protocol = b.protocol;
-  if (b.baseUrl) t2.baseUrl = b.baseUrl;
-  if (b.model) t2.model = b.model;
-  if (b.apiKey) t2.apiKey = b.apiKey;
+  const baseProvider = String(base.provider || '').trim().toLowerCase();
+  const baseUrl = String(base.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+  const nextProvider = String(override.provider || '').trim().toLowerCase();
+  const nextBaseUrl = String(override.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+  const endpointChanged = Boolean(
+    (nextBaseUrl && nextBaseUrl !== baseUrl)
+    || (nextProvider && baseProvider && nextProvider !== baseProvider)
+    || (Array.isArray(override.baseUrls) && override.baseUrls.length > 0),
+  );
+  if (override.provider) t2.provider = override.provider;
+  if (override.protocol) t2.protocol = override.protocol;
+  if (override.baseUrl) t2.baseUrl = override.baseUrl;
+  if (Array.isArray(override.baseUrls)) t2.baseUrls = override.baseUrls;
+  if (override.model) t2.model = override.model;
+  if (override.apiKey) {
+    t2.apiKey = override.apiKey;
+  } else if (endpointChanged) {
+    // 覆盖了模型服务商或端点地址且未显式提供密钥时，严禁从基础 page.t2 继承旧服务密钥
+    t2.apiKey = '';
+  }
   return { t2 };
 }
 

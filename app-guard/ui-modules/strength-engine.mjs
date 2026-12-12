@@ -188,15 +188,23 @@ export function getMicroStepsForStrength(strengthId) {
   return STRENGTH_MICRO_STEPS[strengthId] || STRENGTH_MICRO_STEPS.create;
 }
 
+function assertNonNegativeCount(value, name = 'count') {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative finite number`);
+  }
+  return value;
+}
+
 export function getStrengthStageIndex(count) {
-  if (count >= 12) return 3;
-  if (count >= 6) return 2;
-  if (count >= 2) return 1;
+  const n = assertNonNegativeCount(count, 'count');
+  if (n >= 12) return 3;
+  if (n >= 6) return 2;
+  if (n >= 2) return 1;
   return 0;
 }
 
 export function getAutonomyMode(count = 0) {
-  const n = Math.max(0, Number(count) || 0);
+  const n = assertNonNegativeCount(count, 'count');
   if (n >= 6) {
     return { mode: 'autonomous', label: '自主超越', showMicroSteps: false, allowSelfAuthored: true };
   }
@@ -204,18 +212,113 @@ export function getAutonomyMode(count = 0) {
 }
 
 export function detectStagePromotion(prevCount, nextCount) {
-  const prevBeyond = prevCount >= 20;
-  const nextBeyond = nextCount >= 20;
+  const prev = assertNonNegativeCount(prevCount, 'prevCount');
+  const next = assertNonNegativeCount(nextCount, 'nextCount');
+  const prevBeyond = prev >= 20;
+  const nextBeyond = next >= 20;
   if (!prevBeyond && nextBeyond) {
     return { promoted: true, stageLabel: '突破边界' };
   }
-  const prevIdx = getStrengthStageIndex(prevCount);
-  const nextIdx = getStrengthStageIndex(nextCount);
+  const prevIdx = getStrengthStageIndex(prev);
+  const nextIdx = getStrengthStageIndex(next);
   if (nextIdx > prevIdx) {
     const labels = ['萌芽', '拿手', '出众', '超越'];
     return { promoted: true, stageLabel: labels[nextIdx] || '超越' };
   }
   return { promoted: false, stageLabel: '' };
+}
+
+export function applyStrengthProgressForCompletion(profile, strength, { sessionId = '', artifactId = '' } = {}) {
+  if (!profile || typeof profile !== 'object') {
+    throw new TypeError('profile must be an object');
+  }
+  if (!strength || typeof strength.id !== 'string' || !strength.id.trim()) {
+    return { incremented: false, promoted: false, stageLabel: '', prevCount: 0, nextCount: 0 };
+  }
+  if (!profile.counts || typeof profile.counts !== 'object') profile.counts = {};
+  if (!Array.isArray(profile.countedSessionIds)) profile.countedSessionIds = [];
+  const rawPrev = profile.counts[strength.id];
+  const prevCount = rawPrev === undefined ? 0 : assertNonNegativeCount(rawPrev, 'profile.counts[strength.id]');
+  const dedupKey = String(sessionId || artifactId || '').trim();
+  if (dedupKey && profile.countedSessionIds.includes(dedupKey)) {
+    return { incremented: false, promoted: false, stageLabel: '', prevCount, nextCount: prevCount };
+  }
+  const nextCount = prevCount + 1;
+  profile.counts[strength.id] = nextCount;
+  if (dedupKey) {
+    profile.countedSessionIds = [...profile.countedSessionIds, dedupKey].slice(-200);
+  }
+  const promo = detectStagePromotion(prevCount, nextCount);
+  return {
+    incremented: true,
+    promoted: promo.promoted,
+    stageLabel: promo.stageLabel,
+    prevCount,
+    nextCount,
+  };
+}
+
+export function revertStrengthProgressForUndo(profile, strengthId, { sessionId = '', artifactId = '' } = {}) {
+  if (!profile || typeof profile !== 'object') {
+    throw new TypeError('profile must be an object');
+  }
+  const sid = typeof strengthId === 'string' ? strengthId.trim() : '';
+  if (!sid || !profile.counts || typeof profile.counts !== 'object') {
+    return { reverted: false, nextCount: 0 };
+  }
+  const rawPrev = profile.counts[sid];
+  const prevCount = rawPrev === undefined ? 0 : assertNonNegativeCount(rawPrev, 'profile.counts[strengthId]');
+  const dedupKey = String(sessionId || artifactId || '').trim();
+  if (dedupKey) {
+    if (!Array.isArray(profile.countedSessionIds) || !profile.countedSessionIds.includes(dedupKey)) {
+      return { reverted: false, nextCount: prevCount };
+    }
+    profile.countedSessionIds = profile.countedSessionIds.filter((x) => x !== dedupKey);
+  }
+  if (prevCount <= 0) {
+    return { reverted: false, nextCount: 0 };
+  }
+  const nextCount = prevCount - 1;
+  profile.counts[sid] = nextCount;
+  return { reverted: true, nextCount };
+}
+
+const NON_FOCUS_EVIDENCE_TYPES = new Set(['obsidian_import', 'passive_study', 'epiphany', 'external', 'git_commit']);
+
+export function isCountableFocusArtifact(artifact) {
+  if (!artifact || typeof artifact !== 'object') return false;
+  if (artifact.status === 'revoked' || artifact.status === 'dismissed' || artifact.status === 'pending_review') return false;
+  if (NON_FOCUS_EVIDENCE_TYPES.has(artifact.evidenceType)) return false;
+  if (artifact.sessionId) return true;
+  if (artifact.evidenceType === 'ambient_auto' || artifact.autoSettled) return true;
+  return Boolean(artifact.questId && (Number(artifact.durationMin || 0) > 0 || Number(artifact.rewardMin || 0) > 0));
+}
+
+export function reconcileUnseenFocusArtifacts(profile, strength, recentArtifacts = []) {
+  if (!profile || typeof profile !== 'object') {
+    throw new TypeError('profile must be an object');
+  }
+  if (!strength || typeof strength.id !== 'string' || !strength.id.trim() || !Array.isArray(recentArtifacts)) {
+    return { reconciledCount: 0, newlyCounted: [], lastPromo: { promoted: false, stageLabel: '' } };
+  }
+  const chronological = [...recentArtifacts].reverse();
+  const newlyCounted = [];
+  let lastPromo = { promoted: false, stageLabel: '' };
+  for (const art of chronological) {
+    if (!isCountableFocusArtifact(art)) continue;
+    const dedupKey = String(art.sessionId || art.id || '').trim();
+    if (!dedupKey) continue;
+    if (Array.isArray(profile.countedSessionIds) && profile.countedSessionIds.includes(dedupKey)) continue;
+    const res = applyStrengthProgressForCompletion(profile, strength, {
+      sessionId: art.sessionId || '',
+      artifactId: art.id || '',
+    });
+    if (res.incremented) {
+      newlyCounted.push(art);
+      if (res.promoted) lastPromo = { promoted: true, stageLabel: res.stageLabel };
+    }
+  }
+  return { reconciledCount: newlyCounted.length, newlyCounted, lastPromo };
 }
 
 function matchStrengthIds(text) {
@@ -249,11 +352,17 @@ function detectSubNiche(strength, texts) {
 }
 
 export function timeDecayWeight(isoDate, nowMs = Date.now(), halfLifeDays = 30) {
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+    throw new TypeError('nowMs must be a finite number');
+  }
+  if (typeof halfLifeDays !== 'number' || !Number.isFinite(halfLifeDays) || halfLifeDays <= 0) {
+    throw new RangeError('halfLifeDays must be a positive finite number');
+  }
   if (!isoDate) return 1.0;
   const ts = typeof isoDate === 'number' ? isoDate : Date.parse(String(isoDate));
   if (!Number.isFinite(ts)) return 1.0;
   const ageDays = Math.max(0, (nowMs - ts) / 86_400_000);
-  const decay = 0.5 ** (ageDays / Math.max(1, halfLifeDays));
+  const decay = 0.5 ** (ageDays / halfLifeDays);
   return Math.max(0.2, Math.round(decay * 1000) / 1000);
 }
 
@@ -294,11 +403,12 @@ export function analyzeRealStrengths(dash, strengthProfile, nowMs = Date.now()) 
   // Signal 1: Recent completed artifacts weighted by real duration + 30-day time decay
   const arts = (dash && dash.recentArtifacts) || [];
   for (const a of arts) {
-    const text = `${(a && a.title) || ''} ${(a && a.note) || ''}`.trim();
+    const artTitle = (a && (a.title || a.questTitle)) || '';
+    const text = `${artTitle} ${(a && a.note) || ''}`.trim();
     if (!text) continue;
     const durMin = Number((a && (a.durationMin || a.minutes || a.estMin)) || 15);
     const flowWeight = durMin >= 30 ? 2.0 : (durMin >= 20 ? 1.5 : 1.0);
-    const recency = timeDecayWeight(a && (a.at || a.completedAt || a.createdAt), nowMs);
+    const recency = timeDecayWeight(a && (a.at || a.ts || a.completedAt || a.createdAt), nowMs);
     for (const id of matchStrengthIds(text)) {
       scores[id] += flowWeight * recency;
       matchedTexts[id].push(text);
@@ -371,7 +481,7 @@ export function analyzeRealStrengths(dash, strengthProfile, nowMs = Date.now()) 
 export function buildTranscendenceChallenge(strength, count = 0, highlights = [], recentArtifacts = [], frontierOverrides = null) {
   const safeStrength = strength || STRENGTH_CATALOG[0];
   const frontier = resolveStrengthFrontier(safeStrength, frontierOverrides);
-  const n = Math.max(0, Number(count) || 0);
+  const n = assertNonNegativeCount(count, 'count');
   const isBeyond = n >= 20;
   const stageIdx = getStrengthStageIndex(n);
   const baseStep = safeStrength.ladder[stageIdx] || safeStrength.ladder[0];
@@ -381,9 +491,10 @@ export function buildTranscendenceChallenge(strength, count = 0, highlights = []
 
   // Ground next step in the user's most recent relevant real artifact when available
   const recentMatch = Array.isArray(recentArtifacts)
-    ? recentArtifacts.find((a) => a && a.title && matchStrengthIds(a.title).includes(safeStrength.id))
+    ? recentArtifacts.find((a) => a && (a.title || a.questTitle) && matchStrengthIds(a.title || a.questTitle).includes(safeStrength.id))
     : null;
-  const anchorPrefix = recentMatch ? `承接「${String(recentMatch.title).slice(0, 16)}」：` : '';
+  const anchorTitle = recentMatch ? String(recentMatch.title || recentMatch.questTitle) : '';
+  const anchorPrefix = anchorTitle ? `承接「${anchorTitle.slice(0, 16)}」：` : '';
 
   if (isBeyond) {
     return {

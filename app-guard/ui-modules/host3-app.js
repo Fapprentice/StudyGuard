@@ -4,7 +4,7 @@
     let editorMode = { id: null, kind: 'main' };
     let runningSession = null;
     let timerHandle = null;
-    let feynmanState = { question: '', passed: false, title: '' };
+    let feynmanState = { question: '', passed: false, token: '', title: '' };
     let lastAiSuggestions = [];
 
     async function api(url, opts = {}) {
@@ -1774,7 +1774,7 @@
       activeQuestId = id;
       const list = kind === 'daily' ? (STATE.quests.daily || []) : (STATE.quests.main || []);
       const m = list.find((x) => x.id === id);
-      feynmanState = { question: '', passed: false, title: (m && m.title) || '' };
+      feynmanState = { question: '', passed: false, token: '', title: (m && m.title) || '' };
       if (document.getElementById('cmpEvidence').value === 'check') document.getElementById('cmpEvidence').value = 'artifact';
       document.getElementById('cmpTitle').textContent = m
         ? `结算：${m.title}${elapsedMin ? `（${elapsedMin} 分）` : ''}`
@@ -1798,6 +1798,7 @@
       qEl.textContent = '系统正在生成费曼追问…';
       stEl.textContent = '';
       feynmanState.passed = false;
+      feynmanState.token = '';
       const r = await api('/api/growth/feynman/ask', {
         method: 'POST',
         body: JSON.stringify({ questId: activeQuestId, title: feynmanState.title, note: document.getElementById('cmpNote').value }),
@@ -1812,6 +1813,7 @@
       const ans = answerEl.value.trim();
       const stEl = document.getElementById('feynmanStatus');
       feynmanState.passed = false;
+      feynmanState.token = '';
       verifyBtn.disabled = true;
       stEl.textContent = '核验中…';
       try {
@@ -1821,6 +1823,7 @@
         });
         if (ans === answerEl.value.trim() && r && r.verdict === 'pass') {
           feynmanState.passed = true;
+          feynmanState.token = String(r.feynmanToken || '');
           stEl.textContent = r.offline ? '离线核验通过 · 解锁 120% 奖励' : '已通过 · 解锁 120% 奖励';
           stEl.style.color = 'var(--ok)';
           if (!document.getElementById('cmpNote').value.trim()) document.getElementById('cmpNote').value = ans;
@@ -1832,6 +1835,7 @@
         stEl.style.color = 'var(--warn)';
       } catch (error) {
         feynmanState.passed = false;
+        feynmanState.token = '';
         if (document.getElementById('cmpEvidence').value === 'check') document.getElementById('cmpEvidence').value = 'process';
         stEl.textContent = `核验未完成：${error.message}；未解锁额外奖励。`;
         stEl.style.color = 'var(--warn)';
@@ -1840,8 +1844,9 @@
       }
     };
     document.getElementById('feynmanAnswer').addEventListener('input', () => {
-      if (!feynmanState.passed) return;
+      if (!feynmanState.passed && !feynmanState.token) return;
       feynmanState.passed = false;
+      feynmanState.token = '';
       if (document.getElementById('cmpEvidence').value === 'check') document.getElementById('cmpEvidence').value = 'process';
       const stEl = document.getElementById('feynmanStatus');
       stEl.textContent = '答案已修改，请重新提交核验；额外奖励未解锁。';
@@ -1861,6 +1866,7 @@
           resumeTarget: document.getElementById('cmpResume').value,
           durationMin: dur,
           feynmanPassed: !!feynmanState.passed,
+          feynmanToken: feynmanState.passed ? (feynmanState.token || '') : '',
         }),
       });
       if (runningSession && runningSession.questId === activeQuestId) {

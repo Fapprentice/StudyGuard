@@ -3,7 +3,7 @@ import { buildDiagnosticBundle, exportBackupArchive, restoreBackupArchive } from
 import { SYSTEM_TEMPLATES } from './growth-templates.mjs';
 import { sendJson } from './http-utils.mjs';
 
-export async function handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, spawnProcess, platform = process.platform }) {
+export async function handleSystemRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, QUOTA2, VALIDT = null, EVOLUTION = null, AI_AUTOPILOT = null, PROACTIVE = null, MOBILE, WATCH, SECRET_STORE, GROWTH, dataDir, pollMijiaAndBroadcast, onAfterRestore = null, spawnProcess, platform = process.platform }) {
     // 1) 统一链路健康诊断、脱敏诊断包、系统剧本与加密备份/恢复接口
     if (url === '/api/system/templates' && req.method === 'GET') {
       return sendJson(res, 200, {
@@ -62,9 +62,41 @@ export async function handleSystemRoutes(req, res, { url, port, cors, originOk, 
         passphrase: String((body && body.passphrase) || ''),
       });
       if (r.ok) {
-        emitSystemPulse('backup_restore', `🛟 已从备份安全恢复 ${r.restored.length} 个数据文件（已留存恢复前快照）`, { priority: 'high' });
+        const reloadedModules = [];
+        const reloadFailed = [];
+        if (QUOTA2 && typeof QUOTA2.reload === 'function') { QUOTA2.reload(); reloadedModules.push('quota2'); }
+        if (VALIDT && typeof VALIDT.reload === 'function') { VALIDT.reload(); reloadedModules.push('validtime'); }
+        if (EVOLUTION && typeof EVOLUTION.reload === 'function') { EVOLUTION.reload(); reloadedModules.push('evolution'); }
+        if (AI_AUTOPILOT && typeof AI_AUTOPILOT.reload === 'function') { AI_AUTOPILOT.reload(); reloadedModules.push('ai_autopilot'); }
+        if (SENSOR_BUS && typeof SENSOR_BUS.reload === 'function') { SENSOR_BUS.reload(); reloadedModules.push('sensor_bus'); }
+        if (PROACTIVE && typeof PROACTIVE.reload === 'function') { PROACTIVE.reload(); reloadedModules.push('proactive'); }
+        if (typeof onAfterRestore === 'function') {
+          const cfgReloaded = onAfterRestore(r);
+          if (cfgReloaded === false) {
+            reloadFailed.push('config');
+          } else {
+            reloadedModules.push('config');
+          }
+        }
+        if (reloadFailed.length > 0) {
+          return sendJson(res, 500, {
+            ...r,
+            ok: false,
+            reloaded: false,
+            reloadedModules,
+            reloadFailed,
+            error: `备份文件已写入但运行态重载失败：${reloadFailed.join(', ')}`,
+          }, cors);
+        }
+        emitSystemPulse('backup_restore', `🛟 已从备份安全恢复 ${r.restored.length} 个数据文件（已留存恢复前快照并重载运行态）`, { priority: 'high' });
+        return sendJson(res, 200, {
+          ...r,
+          reloaded: true,
+          reloadedModules,
+          quota: QUOTA2 && typeof QUOTA2.summary === 'function' ? QUOTA2.summary() : null,
+        }, cors);
       }
-      return sendJson(res, r.ok ? 200 : 400, r, cors);
+      return sendJson(res, 400, r, cors);
     }
   
     if (url === '/api/system/health' && req.method === 'GET') {

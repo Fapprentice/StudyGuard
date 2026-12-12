@@ -13,12 +13,15 @@ import {
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveT2 } from './pagebrain.mjs';
 
 export const BACKUP_WHITELIST = [
   'profile.json',
@@ -29,6 +32,8 @@ export const BACKUP_WHITELIST = [
   'system.json',
   'study.json',
   'tasks.json',
+  'task-plan.json',
+  'task-dispatch.json',
   'validtime.json',
   'config.json',
   'pageoverride.json',
@@ -38,6 +43,8 @@ export const BACKUP_WHITELIST = [
   'evolution-log.jsonl',
   'learning-path.json',
   'ai-autopilot.json',
+  'proactive-state.json',
+  'strength-frontier.json',
 ];
 
 const SECRET_KEY_RE = /(token|secret|apikey|api_key|password|passphrase|cookie|ssecurity|bindkey|authorization)/i;
@@ -77,6 +84,128 @@ export function sanitizeValue(val, depth = 0) {
     return out;
   }
   return val;
+}
+
+function isRedactedPlaceholder(str) {
+  return str === '<REDACTED>' || str === 'Bearer <REDACTED>' || str === 'sk-<REDACTED>' || /<REDACTED>|<USER>/.test(str);
+}
+
+function normalizeEndpointStr(raw) {
+  return typeof raw === 'string' ? raw.trim().replace(/\/+$/, '').toLowerCase() : '';
+}
+
+function isModelConfigLike(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  return Boolean(obj.provider || obj.protocol || obj.kind || obj.baseUrl || Array.isArray(obj.baseUrls) || obj.model);
+}
+
+function endpointIdentity(obj, peerLooksLikeModel = false) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const provider = normalizeEndpointStr(obj.provider);
+  const urls = new Set();
+  const baseUrl = normalizeEndpointStr(obj.baseUrl);
+  const url = normalizeEndpointStr(obj.url);
+  const host = normalizeEndpointStr(obj.host);
+  if (baseUrl) urls.add(baseUrl);
+  if (url) urls.add(url);
+  if (host) urls.add(host);
+  if (Array.isArray(obj.baseUrls)) {
+    for (const item of obj.baseUrls) {
+      const norm = normalizeEndpointStr(item);
+      if (norm) urls.add(norm);
+    }
+  }
+  if (isModelConfigLike(obj) || peerLooksLikeModel) {
+    const resolved = resolveT2({ t2: obj });
+    for (const b of resolved.bases || []) {
+      const norm = normalizeEndpointStr(b);
+      if (norm) urls.add(norm);
+    }
+  }
+  if (!provider && urls.size === 0) return null;
+  return { provider, urls };
+}
+
+function endpointsConflict(incObj, extObj) {
+  const peerModel = isModelConfigLike(incObj) || isModelConfigLike(extObj);
+  const a = endpointIdentity(incObj, peerModel);
+  const b = endpointIdentity(extObj, peerModel);
+  if (!a || !b) return false;
+  if (a.provider && b.provider && a.provider !== b.provider) return true;
+  for (const targetUrl of a.urls) {
+    if (!b.urls.has(targetUrl)) return true;
+  }
+  return false;
+}
+
+function containsSecretValue(val, depth = 0) {
+  if (depth > 8 || !val || typeof val !== 'object') return false;
+  if (Array.isArray(val)) return val.some((item) => containsSecretValue(item, depth + 1));
+  for (const [k, v] of Object.entries(val)) {
+    if (SECRET_KEY_RE.test(k) && typeof v === 'string' && v.length > 0 && !isRedactedPlaceholder(v)) {
+      return true;
+    }
+    if (v && typeof v === 'object' && containsSecretValue(v, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function restoreSanitizedSecrets(incoming, existing, stats = { preservedCount: 0, unboundCount: 0 }, depth = 0) {
+  if (depth > 8 || incoming === null || incoming === undefined) return incoming;
+  if (typeof incoming === 'string') {
+    if (isRedactedPlaceholder(incoming)) {
+      if (typeof existing === 'string' && existing.length > 0 && !isRedactedPlaceholder(existing)) {
+        stats.preservedCount += 1;
+        return existing;
+      }
+      if (incoming === '<REDACTED>' || incoming === 'Bearer <REDACTED>' || incoming === 'sk-<REDACTED>') return '';
+    }
+    return incoming;
+  }
+  if (Array.isArray(incoming)) {
+    return incoming.map((item, idx) => restoreSanitizedSecrets(item, Array.isArray(existing) ? existing[idx] : undefined, stats, depth + 1));
+  }
+  if (typeof incoming === 'object') {
+    const out = {};
+    const existingObj = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : null;
+    const endpointChanged = existingObj ? endpointsConflict(incoming, existingObj) : false;
+    for (const [k, v] of Object.entries(incoming)) {
+      const prevVal = existingObj ? existingObj[k] : undefined;
+      if (SECRET_KEY_RE.test(k)) {
+        const hasPrev = typeof prevVal === 'string' && prevVal.length > 0 && !isRedactedPlaceholder(prevVal);
+        const incomingEmptyOrRedacted = v === '' || v === null || v === undefined || (typeof v === 'string' && isRedactedPlaceholder(v));
+        if (incomingEmptyOrRedacted) {
+          if (hasPrev && !endpointChanged) {
+            out[k] = prevVal;
+            stats.preservedCount += 1;
+          } else {
+            out[k] = '';
+            if (hasPrev && endpointChanged) stats.unboundCount += 1;
+          }
+        } else {
+          out[k] = restoreSanitizedSecrets(v, endpointChanged ? undefined : prevVal, stats, depth + 1);
+        }
+      } else {
+        out[k] = restoreSanitizedSecrets(v, endpointChanged ? undefined : prevVal, stats, depth + 1);
+      }
+    }
+    if (existingObj && !endpointChanged) {
+      for (const [k, prevVal] of Object.entries(existingObj)) {
+        if (k in out) continue;
+        if (SECRET_KEY_RE.test(k) && typeof prevVal === 'string' && prevVal.length > 0 && !isRedactedPlaceholder(prevVal)) {
+          out[k] = prevVal;
+          stats.preservedCount += 1;
+        } else if (prevVal && typeof prevVal === 'object' && !Array.isArray(prevVal) && containsSecretValue(prevVal, depth + 1)) {
+          out[k] = structuredClone(prevVal);
+          stats.preservedCount += 1;
+        }
+      }
+    }
+    return out;
+  }
+  return incoming;
 }
 
 function sanitizeConfigForBackup(rawText) {
@@ -203,20 +332,11 @@ export function restoreBackupArchive({
     return { ok: false, error: '备份缺少 files 数据段' };
   }
 
-  // 恢复前留存一份本地防误删快照
-  const snapshotDir = path.join(dataDir, 'backups', `pre-restore-${Date.now()}`);
-  try {
-    const pre = exportBackupArchive({ dataDir, includeSecrets: false });
-    if (pre.ok) {
-      atomicWriteUtf8(path.join(snapshotDir, 'snapshot.json'), JSON.stringify(pre.archive, null, 2));
-    }
-  } catch (error) {
-    return { ok: false, error: `无法创建恢复前快照：${error.message || String(error)}` };
-  }
-
   const allowed = new Set(BACKUP_WHITELIST);
-  const restored = [];
+  const prepared = [];
   const skipped = [];
+  let secretsPreserved = false;
+  let secretsUnbound = 0;
 
   for (const [name, content] of Object.entries(payload.files)) {
     if (!allowed.has(name) || name.includes('..') || name.includes('/') || name.includes('\\')) {
@@ -227,7 +347,77 @@ export function restoreBackupArchive({
       skipped.push(name);
       continue;
     }
-    atomicWriteUtf8(path.join(dataDir, name), content);
+    let finalContent = content;
+    if (name.endsWith('.json')) {
+      let parsed;
+      try {
+        parsed = JSON.parse(content);
+      } catch {
+        return { ok: false, error: `备份中的 ${name} 不是合法 JSON，已中止恢复` };
+      }
+      if (name === 'config.json') {
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { ok: false, error: '备份中的 config.json 必须是 JSON 对象，已中止恢复' };
+        }
+        if (payload.sanitized !== false || /<REDACTED>|<USER>/.test(content)) {
+          const existingPath = path.join(dataDir, 'config.json');
+          let existingObj = null;
+          if (existsSync(existingPath)) {
+            try {
+              existingObj = JSON.parse(readFileSync(existingPath, 'utf8'));
+            } catch {
+              return { ok: false, error: '当前 config.json 无法解析，无法安全保留本机凭据，已中止恢复' };
+            }
+          }
+          const stats = { preservedCount: 0, unboundCount: 0 };
+          const merged = restoreSanitizedSecrets(parsed, existingObj, stats);
+          finalContent = JSON.stringify(merged, null, 2);
+          secretsPreserved = stats.preservedCount > 0;
+          secretsUnbound = stats.unboundCount;
+        }
+      }
+    }
+    prepared.push([name, finalContent]);
+  }
+
+  // 恢复前留存一份本地完整防误删快照（含本机凭据，仅存本机 backups 目录）
+  const backupsRoot = path.join(dataDir, 'backups');
+  const snapshotDir = path.join(backupsRoot, `pre-restore-${Date.now()}`);
+  try {
+    const pre = exportBackupArchive({ dataDir, includeSecrets: true });
+    if (pre.ok) {
+      atomicWriteUtf8(path.join(snapshotDir, 'snapshot.json'), JSON.stringify(pre.archive, null, 2));
+    }
+  } catch (error) {
+    return { ok: false, error: `无法创建恢复前快照：${error.message || String(error)}` };
+  }
+
+  // 独立清理旧自动快照：损坏的历史快照保留并记录警告，不阻断当前正常恢复
+  const pruneWarnings = [];
+  try {
+    const autoSnapDirs = readdirSync(backupsRoot)
+      .filter((name) => /^pre-restore-\d{13}$/.test(name))
+      .sort();
+    for (const oldDir of autoSnapDirs.slice(0, Math.max(0, autoSnapDirs.length - 5))) {
+      const dirPath = path.join(backupsRoot, oldDir);
+      try {
+        const entries = readdirSync(dirPath);
+        if (entries.length !== 1 || entries[0] !== 'snapshot.json') continue;
+        const snapRaw = JSON.parse(readFileSync(path.join(dirPath, 'snapshot.json'), 'utf8'));
+        if (snapRaw && snapRaw.schema === 'studyguard-backup-v1') {
+          rmSync(dirPath, { recursive: true, force: true });
+        }
+      } catch (pruneErr) {
+        pruneWarnings.push(`${oldDir}: ${pruneErr.message || String(pruneErr)}`);
+      }
+    }
+  } catch (listErr) {
+    pruneWarnings.push(`backups: ${listErr.message || String(listErr)}`);
+  }
+
+  const restored = [];
+  for (const [name, finalContent] of prepared) {
+    atomicWriteUtf8(path.join(dataDir, name), finalContent);
     restored.push(name);
   }
 
@@ -235,6 +425,9 @@ export function restoreBackupArchive({
     ok: true,
     restored,
     skipped,
+    secretsPreserved,
+    secretsUnbound,
+    pruneWarnings,
     preRestoreDir: snapshotDir,
     exportedAt: payload.exportedAt || '',
   };

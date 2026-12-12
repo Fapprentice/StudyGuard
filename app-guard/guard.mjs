@@ -39,7 +39,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomInt, randomBytes, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
-import { classifyPage, setOverride as setPageOverride, isBrowserProc, warmupT2, testModel, chatText, resolveT2, PROVIDERS, DEFAULT_PAGE_CFG, setAgentBridge } from './pagebrain.mjs';
+import { classifyPage, setOverride as setPageOverride, isBrowserProc, warmupT2, testModel, chatText, resolveT2, isLocalModelConfig, PROVIDERS, DEFAULT_PAGE_CFG, setAgentBridge } from './pagebrain.mjs';
 import {
   DEFAULT_SYS, readSys, writeSys, addExp, rollLoot, rollPunish, rollCrit,
   pushMsg, pruneSeen, evalAchievements, summaryOf as sysSummaryOf, levelFromExp, titleOf, TITLES, expNeed,
@@ -70,7 +70,8 @@ import { createObsidianBridge } from './obsidian-bridge.mjs';
 import { createHealthMonitor } from './health-monitor.mjs';
 import { createSecretStore } from './secret-store.mjs';
 import { handleIntegrationRoutes, isAllowedLanRequest } from './routes-integration.mjs';
-import { handleGrowthRoutes } from './routes-growth.mjs';
+import { readJsonBody } from './http-utils.mjs';
+import { handleGrowthRoutes, finalizeSettledSession } from './routes-growth.mjs';
 import { handleCopilotRoutes } from './routes-copilot.mjs';
 import { handleMcpRoute } from './routes-mcp.mjs';
 import { createLegacyTaskStore, normTaskItem } from './legacy-tasks.mjs';
@@ -364,10 +365,10 @@ function buildLists() {
 }
 
 // config.json 被界面改过后自动重载，不用重启守护
-function reloadCfgIfChanged() {
+function reloadCfgIfChanged(force = false) {
   try {
     const m = statSync(CFG_PATH).mtimeMs;
-    if (m === cfgStamp) return false;
+    if (!force && m === cfgStamp) return false;
     cfg = JSON.parse(readFileSync(CFG_PATH, 'utf8'));
     unprotectCfgSecrets(cfg);
     cfgStamp = m;
@@ -501,12 +502,21 @@ const PROACTIVE = createProactiveEngine({
 const STRENGTH_FRONTIER = createStrengthFrontierStore({
   dataDir: DATA_DIR,
   ttlDays: 30,
-  aiCall: async (prompt) => {
+  aiCall: async (prompt, { cloudConsent = false } = {}) => {
     const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-    if (!mcfg || (!mcfg.local && !mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+    if (!mcfg || !mcfg.baseUrl || !mcfg.model) {
       return null;
     }
-    return chatText(mcfg, [
+    const isLocal = isLocalModelConfig(mcfg);
+    if (!isLocal && !mcfg.apiKey && mcfg.protocol !== 'ollama') {
+      return null;
+    }
+    if (!isLocal && !cloudConsent) {
+      const err = new Error('当前配置为非本机模型端点，刷新前沿方向可能发送近期成果标题至外部服务，请先明确授权（cloudConsent: true）或改用本地模型');
+      err.code = 'CLOUD_CONSENT_REQUIRED';
+      throw err;
+    }
+    const out = await chatText(mcfg, [
       {
         role: 'system',
         content: '你是面向全年龄用户的时代前沿发展顾问。请严格返回 JSON 对象，不要包含额外解释。',
@@ -517,6 +527,7 @@ const STRENGTH_FRONTIER = createStrengthFrontierStore({
       temperature: 0.4,
       timeoutMs: 12000,
     });
+    return out && typeof out.text === 'string' ? out.text : '';
   },
 });
 const LEARNING_PATH = createLearningPath(DATA_DIR);
@@ -713,6 +724,30 @@ setInterval(() => {
       emitSystemPulse('morning_awaken', `☀ 晨间觉醒：${[rd, gw, nba].filter(Boolean).join(' · ')}`);
     }
 
+    // 0.5) 服务端专注会话到期自动结算（即使用户关闭简洁页面或切换专业模式，也能可靠完成结算并解除无感托管阻塞）
+    if (dash.activeSession && dash.activeSession.endAt) {
+      const wLatest = (WATCH.status() || {}).latest;
+      const sleepMeta = wLatest && wLatest.metricMeta && wLatest.metricMeta.sleep;
+      const watchSleepHours = (sleepMeta && sleepMeta.quality === 'ok' && !sleepMeta.stale)
+        ? Number(wLatest.metrics && wLatest.metrics.sleep && wLatest.metrics.sleep.hours)
+        : NaN;
+      const expRes = GROWTH.settleExpiredSession({
+        nowMs: now.getTime(),
+        currentValidSec: validSec,
+        watchSleepHours,
+        remainMin: (QUOTA2.summary() || {}).remainMin,
+      });
+      if (expRes && expRes.ok && expRes.settled) {
+        finalizeSettledSession(expRes, {
+          LEARNING_PATH,
+          QUOTA2,
+          MOBILE,
+          quotaAudit,
+          emitSystemPulse,
+        });
+      }
+    }
+
     // 1) 无感深度学习自动结算（每满一轮推荐心流时长自动入账，自动叠加实时共鸣增益）
     if (autopilotOn && validSec > 0) {
       const pg = readPage();
@@ -723,19 +758,20 @@ setInterval(() => {
       const curRemainMin = (QUOTA2.summary() || {}).remainMin;
       const autoRes = GROWTH.settleAmbientBlock({ currentValidSec: validSec, blockMin, contextLabel: ctxLabel, contextUrl: ctxUrl, synergyMult, remainMin: curRemainMin });
       if (autoRes && autoRes.settled) {
+        let creditedMin = 0;
         if (autoRes.rewardMin > 0) {
-          const got = QUOTA2.addEarned(autoRes.rewardMin, {
+          creditedMin = QUOTA2.addEarned(autoRes.rewardMin, {
             eventId: autoRes.eventId,
             source: 'ambient_autopilot',
             meta: { blockIndex: autoRes.blockIndex, blockMin: autoRes.blockMin },
           });
-          if (got > 0) quotaAudit('earn_quest', got, `无感托管自动结算第 ${autoRes.blockIndex} 轮`, { eventId: autoRes.eventId });
+          if (creditedMin > 0) quotaAudit('earn_quest', creditedMin, `无感托管自动结算第 ${autoRes.blockIndex} 轮`, { eventId: autoRes.eventId });
         }
         MOBILE.publishQuota().catch(() => {});
         emitSystemPulse(
           'ambient_settle',
-          `✦ 无感结算第 ${autoRes.blockIndex} 轮（实测 ${autoRes.blockMin} 分）：+${autoRes.rewardExp} EXP · +${autoRes.rewardMin} 分预算 · +${autoRes.rewardCoins || 0} 成长币`,
-          { priority: 'high', rewardExp: autoRes.rewardExp, rewardMin: autoRes.rewardMin, rewardCoins: autoRes.rewardCoins || 0 }
+          `✦ 无感结算第 ${autoRes.blockIndex} 轮（实测 ${autoRes.blockMin} 分）：+${autoRes.rewardExp} EXP · +${creditedMin} 分预算 · +${autoRes.rewardCoins || 0} 成长币`,
+          { priority: 'high', rewardExp: autoRes.rewardExp, rewardMin: creditedMin, rewardCoins: autoRes.rewardCoins || 0 }
         );
       }
     }
@@ -4940,28 +4976,7 @@ async function uiSnapshot(force = false) {
 }
 
 function readBody(req, maxBytes = 512 * 1024) {
-  return new Promise((resolve) => {
-    let raw = '';
-    let settled = false;
-    const done = (val) => {
-      if (settled) return;
-      settled = true;
-      resolve(val);
-    };
-    req.on('data', (d) => {
-      if (settled) return;
-      raw += d;
-      if (raw.length > maxBytes) {
-        done({});
-        try { req.destroy(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-      }
-    });
-    req.on('end', () => {
-      try { done(JSON.parse(raw || '{}')); } catch { done({}); }
-    });
-    req.on('error', () => done({}));
-    req.on('close', () => done({}));
-  });
+  return readJsonBody(req, maxBytes);
 }
 
 async function handleAction(body) {
@@ -5773,11 +5788,13 @@ function startUi(port) {
         HEALTH,
         GROWTH,
         QUOTA2,
+        VALIDT,
         MOBILE,
         WATCH,
         SECRET_STORE,
         AI_AUTOPILOT,
         EVOLUTION,
+        PROACTIVE,
         LEARNING_PATH,
         dataDir: DATA_DIR,
         projectRoot: path.resolve(DIR, '..'),
@@ -5788,6 +5805,7 @@ function startUi(port) {
         }),
         quotaAudit,
         pollMijiaAndBroadcast,
+        onAfterRestore: () => reloadCfgIfChanged(true),
       });
       if (handled) return;
     }
@@ -5900,38 +5918,7 @@ function startUi(port) {
         pairUri,
       }));
     }
-    if (url === '/api/growth/strength-frontier' && req.method === 'GET') {
-      const state = STRENGTH_FRONTIER.getState();
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify({ ok: true, state }));
-    }
-
-    if (url === '/api/growth/strength-frontier/refresh' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' }));
-      }
-      const body = await readBody(req).catch((err) => {
-        log('GUARD-WARN', '', (err && err.message) || String(err));
-        return {};
-      });
-      const dash = GROWTH.getDashboard({});
-      const result = await STRENGTH_FRONTIER.refresh({
-        recentArtifacts: (dash && dash.recentArtifacts) || [],
-        force: Boolean(body && body.force),
-      });
-      if (result && result.ok && result.refreshed) {
-        emitSystemPulse({
-          kind: 'frontier-updated',
-          title: '时代前沿方向已更新',
-          body: `已结合 ${result.state.eraYear} 年趋势与你的近期成果完成前沿校准`,
-        });
-      }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify(result));
-    }
-
-    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
+    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, STRENGTH_FRONTIER, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
     if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH, MIJIA, MOBILE, LEARNING_PATH, EVOLUTION, SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext, isSubstantiveNote, log })) return;
 
     if (url === '/api/ledger/adjust' && req.method === 'POST') {
@@ -6612,12 +6599,21 @@ function startUi(port) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('not found');
     } catch (err) {
-      log('HTTP-ERR', url, (err && err.stack) || String(err));
+      const status = err && Number.isInteger(err.statusCode) && err.statusCode >= 400 && err.statusCode < 500
+        ? err.statusCode
+        : 500;
+      if (status >= 500) {
+        log('HTTP-ERR', url, (err && err.stack) || String(err));
+      }
       if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       }
       if (!res.writableEnded) {
-        res.end(JSON.stringify({ ok: false, error: 'internal error' }));
+        res.end(JSON.stringify(
+          status >= 500
+            ? { ok: false, error: 'internal error' }
+            : { ok: false, code: err.code || 'BAD_REQUEST', error: err.message || 'bad request' },
+        ));
       }
     }
   });

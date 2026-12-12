@@ -487,6 +487,19 @@ export function createProactiveEngine({
     };
   }
 
+  function reload() {
+    if (existsSync(stateFile)) {
+      const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
+      state = parsed && typeof parsed === 'object' ? { ...defaultState(), ...parsed } : defaultState();
+    } else {
+      state = defaultState();
+    }
+    if (stateDb && typeof stateDb.setJson === 'function') {
+      stateDb.setJson('proactive_state', state);
+    }
+    return snapshot();
+  }
+
   return {
     evaluateInterruptibility,
     gatePulse,
@@ -497,5 +510,6 @@ export function createProactiveEngine({
     evaluateCompositeTransitions,
     isSleepWindow,
     snapshot,
+    reload,
   };
 }
