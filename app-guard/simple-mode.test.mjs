@@ -6,6 +6,7 @@ import {
   getStrengthStageIndex,
   getMicroStepsForStrength,
   buildTranscendenceChallenge,
+  detectStagePromotion,
 } from './ui-modules/simple-mode.mjs';
 
 test('simple-mode: STRENGTH_CATALOG defines 6 all-ages strengths with 4-stage ladders', () => {
@@ -54,4 +55,9 @@ test('simple-mode: buildTranscendenceChallenge adapts to recent highlights and u
   assert.equal(beyond.stageLabel, '突破边界');
   assert.equal(beyond.isBeyond, true);
   assert.match(beyond.goal, /第 21 轮/);
+
+  assert.deepEqual(detectStagePromotion(0, 1), { promoted: false, stageLabel: '' });
+  assert.deepEqual(detectStagePromotion(1, 2), { promoted: true, stageLabel: '拿手' });
+  assert.deepEqual(detectStagePromotion(5, 6), { promoted: true, stageLabel: '出众' });
+  assert.deepEqual(detectStagePromotion(19, 20), { promoted: true, stageLabel: '突破边界' });
 });

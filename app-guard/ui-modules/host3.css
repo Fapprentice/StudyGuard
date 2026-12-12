@@ -1152,6 +1152,48 @@
     .simple-hl-item strong { color: var(--gold); flex-shrink: 0; }
     .simple-hl-item span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+    /* Phase 6: 3-Button Topbar Menu, Precision Astrolabe Focus Ring & Auto-Immersion */
+    .simple-menu-wrap { position: relative; }
+    .simple-menu-pop {
+      position: absolute; right: 0; top: calc(100% + 6px); z-index: 50;
+      min-width: 164px; padding: 6px; border-radius: 14px;
+      background: var(--surface); border: 1px solid var(--hairline-strong);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .simple-menu-item {
+      text-align: left; padding: 8px 12px; border-radius: 9px; border: none;
+      background: transparent; color: var(--ink); font-size: 13px; cursor: pointer;
+    }
+    .simple-menu-item:hover { background: var(--gold-soft); color: var(--gold); }
+    .simple-ring-stage {
+      position: relative; width: 168px; height: 168px;
+      display: grid; place-items: center; margin: 4px 0;
+    }
+    .simple-ring-svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+    .simple-ring-arc {
+      stroke: var(--gold);
+      transition: stroke-dashoffset .65s cubic-bezier(0.22, 1, 0.36, 1);
+      filter: drop-shadow(0 0 8px color-mix(in srgb, var(--gold) 42%, transparent));
+    }
+    .simple-ring-arc.is-break {
+      stroke: #2e9e62;
+      filter: drop-shadow(0 0 8px rgba(46, 158, 98, 0.35));
+    }
+    .simple-ring-center {
+      position: absolute; inset: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    }
+    .simple-ring-center .simple-countdown { font-size: 32px; }
+    .simple-ring-sub { font-size: 11px; color: var(--muted); letter-spacing: 0.08em; }
+    .simple-focus-steps { width: min(460px, 100%); margin-top: 2px; }
+    .simple-secondary-stack {
+      display: flex; flex-direction: column; gap: 18px;
+      transition: opacity .35s ease;
+    }
+    .simple-main.is-immersed .simple-secondary-stack { opacity: 0.32; }
+    .simple-main.is-immersed .simple-secondary-stack:hover { opacity: 0.92; }
+
     /* Chronicle Vertical Scroll Timeline */
     .chronicle-timeline { position: relative; padding-left: 18px; }
     .chronicle-timeline::before {

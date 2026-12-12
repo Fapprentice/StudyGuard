@@ -245,6 +245,21 @@ export function getStrengthStageIndex(count) {
   return 0;
 }
 
+export function detectStagePromotion(prevCount, nextCount) {
+  const prevBeyond = prevCount >= 20;
+  const nextBeyond = nextCount >= 20;
+  if (!prevBeyond && nextBeyond) {
+    return { promoted: true, stageLabel: '突破边界' };
+  }
+  const prevIdx = getStrengthStageIndex(prevCount);
+  const nextIdx = getStrengthStageIndex(nextCount);
+  if (nextIdx > prevIdx) {
+    const labels = ['萌芽', '拿手', '出众', '超越'];
+    return { promoted: true, stageLabel: labels[nextIdx] || '超越' };
+  }
+  return { promoted: false, stageLabel: '' };
+}
+
 export function buildTranscendenceChallenge(strength, count = 0, highlights = []) {
   const safeStrength = strength || STRENGTH_CATALOG[0];
   const n = Math.max(0, Number(count) || 0);
@@ -502,7 +517,8 @@ export function initSimpleMode() {
   let onboardStep = (localStorage.getItem(STORAGE_ONBOARD_KEY) === '1' || strengthProfile.primaryId) ? 0 : 1;
   let qrModal = null; // { loading, uri, configured, copied }
   let archiveModalOpen = false;
-  let microStepsState = null; // { strengthId, loading, steps: [{ text, done }] }
+  let menuOpen = false;
+  let activeFocusSteps = []; // auto-shown 3 micro-steps during active focus
   let breakUntilMs = 0;
   let breakTotalSec = 0;
   let lastDashboard = null;
@@ -589,33 +605,9 @@ export function initSimpleMode() {
     render();
   }
 
-  async function buildMicroStepsForCurrent(strength) {
-    if (!strength) return;
-    const count = strengthProfile.counts[strength.id] || 0;
-    const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights);
-    microStepsState = { strengthId: strength.id, loading: true, steps: [] };
-    render();
-
-    let steps = getMicroStepsForStrength(strength.id);
-    try {
-      const res = await apiJson('/api/growth/ai/decompose', {
-        method: 'POST',
-        body: JSON.stringify({ goal: `${strength.name}：${challenge.goal}` }),
-      });
-      const aiSteps = res && res.ok && Array.isArray(res.steps)
-        ? res.steps.map((x) => (typeof x === 'string' ? x : (x && (x.title || x.step || x.text)))).filter(Boolean).slice(0, 3)
-        : [];
-      if (aiSteps.length >= 2) steps = aiSteps;
-    } catch (err) {
-      console.warn('[SimpleMode] micro-steps fallback:', err.message);
-    }
-
-    microStepsState = {
-      strengthId: strength.id,
-      loading: false,
-      steps: steps.map((text) => ({ text: String(text), done: false })),
-    };
-    render();
+  function prepareActiveFocusSteps(strength) {
+    const base = getMicroStepsForStrength(strength ? strength.id : 'create');
+    activeFocusSteps = base.map((text) => ({ text, done: false }));
   }
 
   function startVoiceTaskCapture(onText) {
@@ -705,8 +697,14 @@ export function initSimpleMode() {
   }
 
   async function startFocusTask(quest, minutes) {
+    const curStrength = getCurrentStrength();
+    prepareActiveFocusSteps(curStrength);
     let targetId = quest && quest.id;
     if (!targetId) {
+      if (curStrength) {
+        await acceptStrengthChallenge(curStrength);
+        return;
+      }
       const created = await apiJson('/api/growth/quests', {
         method: 'POST',
         body: JSON.stringify({
@@ -739,16 +737,28 @@ export function initSimpleMode() {
       body: JSON.stringify({ id: quest.id, evidenceType: 'process' }),
     });
     const curStrength = getCurrentStrength();
+    let promo = { promoted: false, stageLabel: '' };
     if (curStrength) {
-      strengthProfile.counts[curStrength.id] = (strengthProfile.counts[curStrength.id] || 0) + 1;
+      const prevCount = strengthProfile.counts[curStrength.id] || 0;
+      const nextCount = prevCount + 1;
+      strengthProfile.counts[curStrength.id] = nextCount;
       saveStrengthProfile(strengthProfile);
+      promo = detectStagePromotion(prevCount, nextCount);
     }
     const rewardMin = Number(quest.rewardMin || 15);
-    const strengthNote = curStrength ? ` · ${curStrength.name} +1` : '';
-    const spoken = curStrength
-      ? `已完成${quest.title}，${curStrength.name}再进一步，增加${rewardMin}分钟自由时间。`
-      : `已完成${quest.title}，增加${rewardMin}分钟自由时间。`;
-    triggerCelebration('破壁', curStrength ? `${curStrength.name} · +1` : 'ORDER · ALIGNED', spoken);
+    const strengthNote = curStrength
+      ? (promo.promoted ? ` · 晋升「${promo.stageLabel}」阶段！` : ` · ${curStrength.name} +1`)
+      : '';
+    const spoken = promo.promoted && curStrength
+      ? `恭喜，你的${curStrength.name}已晋升至${promo.stageLabel}阶段，增加${rewardMin}分钟自由时间。`
+      : (curStrength
+        ? `已完成${quest.title}，${curStrength.name}再进一步，增加${rewardMin}分钟自由时间。`
+        : `已完成${quest.title}，增加${rewardMin}分钟自由时间。`);
+    const cerSub = promo.promoted && curStrength
+      ? `晋升 · ${promo.stageLabel}`
+      : (curStrength ? `${curStrength.name} · +1` : 'ORDER · ALIGNED');
+    triggerCelebration(promo.promoted ? '破壁' : '已证', cerSub, spoken);
+    activeFocusSteps = [];
     const artId = res && res.artifact && res.artifact.id ? res.artifact.id : null;
     showUndoNotice(`已完成「${quest.title}」· +${rewardMin} 分钟自由时间${strengthNote}`, artId, {
       title: quest.title,
@@ -776,6 +786,7 @@ export function initSimpleMode() {
   }
 
   async function acceptStrengthChallenge(strength) {
+    prepareActiveFocusSteps(strength);
     const count = strengthProfile.counts[strength.id] || 0;
     const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights);
     const created = await apiJson('/api/growth/quests', {
@@ -863,7 +874,7 @@ export function initSimpleMode() {
         if (breakUntilMs > 0) {
           const left = Math.max(0, Math.ceil((breakUntilMs - Date.now()) / 1000));
           const timerEl = root.querySelector('#simpleBreakCountdown');
-          const barEl = root.querySelector('#simpleBreakFill');
+          const arcEl = root.querySelector('#simpleBreakArc');
           if (left <= 0) {
             breakUntilMs = 0;
             playGentleChime();
@@ -872,18 +883,20 @@ export function initSimpleMode() {
             return;
           }
           if (timerEl) timerEl.textContent = formatMMSS(left);
-          if (barEl && breakTotalSec > 0) {
-            const pct = Math.min(100, Math.round(((breakTotalSec - left) / breakTotalSec) * 100));
-            barEl.style.width = `${pct}%`;
+          if (arcEl && breakTotalSec > 0) {
+            const pct = Math.min(1, (breakTotalSec - left) / breakTotalSec);
+            arcEl.setAttribute('stroke-dashoffset', (440 * (1 - pct)).toFixed(1));
           }
           return;
         }
         const live = getActiveSessionInfo(lastDashboard);
         const timerEl = root.querySelector('#simpleCountdown');
-        const barEl = root.querySelector('#simpleProgressFill');
+        const arcEl = root.querySelector('#simpleFocusArc');
         if (!live || !timerEl) return;
         timerEl.textContent = formatMMSS(live.remainSec);
-        if (barEl) barEl.style.width = `${live.pct}%`;
+        if (arcEl) {
+          arcEl.setAttribute('stroke-dashoffset', (440 * (1 - live.pct / 100)).toFixed(1));
+        }
       }, 1000);
     }
   }
@@ -1048,9 +1061,16 @@ export function initSimpleMode() {
     const activeSess = getActiveSessionInfo(dash);
     const tasks = pickTopTasks(dash);
     const primaryTask = tasks[0] || null;
-    const strength = getCurrentStrength();
     const discovery = analyzeRealStrengths(dash, strengthProfile);
+    if (!strengthProfile.primaryId && onboardStep === 0 && discovery.topDiscovered) {
+      strengthProfile.primaryId = discovery.topDiscovered.id;
+      saveStrengthProfile(strengthProfile);
+    }
+    const strength = getCurrentStrength();
     const hasSpeechRec = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    if (activeSess && !activeFocusSteps.length) {
+      prepareActiveFocusSteps(strength);
+    }
 
     if (onboardStep > 0) {
       root.innerHTML = `
@@ -1075,40 +1095,72 @@ export function initSimpleMode() {
 
     let heroHtml = '';
     const onBreak = breakUntilMs > Date.now();
+    const isImmersed = Boolean(onBreak || activeSess);
     if (onBreak) {
       const leftSec = Math.max(0, Math.ceil((breakUntilMs - Date.now()) / 1000));
-      const bPct = breakTotalSec > 0 ? Math.min(100, Math.round(((breakTotalSec - leftSec) / breakTotalSec) * 100)) : 0;
+      const bRatio = breakTotalSec > 0 ? Math.min(1, (breakTotalSec - leftSec) / breakTotalSec) : 0;
+      const bDash = (440 * (1 - bRatio)).toFixed(1);
       heroHtml = `
         <div class="simple-hero is-break">
           <div class="simple-status-badge running">● 安心休息中</div>
           <h2 class="simple-hero-title">离开屏幕活动一下，恢复状态</h2>
-          <div class="simple-countdown" id="simpleBreakCountdown">${formatMMSS(leftSec)}</div>
-          <div class="simple-progress-track">
-            <div class="simple-progress-fill" id="simpleBreakFill" style="width:${bPct}%"></div>
+          <div class="simple-ring-stage">
+            <svg class="simple-ring-svg" viewBox="0 0 168 168" aria-hidden="true">
+              <circle cx="84" cy="84" r="76" fill="none" stroke="var(--hairline-strong)" stroke-width="1" stroke-dasharray="2 6"/>
+              <circle cx="84" cy="84" r="70" fill="none" stroke="var(--hairline-strong)" stroke-width="4"/>
+              <circle id="simpleBreakArc" class="simple-ring-arc is-break" cx="84" cy="84" r="70" fill="none" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="440" stroke-dashoffset="${bDash}"/>
+            </svg>
+            <div class="simple-ring-center">
+              <div class="simple-countdown" id="simpleBreakCountdown">${formatMMSS(leftSec)}</div>
+              <span class="simple-ring-sub">休息倒计时</span>
+            </div>
           </div>
           <div class="simple-hero-actions">
             <button type="button" class="simple-btn-primary" data-simple-act="stop-break">结束休息，回到专注</button>
           </div>
         </div>`;
     } else if (activeSess) {
+      const fDash = (440 * (1 - activeSess.pct / 100)).toFixed(1);
       heroHtml = `
         <div class="simple-hero is-running">
           <div class="simple-status-badge running">● 专注进行中</div>
           <h2 class="simple-hero-title">${escText(activeSess.title)}</h2>
-          <div class="simple-countdown" id="simpleCountdown">${formatMMSS(activeSess.remainSec)}</div>
-          <div class="simple-progress-track">
-            <div class="simple-progress-fill" id="simpleProgressFill" style="width:${activeSess.pct}%"></div>
+          <div class="simple-ring-stage">
+            <svg class="simple-ring-svg" viewBox="0 0 168 168" aria-hidden="true">
+              <circle cx="84" cy="84" r="76" fill="none" stroke="var(--hairline-strong)" stroke-width="1" stroke-dasharray="2 6"/>
+              <circle cx="84" cy="84" r="70" fill="none" stroke="var(--hairline-strong)" stroke-width="4"/>
+              <circle id="simpleFocusArc" class="simple-ring-arc" cx="84" cy="84" r="70" fill="none" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="440" stroke-dashoffset="${fDash}"/>
+            </svg>
+            <div class="simple-ring-center">
+              <div class="simple-countdown" id="simpleCountdown">${formatMMSS(activeSess.remainSec)}</div>
+              <span class="simple-ring-sub">沉浸专注</span>
+            </div>
           </div>
+          ${activeFocusSteps.length ? `
+            <div class="simple-micro-box simple-focus-steps">
+              ${activeFocusSteps.map((st, idx) => `
+                <button type="button" class="simple-micro-step ${st.done ? 'done' : ''}" data-focus-step="${idx}">
+                  <span class="simple-micro-num">${st.done ? '✓' : (idx + 1)}</span>
+                  <span>${escText(st.text)}</span>
+                </button>
+              `).join('')}
+            </div>` : ''}
           <div class="simple-hero-actions">
             <button type="button" class="simple-btn-primary" data-simple-act="finish-active">✓ 完成本轮</button>
             <button type="button" class="simple-btn-soft" data-simple-act="stop-active">暂停</button>
           </div>
         </div>`;
     } else {
-      const heroTitle = primaryTask ? primaryTask.title : '选一件重要的事，开始专注';
+      const autoGoal = strength
+        ? buildTranscendenceChallenge(strength, strengthProfile.counts[strength.id] || 0, strengthProfile.highlights).goal
+        : '选一件重要的事，开始专注';
+      const heroTitle = primaryTask ? primaryTask.title : autoGoal;
       const heroTip = strength
-        ? `当前优势方向「${strength.name}」，先专注 ${selectedMinutes} 分钟推进关键一步。`
+        ? `当前优势方向「${strength.name}」，点一下即可进入沉浸专注并自动展开 3 步指引。`
         : `一次只做一件事，点击下方按钮开始 ${selectedMinutes} 分钟专注。`;
+      const primaryLabel = primaryTask
+        ? `▶ 开始专注 ${selectedMinutes} 分钟`
+        : `▶ 开始优势练习 ${selectedMinutes} 分钟`;
       heroHtml = `
         <div class="simple-hero">
           <div class="simple-status-badge">✦ 此刻专注</div>
@@ -1120,7 +1172,7 @@ export function initSimpleMode() {
             `).join('')}
           </div>
           <div class="simple-hero-actions">
-            <button type="button" class="simple-btn-primary" data-simple-act="start-hero">▶ 开始专注 ${selectedMinutes} 分钟</button>
+            <button type="button" class="simple-btn-primary" data-simple-act="start-hero">${escText(primaryLabel)}</button>
             ${primaryTask ? '<button type="button" class="simple-btn-soft" data-simple-act="done-hero">✓ 标记已完成</button>' : ''}
           </div>
         </div>`;
@@ -1194,22 +1246,8 @@ export function initSimpleMode() {
               <span class="simple-challenge-tag">下一阶段进阶练习</span>
               <strong>${escText(challenge.goal)}</strong>
             </div>
-            <div class="simple-challenge-btns">
-              <button type="button" class="simple-btn-soft" data-simple-act="decompose-challenge">拆成 3 小步</button>
-              <button type="button" class="simple-btn-accent" data-simple-act="accept-challenge">开始练习</button>
-            </div>
+            <button type="button" class="simple-btn-accent" data-simple-act="accept-challenge">开始练习</button>
           </div>
-          ${microStepsState && microStepsState.strengthId === strength.id ? `
-            <div class="simple-micro-box">
-              ${microStepsState.loading
-                ? '<div class="simple-card-sub">正在为你拆解 3 个轻松起步微步…</div>'
-                : microStepsState.steps.map((st, idx) => `
-                  <button type="button" class="simple-micro-step ${st.done ? 'done' : ''}" data-micro-idx="${idx}">
-                    <span class="simple-micro-num">${st.done ? '✓' : (idx + 1)}</span>
-                    <span>${escText(st.text)}</span>
-                  </button>
-                `).join('')}
-            </div>` : ''}
           ${hiddenSpark ? `<div class="simple-hidden-spark">补充发现：近期记录显示你在「${escText(hiddenSpark.name)}」同样具备潜力，可随时切换探索。</div>` : ''}
         </div>`;
     }
@@ -1277,17 +1315,26 @@ export function initSimpleMode() {
         </div>
         <div class="simple-topbar-actions">
           <button type="button" class="simple-play-pill" data-simple-act="start-break-5" title="点击开始 5 分钟安心休息倒计时">自由时间 <strong>${remainMin}</strong> 分钟 · 休 5 分</button>
-          <button type="button" class="simple-icon-btn" data-simple-act="open-qr" title="手机扫码一键连接">连手机</button>
-          <button type="button" class="simple-icon-btn ${voiceOn ? 'active' : ''}" data-simple-act="toggle-voice" title="完成事项时语音播报反馈">${voiceOn ? '🔊 语音开' : '🔇 语音关'}</button>
           <button type="button" class="simple-icon-btn" data-simple-act="toggle-theme" title="切换明暗护眼主题">☀/🌙</button>
-          <button type="button" class="simple-icon-btn" data-simple-act="open-pro" title="展开全部高级数据与工具">专业版</button>
+          <div class="simple-menu-wrap">
+            <button type="button" class="simple-icon-btn ${menuOpen ? 'active' : ''}" data-simple-act="toggle-menu" aria-expanded="${menuOpen ? 'true' : 'false'}" title="更多选项">⋯</button>
+            ${menuOpen ? `
+              <div class="simple-menu-pop" role="menu">
+                <button type="button" class="simple-menu-item" data-simple-act="open-qr">连接手机（扫码）</button>
+                <button type="button" class="simple-menu-item" data-simple-act="toggle-voice">${voiceOn ? '关闭语音播报' : '开启语音播报'}</button>
+                <button type="button" class="simple-menu-item" data-simple-act="reopen-ob">重新 3 步引导</button>
+                <button type="button" class="simple-menu-item" data-simple-act="open-pro">切换专业版</button>
+              </div>` : ''}
+          </div>
         </div>
       </header>
-      <main class="simple-main">
+      <main class="simple-main ${isImmersed ? 'is-immersed' : ''}">
         ${undoHtml}
         ${heroHtml}
-        ${strengthHtml}
-        ${tasksHtml}
+        <div class="simple-secondary-stack">
+          ${strengthHtml}
+          ${tasksHtml}
+        </div>
       </main>
       ${renderQrOverlay()}
       ${renderArchiveOverlay(discovery)}
@@ -1313,9 +1360,9 @@ export function initSimpleMode() {
       return;
     }
 
-    const microIdx = target.getAttribute('data-micro-idx');
-    if (microIdx !== null && microStepsState && microStepsState.steps[Number(microIdx)]) {
-      microStepsState.steps[Number(microIdx)].done = !microStepsState.steps[Number(microIdx)].done;
+    const focusStepIdx = target.getAttribute('data-focus-step');
+    if (focusStepIdx !== null && activeFocusSteps[Number(focusStepIdx)]) {
+      activeFocusSteps[Number(focusStepIdx)].done = !activeFocusSteps[Number(focusStepIdx)].done;
       render();
       return;
     }
@@ -1383,6 +1430,14 @@ export function initSimpleMode() {
     }
 
     const act = target.getAttribute('data-simple-act');
+    if (act === 'toggle-menu') {
+      menuOpen = !menuOpen;
+      render();
+      return;
+    }
+    if (menuOpen && act) {
+      menuOpen = false;
+    }
     if (act === 'open-pro') {
       setMode('pro');
     } else if (act === 'open-qr') {
@@ -1466,9 +1521,6 @@ export function initSimpleMode() {
       const s = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
       archiveModalOpen = false;
       if (s) await acceptStrengthChallenge(s);
-    } else if (act === 'decompose-challenge') {
-      const s = getCurrentStrength();
-      if (s) await buildMicroStepsForCurrent(s);
     } else if (act === 'accept-challenge') {
       const s = getCurrentStrength();
       if (s) await acceptStrengthChallenge(s);
