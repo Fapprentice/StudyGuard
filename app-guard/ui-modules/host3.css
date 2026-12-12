@@ -1213,6 +1213,19 @@
       display: block;
     }
     .simple-challenge-box.is-autonomous .simple-challenge-text { width: 100%; }
+    .simple-frontier-line {
+      font-size: 12.5px; color: var(--muted); padding: 8px 12px; border-radius: 10px;
+      background: var(--bg); border-left: 2.5px solid var(--gold);
+      line-height: 1.5;
+    }
+    .simple-frontier-line strong { color: var(--ink); font-weight: 600; }
+    .simple-frontier-box {
+      padding: 12px 14px; border-radius: 14px;
+      background: var(--bg); border: 1px solid color-mix(in srgb, var(--gold) 36%, var(--hairline-strong));
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .simple-frontier-box strong { font-size: 14.5px; color: var(--ink); }
+    .simple-frontier-box p { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.55; }
 
     /* Chronicle Vertical Scroll Timeline */
     .chronicle-timeline { position: relative; padding-left: 18px; }

@@ -1,131 +1,33 @@
 import { renderQrSvg } from './qrcode-svg.mjs';
+import {
+  CURRENT_ERA_VERSION,
+  STRENGTH_CATALOG,
+  STRENGTH_MICRO_STEPS,
+  getMicroStepsForStrength,
+  getStrengthStageIndex,
+  getAutonomyMode,
+  detectStagePromotion,
+  analyzeRealStrengths,
+  buildTranscendenceChallenge,
+} from './strength-engine.mjs';
+
+export {
+  CURRENT_ERA_VERSION,
+  STRENGTH_CATALOG,
+  STRENGTH_MICRO_STEPS,
+  getMicroStepsForStrength,
+  getStrengthStageIndex,
+  getAutonomyMode,
+  detectStagePromotion,
+  analyzeRealStrengths,
+  buildTranscendenceChallenge,
+};
 
 const STORAGE_MODE_KEY = 'sg_ui_mode_v4';
 const STORAGE_STRENGTH_KEY = 'sg_strength_profile_v1';
 const STORAGE_VOICE_KEY = 'sg_simple_voice_v1';
 const STORAGE_ONBOARD_KEY = 'sg_simple_onboard_v1';
 const STORAGE_DURATION_KEY = 'sg_simple_duration_v1';
-
-const STRENGTH_KEYWORDS = Object.freeze({
-  create: ['代码', '程序', '开发', '制作', '手工', '积木', '作品', '搭建', '设计', '工程', '项目', '修', '造', 'craft', 'build'],
-  logic: ['数学', '算法', '错题', '逻辑', '推理', '物理', '化学', '解题', '计算', '题', '公式', '分析', 'logic', 'math'],
-  visual: ['画', '图', '色彩', '配色', '视觉', '界面', 'UI', '剪辑', '摄影', '排版', '美', 'art', 'design'],
-  express: ['写', '写作', '故事', '日记', '复盘', '总结', '演讲', '表达', '英语', '背', '读后感', '文章', '笔记', 'write'],
-  explore: ['看书', '阅读', '书', '查资料', '学习', '研究', '课程', '概念', '百科', '探索', '知', 'read', 'study'],
-  body: ['运动', '跑步', '跳绳', '健身', '休整', '睡眠', '散步', '球', '锻炼', '体能', '休息', 'health', 'body'],
-});
-
-export const STRENGTH_CATALOG = Object.freeze([
-  {
-    id: 'create',
-    name: '创造与构建',
-    tagline: '动手制作、搭建模型、写代码或亲手完成作品',
-    quickIdeas: ['完成一个小型作品雏形', '为现有作品优化一个细节'],
-    ladder: [
-      { stage: '萌芽', goal: '专注投入一轮，完成一个小作品的基础雏形' },
-      { stage: '拿手', goal: '在作品里加入 1 处完全原创的设计或改动' },
-      { stage: '出众', goal: '梳理完整步骤，让别人也能照着复现' },
-      { stage: '超越', goal: '独立挑战一个高于当前难度的完整作品' },
-    ],
-  },
-  {
-    id: 'logic',
-    name: '思考与解题',
-    tagline: '数学、推理、找规律，把复杂问题一步步拆开',
-    quickIdeas: ['独立攻克一道核心难题', '整理今日错题与规律'],
-    ladder: [
-      { stage: '萌芽', goal: '专注一轮，独立想通 1 个卡住的关键问题' },
-      { stage: '拿手', goal: '尝试用第二种不同思路重新验证同一问题' },
-      { stage: '出众', goal: '把解题规律浓缩成 3 句清晰的方法要点' },
-      { stage: '超越', goal: '自己设计一道变式题或新案例来检验掌握度' },
-    ],
-  },
-  {
-    id: 'visual',
-    name: '视觉与设计',
-    tagline: '绘画、配色、排版、摄影，用画面准确表达想法',
-    quickIdeas: ['完成一幅主题视觉练习', '打磨一组配色或构图'],
-    ladder: [
-      { stage: '萌芽', goal: '专注一轮，完整画完或排好一份基础作品' },
-      { stage: '拿手', goal: '刻意打磨一个细节（光影、比例或层次）' },
-      { stage: '出众', goal: '围绕同一风格完成第 2 件系列化作品' },
-      { stage: '超越', goal: '挑出代表作，整理成一份可展示的作品集' },
-    ],
-  },
-  {
-    id: 'express',
-    name: '表达与写作',
-    tagline: '写作、讲故事、复盘或演讲，把观点讲得清晰动人',
-    quickIdeas: ['用 3 句话写清今天的核心收获', '完成一段清晰的结构化表达'],
-    ladder: [
-      { stage: '萌芽', goal: '用 3 句简洁的话记录今天最有价值的发现' },
-      { stage: '拿手', goal: '为这段表达补充 1 个具体例子或类比' },
-      { stage: '出众', goal: '流畅复述或改写，让陌生人一眼看懂' },
-      { stage: '超越', goal: '沉淀出一篇可以真正帮到他人的清晰指南' },
-    ],
-  },
-  {
-    id: 'explore',
-    name: '阅读与探索',
-    tagline: '阅读、查资料、研究新领域，持续发现底层规律',
-    quickIdeas: ['专注阅读 15 分钟并记下要点', '查清一个一直好奇的问题'],
-    ladder: [
-      { stage: '萌芽', goal: '安静阅读一轮，提炼出 1 个最核心的新认知' },
-      { stage: '拿手', goal: '针对刚读的内容追问 1 个「为什么」并求证' },
-      { stage: '出众', goal: '把零散知识整理成一张简明的结构导图' },
-      { stage: '超越', goal: '结合现实场景，提出属于自己的独立见解' },
-    ],
-  },
-  {
-    id: 'body',
-    name: '体能与活力',
-    tagline: '跑步、球类、力量训练与规律作息，保持充沛状态',
-    quickIdeas: ['专注运动 15 分钟激活状态', '按时休整并保证规律睡眠'],
-    ladder: [
-      { stage: '萌芽', goal: '专注运动一轮，让身体充分热身与激活' },
-      { stage: '拿手', goal: '在动作标准的前提下，比上次略微提升一点' },
-      { stage: '出众', goal: '刻意打磨 1 个核心动作的节奏与稳定性' },
-      { stage: '超越', goal: '稳定保持节奏，刷新一次个人最佳记录' },
-    ],
-  },
-]);
-
-export const STRENGTH_MICRO_STEPS = Object.freeze({
-  create: [
-    '先花 2 分钟列出最想做出来的 1 个核心零件或功能',
-    '专注 10 分钟做出能运行/能看见的最小成品',
-    '最后 3 分钟检查并打磨 1 处最显眼的细节',
-  ],
-  logic: [
-    '先花 2 分钟把题目已知条件和目标写在纸上',
-    '专注 10 分钟拆解关键卡点并写出完整推导',
-    '最后 3 分钟用自己的话总结 1 条可复用规律',
-  ],
-  visual: [
-    '先花 2 分钟定下主体构图与 2 个主色调',
-    '专注 10 分钟快速铺出整体轮廓与层次',
-    '最后 3 分钟微调对比度与视觉焦点细节',
-  ],
-  express: [
-    '先花 2 分钟写出最想传达的 1 句核心观点',
-    '专注 10 分钟补上 1 个具体例子把观点展开',
-    '最后 3 分钟通读一遍，删掉多余词句让表达更利落',
-  ],
-  explore: [
-    '先花 2 分钟写下 1 个本次最想弄懂的问题',
-    '专注 10 分钟带着问题精读并圈出关键线索',
-    '最后 3 分钟合上资料，用 2 句话复述新收获',
-  ],
-  body: [
-    '先花 2 分钟活动关节，让身体平稳热身',
-    '专注 10 分钟按稳定节奏完成核心动作组',
-    '最后 3 分钟缓慢拉伸并记录本次体感状态',
-  ],
-});
-
-export function getMicroStepsForStrength(strengthId) {
-  return STRENGTH_MICRO_STEPS[strengthId] || STRENGTH_MICRO_STEPS.create;
-}
 
 function readStrengthProfile() {
   try {
@@ -197,87 +99,6 @@ async function apiJson(url, opts = {}) {
   return res.json();
 }
 
-export function analyzeRealStrengths(dash, strengthProfile) {
-  const scores = {};
-  for (const s of STRENGTH_CATALOG) {
-    scores[s.id] = Number((strengthProfile && strengthProfile.counts && strengthProfile.counts[s.id]) || 0) * 2;
-  }
-  const texts = [];
-  const arts = (dash && dash.recentArtifacts) || [];
-  for (const a of arts) {
-    if (a && a.title) texts.push(String(a.title));
-    if (a && a.note) texts.push(String(a.note));
-  }
-  const doneDaily = ((dash && dash.quests && dash.quests.daily) || []).filter((q) => q && q.doneToday);
-  const mainQuests = (dash && dash.quests && dash.quests.main) || [];
-  for (const q of [...doneDaily, ...mainQuests]) {
-    if (q && q.title) texts.push(String(q.title));
-  }
-
-  for (const text of texts) {
-    const lower = text.toLowerCase();
-    for (const [id, words] of Object.entries(STRENGTH_KEYWORDS)) {
-      for (const w of words) {
-        if (lower.includes(w.toLowerCase())) {
-          scores[id] += 1;
-          break;
-        }
-      }
-    }
-  }
-
-  const ranked = STRENGTH_CATALOG
-    .map((s) => ({ item: s, score: scores[s.id] || 0 }))
-    .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score);
-
-  return {
-    scores,
-    topDiscovered: ranked[0] ? ranked[0].item : null,
-    secondDiscovered: ranked[1] ? ranked[1].item : null,
-  };
-}
-
-export function getStrengthStageIndex(count) {
-  if (count >= 12) return 3;
-  if (count >= 6) return 2;
-  if (count >= 2) return 1;
-  return 0;
-}
-
-export function getAutonomyMode(count = 0) {
-  const n = Math.max(0, Number(count) || 0);
-  if (n >= 6) {
-    return {
-      mode: 'autonomous',
-      label: '自主超越',
-      showMicroSteps: false,
-      allowSelfAuthored: true,
-    };
-  }
-  return {
-    mode: 'scaffold',
-    label: '领航助力',
-    showMicroSteps: true,
-    allowSelfAuthored: false,
-  };
-}
-
-export function detectStagePromotion(prevCount, nextCount) {
-  const prevBeyond = prevCount >= 20;
-  const nextBeyond = nextCount >= 20;
-  if (!prevBeyond && nextBeyond) {
-    return { promoted: true, stageLabel: '突破边界' };
-  }
-  const prevIdx = getStrengthStageIndex(prevCount);
-  const nextIdx = getStrengthStageIndex(nextCount);
-  if (nextIdx > prevIdx) {
-    const labels = ['萌芽', '拿手', '出众', '超越'];
-    return { promoted: true, stageLabel: labels[nextIdx] || '超越' };
-  }
-  return { promoted: false, stageLabel: '' };
-}
-
 export function snapFocusDuration(recommendedMin) {
   const m = Number(recommendedMin);
   if (!Number.isFinite(m) || m <= 0) return 25;
@@ -338,51 +159,6 @@ export function computeProactiveDecision(dash, proactive, strength, count = 0, h
       : `已自动匹配 ${recommendedDuration} 分钟节奏，点一下即可开始。`,
     recommendedDuration,
     autopilotPct: 0,
-  };
-}
-
-export function buildTranscendenceChallenge(strength, count = 0, highlights = []) {
-  const safeStrength = strength || STRENGTH_CATALOG[0];
-  const n = Math.max(0, Number(count) || 0);
-  const isBeyond = n >= 20;
-  const stageIdx = getStrengthStageIndex(n);
-  const baseStep = safeStrength.ladder[stageIdx] || safeStrength.ladder[0];
-  const latest = Array.isArray(highlights)
-    ? highlights.find((h) => h && h.strengthId === safeStrength.id)
-    : null;
-
-  if (isBeyond) {
-    return {
-      stageLabel: '突破边界',
-      isBeyond: true,
-      goal: `【超越级 · 第 ${n + 1} 轮】在「${safeStrength.name}」中自定一个此前从未尝试过的高阶命题并独立完成`,
-    };
-  }
-  if (latest && latest.tag === '思路更清晰') {
-    return {
-      stageLabel: baseStep.stage,
-      isBeyond: false,
-      goal: `${baseStep.goal}（顺势提速：尝试用更简洁的步骤完成）`,
-    };
-  }
-  if (latest && latest.tag === '比上次更顺手') {
-    return {
-      stageLabel: baseStep.stage,
-      isBeyond: false,
-      goal: `${baseStep.goal}（顺势加码：主动提高一点难度或增加一个新约束）`,
-    };
-  }
-  if (latest && latest.tag === '有了新创意') {
-    return {
-      stageLabel: baseStep.stage,
-      isBeyond: false,
-      goal: `${baseStep.goal}（顺势放大：把刚冒出的新创意做成可展示的独立成果）`,
-    };
-  }
-  return {
-    stageLabel: baseStep.stage,
-    isBeyond: false,
-    goal: baseStep.goal,
   };
 }
 
@@ -609,6 +385,8 @@ export function initSimpleMode() {
   let justFinishedRound = null; // { title, rewardMin } — consent-first break offer
   let autoSettlingQuestId = null;
   let lastAutoArtCount = -1;
+  let sseSource = null;
+  let sseDebounce = null;
   let pollTimer = null;
   let tickTimer = null;
   let undoTimer = null;
@@ -632,21 +410,63 @@ export function initSimpleMode() {
     proTopRight.insertBefore(backBtn, proTopRight.firstChild);
   }
 
+  function connectRealtimeStream() {
+    if (sseSource || typeof EventSource === 'undefined') return;
+    try {
+      const es = new EventSource('/api/growth/stream');
+      const scheduleSync = () => {
+        if (mode !== 'simple' || document.hidden) return;
+        if (sseDebounce) clearTimeout(sseDebounce);
+        sseDebounce = setTimeout(() => {
+          sseDebounce = null;
+          loadAndRender();
+        }, 320);
+      };
+      es.onmessage = scheduleSync;
+      es.addEventListener('update', scheduleSync);
+      es.addEventListener('session', scheduleSync);
+      sseSource = es;
+    } catch (err) {
+      console.warn('[SimpleMode] SSE unavailable, using fallback poll:', err.message);
+    }
+  }
+
+  function disconnectRealtimeStream() {
+    if (sseDebounce) {
+      clearTimeout(sseDebounce);
+      sseDebounce = null;
+    }
+    if (sseSource) {
+      sseSource.close();
+      sseSource = null;
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (mode === 'simple' && !document.hidden) {
+      loadAndRender();
+    }
+  });
+
   function applyModeClass() {
     const isSimple = mode === 'simple';
     document.body.classList.toggle('simple-mode', isSimple);
     root.style.display = isSimple ? 'block' : 'none';
     if (isSimple) {
+      connectRealtimeStream();
       if (!pollTimer) {
         pollTimer = setInterval(() => {
           if (mode === 'simple' && !document.hidden) {
             loadAndRender();
           }
-        }, 15000);
+        }, 60000);
       }
-    } else if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
+    } else {
+      disconnectRealtimeStream();
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
     }
   }
 
@@ -1100,16 +920,22 @@ export function initSimpleMode() {
     const highlights = Array.isArray(strengthProfile.highlights) ? strengthProfile.highlights.slice(0, 6) : [];
     const primary = getCurrentStrength() || discovery.topDiscovered || STRENGTH_CATALOG[0];
     const pCount = strengthProfile.counts[primary.id] || 0;
-    const pChallenge = buildTranscendenceChallenge(primary, pCount, strengthProfile.highlights);
+    const pChallenge = buildTranscendenceChallenge(primary, pCount, strengthProfile.highlights, (lastDashboard && lastDashboard.recentArtifacts) || []);
+    const pSub = (discovery.subNiches && discovery.subNiches[primary.id]) || '';
     return `
       <div class="simple-modal-backdrop" data-simple-act="close-archive">
         <div class="simple-modal-card simple-archive-card" role="dialog" aria-modal="true" aria-label="优势成长档案">
           <div class="simple-card-head">
             <div>
-              <h3>优势成长档案</h3>
-              <p class="simple-card-sub">结合真实完成记录与专注轮次，持续发掘并放大你的核心长板</p>
+              <h3>优势成长档案 · ${escText(discovery.confidence || '初步发现')}</h3>
+              <p class="simple-card-sub">融合真实专注投入与体感信号（已过滤例行应付任务）${pSub ? ` · 细分专长：${escText(pSub)}` : ''}</p>
             </div>
             <button type="button" class="simple-link-btn" data-simple-act="close-archive">关闭</button>
+          </div>
+          <div class="simple-frontier-box">
+            <span class="simple-challenge-tag">${escText(primary.frontier.era)} · 时代前沿方向</span>
+            <strong>${escText(primary.frontier.direction)}</strong>
+            <p>${escText(primary.frontier.why)}</p>
           </div>
           <div class="simple-archive-bars">
             ${STRENGTH_CATALOG.map((s) => {
@@ -1372,7 +1198,8 @@ export function initSimpleMode() {
     } else {
       const count = strengthProfile.counts[strength.id] || 0;
       const stageIdx = getStrengthStageIndex(count);
-      const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights);
+      const challenge = buildTranscendenceChallenge(strength, count, strengthProfile.highlights, (dash && dash.recentArtifacts) || []);
+      const activeSubNiche = (discovery.subNiches && discovery.subNiches[strength.id]) || '';
       const hiddenSpark = discovery.topDiscovered && discovery.topDiscovered.id !== strength.id
         ? discovery.topDiscovered
         : (discovery.secondDiscovered && discovery.secondDiscovered.id !== strength.id ? discovery.secondDiscovered : null);
@@ -1383,13 +1210,17 @@ export function initSimpleMode() {
               ${renderStrengthIconSvg(strength.id, true)}
               <div>
                 <h3>核心优势：${escText(strength.name)} <span class="simple-mode-pill">${escText(autonomy.label)}</span>${challenge.isBeyond ? ' <span class="simple-auto-tag">★ 突破边界</span>' : ''}</h3>
-                <p class="simple-card-sub">已累计专注 ${count} 轮 · 当前处于「${escText(challenge.stageLabel)}」阶段</p>
+                <p class="simple-card-sub">已累计专注 ${count} 轮 · 「${escText(challenge.stageLabel)}」阶段${activeSubNiche ? ` · 细分方向：${escText(activeSubNiche)}` : ''}</p>
               </div>
             </div>
             <div class="simple-head-links">
               <button type="button" class="simple-link-btn" data-simple-act="open-archive">优势档案</button>
               <button type="button" class="simple-link-btn" data-simple-act="repick-strength">切换方向</button>
             </div>
+          </div>
+          <div class="simple-frontier-line">
+            <span>${escText(strength.frontier.era)}前沿：</span>
+            <strong>${escText(strength.frontier.direction)}</strong>
           </div>
           <div class="simple-ladder">
             ${strength.ladder.map((lv, idx) => `
@@ -1428,11 +1259,11 @@ export function initSimpleMode() {
         </div>
         ${!lastUndo.tagged ? `
           <div class="simple-hl-prompt">
-            <span>记下本次突破点：</span>
-            ${['思路更清晰', '比上次更顺手', '有了新创意'].map((tag) => `
+            <span>这次真实体感（帮系统更准发掘特长）：</span>
+            ${['忘我投入', '突破进步', '例行应付'].map((tag) => `
               <button type="button" class="simple-hl-chip" data-hl-tag="${tag}">+ ${tag}</button>
             `).join('')}
-          </div>` : '<div class="simple-hl-prompt"><span>✓ 已收入「优势成长档案」</span></div>'}
+          </div>` : '<div class="simple-hl-prompt"><span>✓ 已实时校准特长画像并收入「优势成长档案」</span></div>'}
       </div>` : '';
 
     const quickChips = strength

@@ -95,3 +95,31 @@ test('simple-mode: getAutonomyMode fades scaffolding as user reaches mastery sta
   assert.equal(master.showMicroSteps, false);
   assert.equal(master.allowSelfAuthored, true);
 });
+
+test('strength-engine: filters out high-frequency duty chores and anchors guidance to real artifacts & 2026 era frontier', () => {
+  const dash = {
+    recentArtifacts: [
+      { title: '刷数学错题卷 1', durationMin: 15 },
+      { title: '刷数学错题卷 2', durationMin: 15 },
+      { title: '搭建 AI Agent 工具脚本', durationMin: 35 },
+    ],
+    quests: { main: [], daily: [] },
+  };
+  const profile = {
+    counts: {},
+    highlights: [
+      { strengthId: 'logic', title: '刷数学错题卷 1', tag: '例行应付' },
+      { strengthId: 'logic', title: '刷数学错题卷 2', tag: '例行应付' },
+      { strengthId: 'create', title: '搭建 AI Agent 工具脚本', tag: '忘我投入' },
+    ],
+  };
+  const res = analyzeRealStrengths(dash, profile);
+  assert.equal(res.topDiscovered.id, 'create');
+  assert.equal(res.topSubNiche, '软件与 AI 构建');
+  assert.ok(res.scores.create > res.scores.logic);
+
+  const challenge = buildTranscendenceChallenge(res.topDiscovered, 2, profile.highlights, dash.recentArtifacts);
+  assert.match(challenge.goal, /承接「搭建 AI Agent/);
+  assert.match(challenge.frontier.era, /2026/);
+  assert.ok(challenge.frontier.direction.length > 6);
+});
