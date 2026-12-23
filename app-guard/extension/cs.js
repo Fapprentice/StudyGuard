@@ -4,10 +4,12 @@
 // 因为视频站的推荐流里全是「热门」「推荐」这类词，会把学习页判成娱乐页。
 
 (function () {
-  const MIN_GAP = 90 * 1000;
+  const MIN_GAP = 60 * 1000;
   const MAX_TEXT = 1000;
   let lastUrl = '';
   let lastAt = 0;
+  let pending = null;
+  let retryAt = 0;
   let timer = null;
 
   function clean(s, max) {
@@ -194,38 +196,53 @@
         .pill {
           position:relative; overflow:hidden;
           display:flex; flex-direction:column; gap:8px; max-width:430px;
-          background:rgba(24,24,27,0.96); color:#f6f5f0; border:1px solid rgba(217,179,108,0.52);
-          border-radius:14px; padding:13px 15px 14px;
-          box-shadow:0 16px 40px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.06);
+          background:linear-gradient(140deg,#fffffffa,#edf1fffa 65%,#fff3f8fa); color:#202133; border:1px solid rgba(96,119,230,0.52);
+          border-radius:22px; padding:18px 20px;
+          box-shadow:0 16px 40px rgba(23,44,110,0.21), inset 0 1px 0 rgba(255,255,255,0.06);
           backdrop-filter:blur(10px);
           font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
           animation:sgBrakeIn .22s cubic-bezier(.16,1,.3,1);
         }
         .decay {
           position:absolute; left:0; right:0; bottom:0; height:2px;
-          background:linear-gradient(90deg,#d9b36c,rgba(217,179,108,0.3));
+          background:linear-gradient(90deg,#4058ca,rgba(96,119,230,0.3));
           transform-origin:0 50%; animation:sgBrakeDecay 22s linear forwards;
         }
         .pill:hover .decay { animation-play-state:paused; }
         .top { display:flex; align-items:flex-start; gap:8px; }
-        .star { color:#d9b36c; font-size:15px; flex:0 0 auto; margin-top:1px; }
+        .star { color:#4058ca; font-size:15px; flex:0 0 auto; margin-top:1px; }
         .txt { flex:1; }
         .proto {
-          font-size:12px; color:#d9b36c; background:rgba(217,179,108,0.1);
-          border:1px solid rgba(217,179,108,0.28); border-radius:8px; padding:6px 9px;
+          font-size:12px; color:#4058ca; background:rgba(96,119,230,0.1);
+          border:1px solid rgba(96,119,230,0.28); border-radius:8px; padding:6px 9px;
         }
         .btns { display:flex; gap:6px; justify-content:flex-end; }
         button {
           cursor:pointer; border-radius:8px; padding:6px 11px; font:600 12px/1 inherit;
-          border:1px solid rgba(246,245,240,0.22); background:transparent; color:#f6f5f0;
+          border:1px solid rgba(82,98,160,0.22); background:transparent; color:#303750;
           transition:background .12s ease, border-color .12s ease, transform .08s ease;
         }
-        button:hover { background:rgba(255,255,255,0.08); border-color:rgba(217,179,108,0.55); }
+        button:hover { background:rgba(255,255,255,0.08); border-color:rgba(96,119,230,0.55); }
         button:active { transform:translateY(0.5px); }
-        button.go { background:#f6f5f0; color:#18181b; border-color:#f6f5f0; }
-        button.go:hover { background:#ffffff; }
+        button.go { background:#202133; color:white; border-color:#202133; }
+        button.go:hover { background:#4058ca; }
         button.honor { background:#1f6b45; color:#f6f5f0; border-color:#1f6b45; }
         button.honor:hover { background:#257d51; }
+
+@media(prefers-reduced-motion:no-preference) {
+  button:enabled { transition:scale .22s cubic-bezier(.18,.9,.3,1.45),box-shadow .2s,background-color .18s,color .18s }
+  button:enabled:active { scale:.94; transition-duration:65ms }
+  button:focus-visible { outline:2px solid #758aff; outline-offset:2px }
+  @media(hover:hover) {
+    button:enabled:hover { box-shadow:0 4px 14px #576ed52e }
+    button:hover svg { rotate:-7deg; scale:1.1 }
+  }
+  button svg { transition:rotate .25s,scale .25s }
+}
+        @media(prefers-reduced-motion:reduce) {
+          .pill,.decay { animation:none }
+          button { transition:none }
+        }
       </style>
       <div class="pill" id="sgPill">
         <div class="top">
@@ -293,17 +310,31 @@
     });
   } catch (err) { console.warn('[sg-ext]', err); }
 
-  function send(force) {
-    if (document.visibilityState !== 'visible' && !force) return;
+  async function send(force) {
+    if (document.visibilityState !== 'visible') return;
+    const url = sanitizeUrl(location.href);
+    if (!url || pending?.url === url) return;
+    const now = Date.now();
+    if (!force && (now < retryAt || (url === lastUrl && now >= lastAt && now - lastAt < MIN_GAP))) return;
     const d = extract();
     if (!d) return;
-    if (!force && d.url === lastUrl && Date.now() - lastAt < MIN_GAP) return;
-    lastUrl = d.url;
-    lastAt = Date.now();
+    pending = d;
     try {
-      chrome.runtime.sendMessage({ type: 'page', data: d }).catch(() => {});
-    } catch {
-      // 扩展被重新加载后旧脚本会失效，忽略即可
+      const ack = await chrome.runtime.sendMessage({ type: 'page', data: d });
+      if (ack?.ok !== true) throw new Error(ack?.error || 'No page acknowledgement');
+      if (pending === d) {
+        lastUrl = url;
+        lastAt = Date.now();
+        retryAt = 0;
+      }
+    } catch (error) {
+      console.warn('[sg-ext] 页面上报失败', error.message);
+      if (pending === d) {
+        lastUrl = '';
+        retryAt = Date.now() + 10000;
+      }
+    } finally {
+      if (pending === d) pending = null;
     }
   }
 
@@ -312,7 +343,9 @@
   }
 
   send(true);
-  setTimeout(() => send(true), 1500);
+  window.addEventListener('focus', () => send(true));
+  window.addEventListener('pageshow', () => send(true));
+  window.addEventListener('online', () => send(true));
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') send(true);
   });

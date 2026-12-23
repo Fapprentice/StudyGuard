@@ -52,13 +52,17 @@ export function judgeOne(it, ctx = {}) {
   }
 
   const target = Math.max(1, Number(need.validMin) || it.est || 1);
-  const prog = Math.min(1, validMin / target);
+  // Daily roles already receive their allocated minutes from allocateDailyProgress.
+  const baseline = it.dailyRole || it.baselineValidMin === undefined ? 0 : it.baselineValidMin;
+  if (!Number.isFinite(baseline) || baseline < 0) throw new RangeError('invalid baselineValidMin');
+  const earned = validMin > baseline ? validMin - baseline : 0;
+  const prog = Math.min(1, earned / target);
   const unlockOk = need.noUnlock ? (Number(ctx.unlocks) || 0) === 0 : true;
   const met = prog >= 1 && unlockOk;
   return {
     prog,
     met,
-    why: met ? `有效 ${validMin} 分钟，够了` : (!unlockOk ? '今天解锁过手机' : `有效 ${validMin}/${target} 分钟`),
+    why: met ? `有效 ${earned} 分钟，够了` : (!unlockOk ? '今天解锁过手机' : `有效 ${earned}/${target} 分钟`),
   };
 }
 

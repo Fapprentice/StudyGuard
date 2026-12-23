@@ -61,6 +61,7 @@ async function post(pathname, body) {
   const payload = { ...(body || {}), ext: extTag(port) };
   const r = await fetch(`http://127.0.0.1:${port}${pathname}`, {
     method: 'POST',
+    ...(pathname === '/api/page' && { signal: AbortSignal.timeout(15000) }),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
@@ -81,15 +82,23 @@ let lastSent = { url: '', at: 0 };
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.type !== 'page' || !msg.data) return;
   const d = msg.data;
-  if (d.visible === false) return;
+  if (d.visible !== true || !d.url) {
+    sendResponse({ ok: false, error: 'invalid or hidden page' });
+    return;
+  }
   const now = Date.now();
-  if (d.url === lastSent.url && now - lastSent.at < 20000) return;
-  lastSent = { url: d.url, at: now };
+  if (d.url === lastSent.url && now >= lastSent.at && now - lastSent.at < 20000) {
+    sendResponse({ ok: true });
+    return;
+  }
 
   post('/api/page', d)
     .then(async (res) => {
+      if (res?.ok !== true || res.layer === 'ERR') throw new Error('Page classification failed');
+      lastSent = { url: d.url, at: Date.now() };
       badge(res.tier);
       chrome.storage.local.set({ last: { ...d, text: undefined, result: res, at: now }, online: true });
+      sendResponse({ ok: true });
       // JITAI 系统心声分心拦截：当打开娱乐页面且正在推进主线或娱乐预算告急时，携带宿主的 If-Then 行为契约触发轻柔干预
       if (res && res.tier === 'entertain' && sender && sender.tab && sender.tab.id != null) {
         try {
@@ -100,7 +109,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const remainMin = dash && dash.quota ? Number(dash.quota.remainMin) : 999;
           const today = localToday();
           const protocols = (dash && Array.isArray(dash.protocols)) ? dash.protocols : [];
-          const activeProto = protocols.find((p) => p && p.lastHitDate !== today) || protocols[0] || null;
+          const hostLower = String((res && res.host) || '').toLowerCase();
+          const hostMatched = hostLower
+            ? protocols.find((p) => p && !p.archived && String(p.ifTrigger || '').toLowerCase().includes(hostLower))
+            : null;
+          const activeProto = (hostMatched && hostMatched.lastHitDate !== today ? hostMatched : null)
+            || hostMatched
+            || protocols.find((p) => p && !p.archived && p.lastHitDate !== today)
+            || protocols[0]
+            || null;
           const relapseCritical = !!(dash && dash.relapseRadar && dash.relapseRadar.level === 'critical');
           if (activeSession || (Number.isFinite(remainMin) && remainMin <= 15) || relapseCritical) {
             chrome.tabs.sendMessage(sender.tab.id, {
@@ -130,9 +147,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
     })
     .catch((e) => {
+      sendResponse({ ok: false, error: String(e.message || e) });
       badge(null);
       chrome.storage.local.set({ last: { ...d, text: undefined, error: String(e.message || e), at: now }, online: false });
     });
+  return true;
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

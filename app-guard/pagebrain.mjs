@@ -345,7 +345,7 @@ const FUN_WORDS = [
   [/鬼畜|沙雕|搞笑|爆笑|吃播|整活|街访|恶搞/, 3],
   [/番剧|新番|追剧|剧集|电影解说|影视解说|短剧/, 3],
   [/八卦|塌房|恋情|绯闻|撕番|明星|网红|吃瓜/, 3],
-  [/游戏实况|实机|抽卡|开箱|上分|通关|攻略组|速通/, 3],
+  [/游戏实况|游戏热门视频|游戏视频|实况解说|主播高光|电竞|实机|抽卡|开箱|上分|通关|攻略组|速通|三角洲行动|暗区突围|和平精英|王者荣耀|英雄联盟/, 3],
   [/娱乐|影视|电视剧|动漫|动画片|主播|直播间|解说|集锦|高光/, 2],
   [/排行|神曲|热舞|翻唱|变装|颜值|美女|帅哥/, 2],
   [/vlog|reaction|meme|challenge|gameplay|funny|prank/i, 2],
@@ -591,9 +591,10 @@ function trimVer(base) {
 }
 
 // 各家请求长什么样：路径、鉴权头、body 结构都不一样
-export function buildRequest(r, base, prompt, maxTokens, jsonSchema = null) {
+export function buildRequest(r, base, prompt, maxTokens, jsonSchema = null, options = null) {
   const headers = { 'Content-Type': 'application/json' };
   const mt = maxTokens || 24;
+  const disableReasoning = Boolean(options && options.disableReasoning === true);
 
   if (r.protocol === 'anthropic') {
     headers['x-api-key'] = r.apiKey;
@@ -655,6 +656,7 @@ export function buildRequest(r, base, prompt, maxTokens, jsonSchema = null) {
   // 默认走 OpenAI 兼容：DeepSeek、通义、GLM、Kimi、豆包、硅基流动、OpenRouter、LM Studio、vLLM、STRATA
   if (r.apiKey) headers['Authorization'] = 'Bearer ' + r.apiKey;
   const body = { model: r.model, messages: [{ role: 'user', content: prompt }], temperature: r.temperature, max_tokens: mt, stream: false };
+  if (disableReasoning) body.reasoning_effort = 'none';
   if (jsonSchema && jsonSchema.schema) {
     body.response_format = {
       type: 'json_schema',
@@ -782,6 +784,7 @@ export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220, 
   let finalCfg = cfg;
   let finalMaxTokens = maxTokens;
   let jsonSchema = null;
+  let disableReasoning = Boolean(callOpts && typeof callOpts === 'object' && callOpts.disableReasoning === true);
   let priority = (callOpts && typeof callOpts === 'object' && callOpts.priority) || 'interactive';
 
   if (prompt && typeof prompt === 'object' && Array.isArray(cfg)) {
@@ -790,6 +793,7 @@ export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220, 
     const opts = (maxTokens && typeof maxTokens === 'object') ? maxTokens : {};
     finalMaxTokens = Math.max(16, Number(opts.maxTokens) || 220);
     if (opts.jsonSchema && typeof opts.jsonSchema === 'object') jsonSchema = opts.jsonSchema;
+    if (opts.disableReasoning !== undefined) disableReasoning = opts.disableReasoning === true;
     if (opts.priority) priority = opts.priority;
     finalPrompt = messages
       .filter((m) => m && typeof m.content === 'string')
@@ -818,17 +822,19 @@ export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220, 
     throw new Error('agent 还没来取这件活');
   }
 
+  const useDisableReasoning = r.protocol === 'openai' && (disableReasoning || Boolean(r.local && jsonSchema));
+
   const execute = async () => {
     let lastErr = '';
     for (const base of r.bases) {
       try {
-        const req = buildRequest(r, base, finalPrompt, finalMaxTokens, jsonSchema);
+        const req = buildRequest(r, base, finalPrompt, finalMaxTokens, jsonSchema, { disableReasoning: useDisableReasoning });
         let json;
         try {
           json = await postJson(req.url, req.headers, req.body, r.timeoutMs, r.proxyUrl);
         } catch (schemaErr) {
-          if (!jsonSchema || !/HTTP (400|422)/.test(String(schemaErr && schemaErr.message))) throw schemaErr;
-          const fallbackReq = buildRequest(r, base, finalPrompt, finalMaxTokens, null);
+          if ((!jsonSchema && !useDisableReasoning) || !/HTTP (400|422)/.test(String(schemaErr && schemaErr.message))) throw schemaErr;
+          const fallbackReq = buildRequest(r, base, finalPrompt, finalMaxTokens, null, { disableReasoning: false });
           json = await postJson(fallbackReq.url, fallbackReq.headers, fallbackReq.body, r.timeoutMs, r.proxyUrl);
         }
         return {
@@ -848,10 +854,17 @@ export async function chatText(prompt, cfg = DEFAULT_PAGE_CFG, maxTokens = 220, 
   return r.local ? runWithLocalLlmGate(execute, { priority }) : execute();
 }
 
-async function callOnce(r, base, prompt, maxTokens, priority = 'background') {
+async function callOnce(r, base, prompt, maxTokens = 64, priority = 'background') {
   const execute = async () => {
-    const req = buildRequest(r, base, prompt, maxTokens);
-    const json = await postJson(req.url, req.headers, req.body, r.timeoutMs, r.proxyUrl);
+    const req = buildRequest(r, base, prompt, maxTokens, null, { disableReasoning: r.protocol === 'openai' });
+    let json;
+    try {
+      json = await postJson(req.url, req.headers, req.body, r.timeoutMs, r.proxyUrl);
+    } catch (err) {
+      if (r.protocol !== 'openai' || !/HTTP (400|422)/.test(String(err && err.message))) throw err;
+      const fallbackReq = buildRequest(r, base, prompt, maxTokens, null, { disableReasoning: false });
+      json = await postJson(fallbackReq.url, fallbackReq.headers, fallbackReq.body, r.timeoutMs, r.proxyUrl);
+    }
     const text = extractText(r.protocol, json);
     return { text, tier: parseTier(text) };
   };

@@ -6,6 +6,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { directionExperimentId } from './ui-modules/experiment-next.mjs';
 import { buildStrengthHypotheses, STRENGTH_CATALOG } from './ui-modules/strength-engine.mjs';
 
 function greetingForHour(hour) {
@@ -262,7 +263,16 @@ export function createCompanionEngine({
       : (safeProfile.corrections || {});
     const hypPack = buildStrengthHypotheses(dash, safeProfile, { nowMs, corrections: effectiveCorrections });
     const hypList = Object.values(hypPack.hypotheses || {});
-    const sortedActive = hypList.filter((h) => h.status !== 'rejected_by_user').sort((a, b) => b.score - a.score);
+    // Keyword hits and repetition can suggest a trial, not a demonstrated strength.
+    const outputIds = new Set((dash.recentArtifacts || [])
+      .filter((a) => a && a.id && a.status === 'verified' && isShippedOutput(a))
+      .map((a) => a.id));
+    const eligible = hypList.filter((h) => h.status !== 'rejected_by_user' && h.userCorrection?.action !== 'downgrade');
+    const sortedActive = eligible
+      .filter((h) => h.status === 'active')
+      .map((h) => ({ ...h, evidence: h.evidence.filter((e) => outputIds.has(e.id)) }))
+      .filter((h) => h.evidence.length > 0)
+      .sort((a, b) => b.score - a.score);
     const top1 = sortedActive[0] || null;
     const top2 = sortedActive[1] || null;
 
@@ -276,13 +286,15 @@ export function createCompanionEngine({
     const confirmedGoals = memList.filter((m) => m.category === 'goal' && m.provenance === 'user_confirmed');
     const patternMemories = memList.filter((m) => m.category === 'pattern');
     const querySeed = (activeResume && (activeResume.currentBlocker || activeResume.title)) || (top1 && top1.name) || '心流';
-    const recalled = MEMORY_STORE.searchMemories(querySeed, { limit: 3 });
+    const recalled = typeof MEMORY_STORE.searchMemoriesHybrid === 'function'
+      ? MEMORY_STORE.searchMemoriesHybrid(querySeed, { limit: 3 })
+      : MEMORY_STORE.searchMemories(querySeed, { limit: 3 });
 
     // 回答 5 个核心自我认知问题（全部标注来源与置信度，不武断贴标签）
     const fiveQuestions = {
       enjoyMost: top1
         ? {
-            statement: `近期你在「${top1.name}」${top1.subNiche ? `（${top1.subNiche}）` : ''}投入最多且更容易进入状态`,
+            statement: `近期你在「${top1.name}」留下了可核对的成果。做这类事时，你更容易投入吗？`,
             confidence: top1.confidence,
             evidenceCount: top1.evidence.length,
           }
@@ -327,8 +339,8 @@ export function createCompanionEngine({
             evidenceCount: top1.evidence.length,
           }
         : {
-            statement: '选择一个贴近现实需求的小问题，用 7 天做出第一个可运行或可展示的最小成果',
-            confidence: 0.5,
+            statement: '先用 25 分钟做一个小作品，再判断是否值得继续',
+            confidence: 0,
             evidenceCount: 0,
           },
     };
@@ -347,8 +359,8 @@ export function createCompanionEngine({
         firstStep: fDir.stretchPrompt || `花 25 分钟搭出「${top1.name}」最小可运行原型`,
       });
     }
-    if (hypPack.exploreSuggestion) {
-      const ex = hypPack.exploreSuggestion;
+    const ex = eligible.filter((h) => h.status === 'exploring').sort((a, b) => a.score - b.score)[0];
+    if (ex) {
       directionExperiments.push({
         id: `exp_explore_${ex.id}`,
         kind: 'explore',
@@ -381,7 +393,9 @@ export function createCompanionEngine({
         source: 'goal_memory',
       };
     } else if (directionExperiments.length > 0) {
-      opening = `${greeting}，根据近期观察，你在「${top1 ? top1.name : '新方向'}」表现出投入信号，可以用一个小实验验证它。`;
+      opening = top1
+        ? `${greeting}，你在「${top1.name}」有了实际成果，要不要试着再推进一步？`
+        : `${greeting}，先试一个 25 分钟的小实验，看看自己是否想继续。`;
       nextBestStep = {
         title: directionExperiments[0].firstStep,
         reason: directionExperiments[0].why,
@@ -420,6 +434,11 @@ export function createCompanionEngine({
     };
   }
 
+  function isShippedOutput(a) {
+    const tier = a.receipt?.growthScore?.tier;
+    return tier === 'output' || tier === 'mastery' || tier === 'transfer' || Boolean(a.realWorldFeedback);
+  }
+
   function buildWeeklyReview({ nowMs = nowFn().getTime(), q = null, quality = null, activeResume = null } = {}) {
     const quests = q || GROWTH.loadQuests();
     const weekCutoff = nowMs - 7 * 86_400_000;
@@ -429,10 +448,7 @@ export function createCompanionEngine({
       return !Number.isFinite(ts) || ts >= weekCutoff;
     });
     const shippedTitles = weekArts
-      .filter((a) => {
-        const tier = a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier;
-        return tier === 'output' || tier === 'mastery' || tier === 'transfer' || Boolean(a.realWorldFeedback);
-      })
+      .filter(isShippedOutput)
       .slice(0, 5)
       .map((a) => a.title || a.questTitle || '');
     const realFeedbackWins = weekArts.filter((a) => Boolean(a.realWorldFeedback)).length;
@@ -508,30 +524,66 @@ export function createCompanionEngine({
     return { ok: true, matchedStrength: chosen, savedMemories, experiments };
   }
 
-  function launchDirectionExperiment({ title, strengthId = '', firstStep = '', resumeTarget = '' } = {}) {
+  // This path only runs on explicit confirmation. Re-check live state
+  // synchronously before the existing project + first task flow; never call
+  // the dashboard/brief here (they can sync or distil new evidence).
+  function launchDirectionDraft(body) {
+    const { title, firstStep, strengthId } = body;
+    if (body.draft !== true || body.confirmed !== true ||
+        Object.keys(body).sort().join() !== 'confirmed,draft,firstStep,strengthId,title' ||
+        !STRENGTH_CATALOG.some(s => s.id === strengthId) ||
+        ![title,firstStep].every(s => typeof s === 'string' && s.trim() && s.length <= 100)) {
+      return {ok:false,error:'invalid'};
+    }
+    if (!profileFile) return {ok:false,error:'unavailable'};
+    const q = JSON.parse(readFileSync(path.join(dataDir,'quests.json'),'utf8'));
+    if (!Array.isArray(q.main)) return {ok:false,error:'unavailable'};
+    const blocked = ['downgrade','not_my_strength'].includes(cachedProfile.corrections?.[strengthId]?.action);
+    if (blocked || q.activeSession || PROJECTS.listProjects({status:'active'}).projects.length ||
+        q.main.some(task => (!task.status || task.status === 'active') &&
+          !(task.id === 'main_default_1' && !Number(task.progressCount || 0) && !task.nextStep))) {
+      return {ok:false,error:'active'};
+    }
+    return launchDirectionExperiment({title,firstStep,strengthId}, true);
+  }
+
+  function launchDirectionExperiment({ title, strengthId = '', firstStep = '', resumeTarget = '' } = {}, recovery = false) {
     const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 100) : '';
     if (!cleanTitle) throw new TypeError('experiment title must be a non-empty string');
     const step1 = (typeof firstStep === 'string' && firstStep.trim()) || `完成「${cleanTitle}」最小可运行第一步`;
     const createdProj = PROJECTS.createProject({
       title: cleanTitle,
+      ...(recovery ? {directionId:directionExperimentId} : {}),
       strengthIds: strengthId ? [String(strengthId)] : [],
       milestones: [step1, '完成可验证核心产出', '获取真实反馈并复盘'],
       resumeTarget: typeof resumeTarget === 'string' ? resumeTarget : '',
     });
     if (!createdProj.ok) return createdProj;
-    const quest = GROWTH.createQuest({
+    const task = {
       kind: 'main',
-      title: step1,
+      title: createdProj.project.milestones[0].title,
+      projectId: createdProj.project.id,
+      milestoneId: createdProj.project.milestones[0].id,
       estMin: 25,
       rewardMin: 15,
       rewardExp: 40,
       resumeTarget: typeof resumeTarget === 'string' ? resumeTarget : '',
-    });
-    return {
-      ok: true,
-      project: createdProj.project,
-      quest,
     };
+    let quest;
+    try { quest = GROWTH.createQuest(task); }
+    catch (error) {
+      if (!recovery) throw error;
+      // saveQuests may throw after the file rename. Project + exact milestone
+      // IDs are generated for this confirmation; no matching by title alone.
+      try {
+        const q = JSON.parse(readFileSync(path.join(dataDir,'quests.json'),'utf8'));
+        const found = q.main.filter(x => x.projectId === task.projectId && x.milestoneId === task.milestoneId &&
+          x.title === task.title && typeof x.id === 'string' && x.status === 'active');
+        if (found.length === 1) quest = found[0];
+      } catch { /* The existing resume flow can recover once storage is readable. */ }
+      if (!quest) return {ok:false,error:'partial'};
+    }
+    return {ok:true,project:createdProj.project,quest};
   }
 
   return {
@@ -539,6 +591,7 @@ export function createCompanionEngine({
     buildWeeklyReview,
     runDirectionDiscovery,
     launchDirectionExperiment,
+    launchDirectionDraft,
     syncEvidenceToMemory,
     getStrengthProfile,
     saveStrengthProfile,

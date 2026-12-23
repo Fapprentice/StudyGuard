@@ -48,6 +48,10 @@ test('4.8-A: FSRS-7 fractional-interval predictor, Log Loss / RMSE-Bins calibrat
   assert.throws(() => fsrs7Retention(1, 0), RangeError);
   assert.throws(() => fsrs7Retention(1, 2, { memoryType: 'invalid' }), TypeError);
   assert.throws(() => fsrs7Retention(1, 2, { params: [NaN, NaN, NaN, NaN, NaN] }), TypeError);
+  assert.throws(() => fsrs7Retention(1, 2, { params: [0.2, 0.1, 0.08, 0.9, 1.0, 99] }), TypeError);
+  assert.throws(() => fsrs7Retention(1, 2, { params: [0.2, -0.1, 0.08, 0.9, 1.0] }), RangeError);
+  assert.throws(() => fsrs7Retention(1, 2, { sameDayCount: '2' }), RangeError);
+  assert.throws(() => fsrs7Retention(1, 2, { sameDayCount: NaN }), RangeError);
   assert.throws(() => computeCalibrationMetrics([{ prob: 1.5, actual: 1 }]), RangeError);
   assert.throws(() => computeCalibrationMetrics([{ prob: 0.5, actual: 2 }]), RangeError);
   assert.throws(() => evaluateFsrsShadow([], { minSamples: 0 }), RangeError);
@@ -83,10 +87,17 @@ test('4.8-A: FSRS-7 fractional-interval predictor, Log Loss / RMSE-Bins calibrat
     actual: i % 2 === 0 ? 1 : 0,
   }));
   const report = evaluateFsrsShadow(logs, { minSamples: 20 });
-  assert.equal(report.winner, 'fsrs7');
+  assert.equal(report.winner, 'shadow_experimental');
   assert.equal(report.recommendSwitch, true);
   assert.ok(report.fsrs7.logLoss < report.fsrs6.logLoss);
   assert.ok(report.fsrs7.rmseBins < report.fsrs6.rmseBins);
+
+  // Mismatched predictorVersion logs are excluded from calibration
+  const mixed = evaluateFsrsShadow([
+    { fsrs6Prob: 0.5, fsrs7Prob: 0.9, actual: 1, predictorVersion: 'legacy-v0' },
+  ], { minSamples: 1 });
+  assert.equal(mixed.sampleCount, 0);
+  assert.equal(mixed.winner, 'insufficient_data');
 });
 
 test('4.8-B: completeRecall records real FSRS-6 vs FSRS-7 shadow logs & Digital Twin synthesizes evidence-backed state via HTTP routes', async () => {

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:padding="12dp"
+    android:background="@drawable/sg_sky">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/widget_sub_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="StudyGuard 5.0"
+            android:textColor="#52617E"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/widget_remain_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="-- 分钟"
+            android:textColor="#202133"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/widget_btn_voice"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:layout_marginEnd="6dp"
+        android:background="#30385A"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:text="🎙 速记"
+        android:textAllCaps="false"
+        android:textColor="#FAF8F2"
+        android:textSize="12sp" />
+
+    <Button
+        android:id="@+id/widget_btn_feynman"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:background="#30385A"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:text="🔓 费曼"
+        android:textAllCaps="false"
+        android:textColor="#FAF8F2"
+        android:textSize="12sp" />
+</LinearLayout>

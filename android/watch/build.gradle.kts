@@ -30,3 +30,14 @@ android {
         jvmTarget = "17"
     }
 }
+
+// Keep watch JVM tests runnable with the pinned Gradle distribution offline.
+dependencies {
+    val bundledTests = listOf("junit-4.13.2.jar", "hamcrest-core-1.3.jar")
+        .map { gradle.gradleHomeDir!!.resolve("lib/$it") }
+    if (gradle.startParameter.isOffline && bundledTests.all { it.isFile }) {
+        testImplementation(files(bundledTests))
+    } else {
+        testImplementation("junit:junit:4.13.2")
+    }
+}

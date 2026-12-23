@@ -5,6 +5,8 @@ import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createCipheriv, randomBytes } from 'node:crypto';
+import { analyzePhone, openInsight, phoneReport } from './phone-insights.mjs';
 import { handleIntegrationRoutes, isAllowedLanRequest } from './routes-integration.mjs';
 import { createLearningPath, learningTaskSnapshot } from './learning-path.mjs';
 import { createHealthMonitor } from './health-monitor.mjs';
@@ -270,6 +272,32 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
     assert.equal(pairRes.json().token, undefined);
     const pairToken = new URL(pairUri).searchParams.get('pairToken');
     assert.ok(pairToken);
+    const key = Buffer.from(new URL(pairUri).searchParams.get('insightKey'), 'base64url');
+    const seal = value => {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      return Buffer.concat([iv, cipher.update(JSON.stringify(value)), cipher.final(), cipher.getAuthTag()]).toString('base64');
+    };
+    const data = { at: Date.now(), offset: 480, health: { steps: 1234 },
+      usage: { hourly: Array(24).fill(0), seconds: 45, apps: 1, launches: 2, top: [['org.demo',45,2]] },
+      device: { battery: 55, charging: true, powerSave: false, interactive: true, metered: false } };
+    const box = seal(data);
+    assert.deepEqual(openInsight(box, key), data);
+    assert.throws(() => openInsight(box, randomBytes(32)));
+    assert.throws(() => openInsight(seal({ ...data, health: { steps: -1 } }), key), /健康/);
+    assert.throws(() => openInsight(seal({ ...data, messages: [] }), key), /摘要/);
+    await assert.rejects(analyzePhone({ enabled: true, local: true, model: 'test', baseUrl: 'https://example.com' }, data), /回环/);
+    const auth = { authorization: 'Bearer ' + ctxBase.AGENT.lanToken };
+    const submit = '/api/mobile/lan-insights';
+    const report = '/api/mobile/lan-report';
+    const body = { box, id: pairToken };
+    assert.equal((await call('POST', submit, body)).status, 403);
+    assert.equal((await call('POST', submit, { ...body, box: (box[0] === 'A' ? 'B' : 'A') + box.slice(1) }, auth)).status, 400);
+    assert.equal((await call('POST', submit, body, auth)).status, 202);
+    assert.equal((await call('POST', submit, body, auth)).status, 409);
+    assert.deepEqual((await call('GET', report)).json().entry.data, data);
+    assert.equal((await call('DELETE', report)).json().entry, null);
+    assert.equal(isAllowedLanRequest({ url: report, method: 'GET', req: { url: report, headers: auth }, lanToken: ctxBase.AGENT.lanToken, tokenOk: ctxBase.tokenOk }), false);
     const mobileApk = new URL(pairRes.json().mobileApkUrl);
     assert.equal(isAllowedLanRequest({ url: mobileApk.pathname, method: 'GET', req: { url: `${mobileApk.pathname}${mobileApk.search}`, headers: { host: mobileApk.host } }, lanToken: ctxBase.AGENT.lanToken, tokenOk: ctxBase.tokenOk }), true);
     const qr = encodeQrMatrix(pairUri);
@@ -288,14 +316,29 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
     const polRes = await call('GET', '/api/mobile/jitai-policy', null, { authorization: `Bearer ${exchange.json().token}` });
     assert.equal(polRes.status, 200);
     assert.ok(Array.isArray(polRes.json().entertainPackages));
+    assert.equal(polRes.json().epoch, 1);
+    assert.equal(polRes.json().multipliers.video, 2);
 
     const syncRes = await call('POST', '/api/mobile/lan-sync', {
       deviceId: 'pixel-test',
       batchId: 'batch-1',
+      epoch: 1,
       rows: [{ pkg: 'com.ss.android.ugc.aweme', deltaSec: 60 }],
     }, { authorization: `Bearer ${exchange.json().token}` });
     assert.equal(syncRes.status, 200);
     assert.equal(syncRes.json().ok, true);
+    assert.equal(syncRes.json().chargedSec, 120);
+    assert.equal(syncRes.json().chargedMin, 2);
+
+    const syncDup = await call('POST', '/api/mobile/lan-sync', {
+      deviceId: 'pixel-test',
+      batchId: 'batch-1',
+      epoch: 1,
+      rows: [{ pkg: 'com.ss.android.ugc.aweme', deltaSec: 60 }],
+    }, { authorization: `Bearer ${exchange.json().token}` });
+    assert.equal(syncDup.status, 200);
+    assert.equal(syncDup.json().chargedSec, 0);
+    assert.equal(syncDup.json().duplicateRows, 1);
 
     const siblingPath = path.join(dir, 'vault-evil');
     mkdirSync(vaultPath);
@@ -306,6 +349,39 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
     assert.equal(traversal.status, 400);
     assert.equal(readFileSync(siblingNote, 'utf8'), 'unchanged');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('手机摘要只走回环，拒绝重定向，清除后不被迟到的分析覆盖', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-report-'));
+  const store = phoneReport(dir);
+  let seen;
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const part of req) body += part;
+    seen = JSON.parse(body).messages[1].content;
+    if (req.url.startsWith('/redirect/')) {
+      res.writeHead(307, { location: '/v1/chat/completions' });
+      return res.end();
+    }
+    res.end(JSON.stringify({ choices: [{ message: { content: '今日已启动2次' } }] }));
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = 'http://127.0.0.1:' + server.address().port;
+    const cfg = { enabled: true, local: true, model: 'test', baseUrl };
+    const data = { usage: { launches: 2 } };
+    await store.start(data, cfg);
+    assert.deepEqual(JSON.parse(seen), data);
+    assert.equal(store.read().report, '今日已启动2次');
+    await assert.rejects(analyzePhone({ ...cfg, baseUrl: baseUrl + '/redirect' }, data));
+    const pending = store.start(data, cfg);
+    store.clear();
+    await pending;
+    assert.equal(store.read(), null);
+  } finally {
+    server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

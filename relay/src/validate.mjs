@@ -46,6 +46,28 @@ export function validateDateRange(since, until) {
   return true;
 }
 
+// Timestamps belong to individual readings, never to receipt or packet time.
+// Historical readings stay historical: freshness for a decision is checked at use.
+function hasReading(metrics, key) {
+  const value = metrics[key];
+  switch (key) {
+    case 'sleep': return Number.isFinite(value?.hours) && value.hours > 0;
+    case 'bp': return value?.available !== false && Number.isFinite(value?.systolic) && value.systolic > 0;
+    case 'hr': case 'spo2': case 'stress': case 'skinTempC': return Number.isFinite(value);
+    default: return false;
+  }
+}
+
+function isMap(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validLabels(labels) {
+  return isMap(labels) && Object.keys(labels).length > 0 &&
+    Object.entries(labels).every(([name, text]) =>
+      (name === 'unit' || name === 'source') && typeof text === 'string' && /^[A-Za-z0-9._:/%°-]{1,48}$/.test(text));
+}
+
 export function validateHealth(payload) {
   if (!payload || typeof payload !== 'object') return { ok: false, error: 'bad_json' };
   const batchId = str(payload.batchId, 100);
@@ -61,13 +83,32 @@ export function validateHealth(payload) {
   const quota = payload.quota && typeof payload.quota === 'object' && !Array.isArray(payload.quota)
     ? payload.quota
     : null;
+  const snapshot = { metrics, quota };
+  const { metricTimes, metricMeta } = payload;
+  if (metricTimes !== undefined) {
+    const now = Date.now();
+    if (!isMap(metricTimes) || Object.entries(metricTimes).some(([key, time]) =>
+      !hasReading(metrics, key) || !Number.isSafeInteger(time) ||
+      time < Date.UTC(2000, 0, 1) || time >= Date.UTC(2100, 0, 1) ||
+      time > capturedMs || time > now || capturedMs > now)) {
+      return { ok: false, error: 'bad_metric_times' };
+    }
+    if (Object.keys(metricTimes).length) snapshot.metricTimes = metricTimes;
+  }
+  if (metricMeta !== undefined) {
+    if (!isMap(metricMeta) || Object.entries(metricMeta).some(([key, labels]) =>
+      !hasReading(metrics, key) || !validLabels(labels))) {
+      return { ok: false, error: 'bad_metric_meta' };
+    }
+    if (Object.keys(metricMeta).length) snapshot.metricMeta = metricMeta;
+  }
   return {
     ok: true,
     batchId,
     capturedAt: new Date(capturedMs).toISOString(),
     metrics,
     quota,
-    payload: { metrics, quota },
+    payload: snapshot,
   };
 }
 

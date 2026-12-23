@@ -96,6 +96,44 @@ function categoryOf(pkg, mobileCfg = {}) {
   return categories.default || 'entertainment';
 }
 
+export function classifyMobilePackage(pkg, mobileCfg = MOBILE_DEFAULT) {
+  const normalized = String(pkg || '').trim();
+  if (!normalized) throw new Error('pkg must be a non-empty string');
+  const category = categoryOf(normalized, mobileCfg);
+  const mult = multiplierOf(category, mobileCfg);
+  return { category, mult };
+}
+
+export function listMobileEntertainPackages(mobileCfg = MOBILE_DEFAULT) {
+  const cfg = mobileCfg || MOBILE_DEFAULT;
+  const categories = cfg.categories || MOBILE_DEFAULT.categories;
+  const out = new Set([
+    'com.ss.android.ugc.aweme',
+    'com.smile.gifmaker',
+    'tv.danmaku.bili',
+    'com.xingin.xhs',
+    'com.tencent.tmgp.sgame',
+    'com.tencent.tmgp.pubgmhd',
+    'com.miHoYo.Yuanshen',
+  ]);
+  const overrides = categories.overrides || {};
+  for (const [pkg, cat] of Object.entries(overrides)) {
+    const mult = multiplierOf(cat, cfg);
+    if (mult > 0) out.add(pkg);
+    else out.delete(pkg);
+  }
+  for (const rule of categories.rules || []) {
+    const mult = multiplierOf(rule.category || categories.default || 'entertainment', cfg);
+    const matches = Array.isArray(rule.match) ? rule.match : [];
+    if (rule.exact === false) continue;
+    for (const m of matches) {
+      if (mult > 0) out.add(m);
+      else out.delete(m);
+    }
+  }
+  return [...out];
+}
+
 function multiplierOf(category, mobileCfg = {}) {
   const map = { ...DEFAULT_MULTIPLIERS, ...((mobileCfg.categories || {}).multipliers || {}) };
   const n = Number(map[category]);
@@ -119,6 +157,11 @@ export function createMobileSync({
 
   function mobileCfg() {
     return (getConfig() || {}).mobile || {};
+  }
+
+  function relaySignal({ timeoutMs = MOBILE_DEFAULT.timeoutMs }) {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new TypeError('invalid mobile timeoutMs');
+    return AbortSignal.timeout(timeoutMs);
   }
 
   function loadToken() {
@@ -148,11 +191,15 @@ export function createMobileSync({
       const s = JSON.parse(readFileSync(statePath, 'utf8'));
       return {
         version: 1,
+        initialized: s.initialized ?? Boolean(s.lastSyncAt),
+        resetAt: s.resetAt,
         ledgerEpoch: Number(s && s.ledgerEpoch) || 0,
         rows: s && typeof s.rows === 'object' && s.rows ? s.rows : {},
         pausedByMonth: s && typeof s.pausedByMonth === 'object' && s.pausedByMonth ? s.pausedByMonth : {},
         pendingCommandReceipts: Array.isArray(s && s.pendingCommandReceipts) ? s.pendingCommandReceipts : [],
         lastSyncAt: s && s.lastSyncAt || '',
+        commandError: s.commandError,
+        quotaError: s.quotaError,
         lastError: s && s.lastError || '',
       };
     } catch (error) {
@@ -192,14 +239,14 @@ export function createMobileSync({
     u.searchParams.set('until', until);
     u.searchParams.set('device', cfg.device);
 
-    const timeoutMs = Math.max(1000, Number(cfg.timeoutMs) || 10000);
     const headers = signatureHeaders({ token, device: cfg.device, body: Buffer.alloc(0) });
-    const res = await fetchImpl(u, { headers, signal: AbortSignal.timeout(timeoutMs) });
-    const data = await res.json().catch(() => ({}));
+    const res = await fetchImpl(u, { headers, signal: relaySignal(cfg) });
+    const data = await res.json();
     if (!res.ok || data.ok === false) {
       throw new Error(`relay ${res.status}: ${data.error || data.msg || '请求失败'}`);
     }
-    return { rows: Array.isArray(data.rows) ? data.rows : [], since, until };
+    if (!Array.isArray(data.rows)) throw new Error('invalid relay usage rows');
+    return { rows: data.rows, since, until };
   }
 
   async function reportRemoteCommand(base, token, commandId, status, result) {
@@ -209,7 +256,7 @@ export function createMobileSync({
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },
       body,
-      signal: AbortSignal.timeout(Math.max(1000, Number(mobileCfg().timeoutMs) || 10000)),
+      signal: relaySignal(mobileCfg()),
     });
     const data = await res.json();
     if (!res.ok || data.ok !== true || !data.command) {
@@ -264,7 +311,6 @@ export function createMobileSync({
       .filter((d) => typeof d === 'string' && d.trim())
       .map((d) => d.trim()))];
     const base = String(cfg.relayBaseUrl).replace(/\/+$/, '');
-    const timeoutMs = Math.max(1000, Number(cfg.timeoutMs) || 10000);
     for (const device of devices) {
       const body = Buffer.from(JSON.stringify({
         device,
@@ -292,10 +338,10 @@ export function createMobileSync({
         method: 'POST',
         headers,
         body,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: relaySignal(cfg),
       });
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
+        const data = await res.json();
         throw new Error(`quota publish ${device} ${res.status}: ${data.error || data.msg || '失败'}`);
       }
     }
@@ -318,15 +364,22 @@ export function createMobileSync({
       const category = categoryOf(pkg, cfg);
       const mult = multiplierOf(category, cfg);
 
-      const prev = state.rows[key];
+      let prev = state.rows[key];
+      const resetPending = state.resetAt && r.date <= ymd(new Date(state.resetAt)) && prev?.baselineAt !== state.resetAt;
+      const snapshotAt = r.lastEventAt || r.uploadedAt;
+      if (resetPending && snapshotAt) {
+        const captured = Date.parse(snapshotAt);
+        if (!Number.isFinite(captured)) throw new Error('invalid mobile snapshot time');
+        if (captured < state.resetAt) continue;
+      }
       if (!prev) {
-        state.rows[key] = {
+        prev = state.rows[key] = {
           device: r.device || cfg.device,
           date: r.date,
           package: pkg,
           label: r.label || '',
           epoch: r.epoch || 'e1',
-          accountedSec: foregroundSec,
+          accountedSec: state.initialized ? 0 : foregroundSec,
           rawSec: foregroundSec,
           launches,
           category,
@@ -336,7 +389,11 @@ export function createMobileSync({
           updatedAt: now.toISOString(),
         };
         changed = true;
-        continue;
+      }
+      if (resetPending) {
+        prev.baselineAt = state.resetAt;
+        prev.accountedSec = foregroundSec;
+        changed = true;
       }
 
       if (foregroundSec < prev.accountedSec - 60) {
@@ -361,6 +418,7 @@ export function createMobileSync({
       prev.chargedByDay[r.date] = (Number(prev.chargedByDay[r.date]) || 0) + charged;
     }
 
+    state.initialized = true;
     if (changed && persist) {
       state.lastSyncAt = now.toISOString();
       state.lastError = '';
@@ -395,6 +453,7 @@ export function createMobileSync({
   }
 
   function rebaseMonthInState(state, month) {
+    state.resetAt = Date.now();
     let rows = 0;
     for (const row of Object.values(state.rows || {})) {
       let touched = false;
@@ -488,7 +547,7 @@ export function createMobileSync({
     try {
       const { rows, since, until } = await pullRows();
       const state = loadState();
-      // 先检查账本代次变化并重设基线，避免重置后首次同步把新产生的手机用量吞掉
+      // 跨重置边界的累计量无法按秒拆分，首个新快照只用于校准。
       const qSummaryPre = quota.summary();
       const preEpoch = Number(qSummaryPre && qSummaryPre.epoch) || 0;
       const curMonth = monthKeyOf();
@@ -506,6 +565,8 @@ export function createMobileSync({
         state.lastSyncAt = new Date().toISOString();
         state.lastError = '';
         saveState(state);
+        let commandError = '';
+        let quotaError = '';
         // 顺带拉取手机/手表发来的远程双向指令并交由宿主执行
         if (typeof onRemoteCommand === 'function') {
           try {
@@ -517,35 +578,50 @@ export function createMobileSync({
               await deliverPendingCommandReceipts(state, base, token);
               if (!state.pendingCommandReceipts.length) {
                 const cmdHeaders = signatureHeaders({ token, device: 'pc', body: Buffer.alloc(0) });
-                const cmdRes = await fetchImpl(`${base}/v1/commands`, { method: 'GET', headers: cmdHeaders });
-                if (cmdRes && cmdRes.ok) {
-                  const cmdJson = await cmdRes.json();
-                  for (const cmd of (cmdJson && Array.isArray(cmdJson.commands) ? cmdJson.commands : [])) {
-                    queueCommandReceipt(state, { id: cmd.id, status: 'processing', result: {} });
-                    let receiptStatus = 'failed';
-                    let receiptResult;
-                    try {
-                      const outcome = await onRemoteCommand(cmd);
-                      if (outcome && typeof outcome === 'object' && outcome.ok === true) {
-                        receiptStatus = 'completed';
-                        receiptResult = { message: String(outcome.message || '命令已执行').slice(0, 1000) };
-                      } else {
-                        receiptResult = { error: String((outcome && outcome.error) || 'command_handler_rejected').slice(0, 1000) };
-                      }
-                    } catch (error) {
-                      receiptResult = { error: String(error.message || error).slice(0, 1000) };
+                const cmdRes = await fetchImpl(`${base}/v1/commands`, {
+                  method: 'GET', headers: cmdHeaders, signal: relaySignal(cfg),
+                });
+                if (!cmdRes.ok) throw new Error('relay commands HTTP ' + cmdRes.status);
+                const cmdJson = await cmdRes.json();
+                if (!Array.isArray(cmdJson.commands)) throw new Error('invalid relay commands');
+                for (const cmd of cmdJson.commands) {
+                  queueCommandReceipt(state, { id: cmd.id, status: 'processing', result: {} });
+                  let receiptStatus = 'failed';
+                  let receiptResult;
+                  try {
+                    const outcome = await onRemoteCommand(cmd);
+                    if (outcome && typeof outcome === 'object' && outcome.ok === true) {
+                      receiptStatus = 'completed';
+                      receiptResult = { message: String(outcome.message || '命令已执行').slice(0, 1000) };
+                    } else {
+                      receiptResult = { error: String((outcome && outcome.error) || 'command_handler_rejected').slice(0, 1000) };
                     }
-                    queueCommandReceipt(state, { id: cmd.id, status: receiptStatus, result: receiptResult });
+                  } catch (error) {
+                    receiptResult = { error: String(error.message || error).slice(0, 1000) };
                   }
-                  await deliverPendingCommandReceipts(state, base, token);
+                  queueCommandReceipt(state, { id: cmd.id, status: receiptStatus, result: receiptResult });
                 }
+                await deliverPendingCommandReceipts(state, base, token);
               }
             }
           } catch (ce) {
-            log('MOBILE-CMD', '', ce.message || String(ce));
+            commandError = ce.message || String(ce);
+            log('MOBILE-CMD', '', commandError);
           }
         }
-        await publishQuota().catch((e) => log('MOBILE-QUOTA', '', e.message || String(e)));
+        try {
+          if (!await publishQuota()) throw new Error('额度发布配置不完整');
+        } catch (error) {
+          quotaError = error.message || String(error);
+          log('MOBILE-QUOTA', '', quotaError);
+        }
+        if (commandError !== state.commandError || quotaError !== state.quotaError) {
+          saveState({ ...loadState(), commandError, quotaError });
+        }
+        if (commandError || quotaError) {
+          return { ...result, ok: false, usageSynced: true, commandError, quotaError, msg: [commandError, quotaError].filter(Boolean).join(' / '),
+            since, until, rows: rows.length, preview };
+        }
       }
       return { ok: true, since, until, rows: rows.length, preview, ...result };
     } catch (e) {
@@ -566,13 +642,8 @@ export function createMobileSync({
     const state = loadState();
     const rows = rebaseMonthInState(state, month);
     const currentEpoch = Number((quota.summary() || {}).epoch) || 0;
-    const epochChanged = currentEpoch > 0 && state.ledgerEpoch !== currentEpoch;
     if (currentEpoch > 0) state.ledgerEpoch = currentEpoch;
-    if (rows || epochChanged) {
-      state.lastSyncAt = new Date().toISOString();
-      state.lastError = '';
-      saveState(state);
-    }
+    saveState(state);
     return rows;
   }
 
@@ -610,7 +681,11 @@ export function createMobileSync({
       lookbackDays: Number(cfg.lookbackDays) || 2,
       crossMonthPolicy: cfg.crossMonthPolicy === 'skip' ? 'skip' : 'current',
       lastSyncAt: state.lastSyncAt || '',
+      commandError: state.commandError,
+      quotaError: state.quotaError,
       lastError: state.lastError || '',
+      lastUsageDay: Object.values(state.rows).reduce((latest, row) =>
+        row.device === cfg.device && row.date > latest ? row.date : latest, ''),
       today: {
         date: ymd(),
         totalSec: apps.reduce((a, x) => a + x.seconds, 0),
@@ -631,5 +706,13 @@ export function createMobileSync({
     };
   }
 
-  return { sync, publishQuota, status, configured, categoryOf, resetAccounting };
+  function classifyPackage(pkg) {
+    return classifyMobilePackage(pkg, mobileCfg());
+  }
+
+  function entertainPackages() {
+    return listMobileEntertainPackages(mobileCfg());
+  }
+
+  return { sync, publishQuota, status, configured, categoryOf, classifyPackage, entertainPackages, resetAccounting };
 }

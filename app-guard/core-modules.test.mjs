@@ -1,4 +1,8 @@
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { createProactiveEngine } from './proactive-engine.mjs';
+import { createEvolutionEngine } from './evolution-engine.mjs';
+import { createValidTime } from './validtime.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -78,6 +82,12 @@ test('taskv2: non-overlapping daily progress, evidence judging, and reward decay
   assert.equal(manualDone.met, true);
 
   const validMet = judgeOne({ need: { validMin: 20, noUnlock: true } }, { validMin: 25, unlocks: 0 });
+  const assigned = { est: 10, baselineValidMin: 25 };
+  assert.equal(judgeOne(assigned, {validMin: 25}).prog, 0);
+  assert.equal(judgeOne(assigned, {validMin: 30}).why, '有效 5/10 分钟');
+  assert.equal(judgeOne(assigned, {validMin: 35}).met, true);
+  assert.equal(judgeOne({...assigned, dailyRole:'random'}, {validMin: 10}).met, true);
+  assert.throws(() => judgeOne({...assigned, baselineValidMin:-1}, {validMin: 25}), /baselineValidMin/);
   assert.equal(validMet.met, true);
   const validBlocked = judgeOne({ need: { validMin: 20, noUnlock: true } }, { validMin: 25, unlocks: 1 });
   assert.equal(validBlocked.met, false);
@@ -292,6 +302,143 @@ test('ui-csp: host3 and hud contain zero inline event handlers and strict script
   assert.equal(guardSrc.includes("script-src-attr 'unsafe-inline'"), false, 'HOST3_CSP must not allow unsafe-inline script attributes');
 });
 
+test('today view keeps only the chosen receipt open after refresh and omits empty rewards', () => {
+  const src = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');
+  const view = src.slice(src.indexOf('// Main Quests'), src.indexOf('// Events & Daily'));
+  const list = {};
+  const main = ['first', 'second'].map(id => ({ id, title: id, attrId: 'focus', rewardExp: 10,
+    rewardMin: 0, lastReceipt: { output: { summary: '笔记' } } }));
+  runInNewContext(view, { p: {}, STATE: { quests: { main } }, runningSession: null, esc: String,
+    document: { getElementById: () => list, querySelectorAll: () => [{ dataset: { quest: 'second' } }] } });
+  assert.match(list.innerHTML, /data-quest="second" open/);
+  assert.doesNotMatch(list.innerHTML, /data-quest="first" open|未设置入口|\+0 分钟自由时间/);
+  assert.equal(list.innerHTML.match(/data-click="startQuest"/g).length, 2);
+});
+
+test('成长分区只展示所选内容，非法分区不能清空当前页面', () => {
+  const src = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('./host3.html', import.meta.url), 'utf8');
+  const panels = [...html.matchAll(/data-growth="(\w+)"/g)].map(([,growth]) => ({ dataset: { growth } }));
+  const nav = html.match(/<nav class="growth-links"[\s\S]+?<\/nav>/)[0];
+  const tabs = [...nav.matchAll(/data-a0="(\w+)"/g)].map(([,a0]) => ({
+    dataset: { a0 }, setAttribute(name, value) { this[name] = value; },
+    getAttribute(name) { return this[name]; }, offsetWidth: 90,
+    getBoundingClientRect() { return { width: 90, left: tabs.indexOf(this) * 100 }; },
+    style: { setProperty(name, value) { this[name] = value; } },
+  }));
+  const window = {};
+  const trace = src.slice(src.indexOf('function alignTabTrace'),src.indexOf('function markDeskTab'));
+  const reduceMotion = { matches: false };
+  runInNewContext(trace + src.slice(src.indexOf('window.growthPage ='),src.indexOf('window.switchView =')), {
+    window, reduceMotion, document: { querySelectorAll: sel => sel === '[data-growth]' ? panels : tabs },
+  });
+  assert.equal(tabs.length, 6);
+  for (const tab of tabs) {
+    window.growthPage(tab.dataset.a0);
+    if (tab !== tabs[0]) assert.equal(tab.style['--trace-from'], '-100px');
+    assert.throws(() => window.growthPage('invalid'), /未知成长分区/);
+    assert.deepEqual(tabs.filter(t => t['aria-pressed'] === 'true'), [tab]);
+    assert.deepEqual([...new Set(panels.filter(p => !p.hidden).map(p => p.dataset.growth))], [tab.dataset.a0]);
+  }
+  reduceMotion.matches = true;
+  window.growthPage(tabs[0].dataset.a0);
+  assert.equal(tabs[0].style['--trace-from'], undefined);
+  assert.equal(tabs[0]['aria-pressed'], 'true');
+});
+
+test('知识库切换正文，拒绝筛选结果外的条目且保留原选择', () => {
+  const src = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');
+  const entries = ['a','b'].map(note => ({ dataset:{ note }, setAttribute(name,value) { this[name] = value; } }));
+  const readers = ['a','b'].map(reader => ({ dataset:{ reader } }));
+  const select = runInNewContext(src.slice(src.indexOf('function selectArtifact('),src.indexOf('async function loadKbList')) + 'selectArtifact', {
+    library: { querySelectorAll: sel => sel === '[data-note]' ? entries : readers },
+  });
+  select('b');
+  assert.throws(() => select('missing'), /不在筛选结果/);
+  assert.deepEqual(entries.map(item => item['aria-current']), ['false','true']);
+  assert.deepEqual(readers.map(item => item.hidden), [true,false]);
+});
+
+test('副脑回复收起后保持收起，迟到的回复可重读，输入草稿不丢失', () => {
+  const source = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');
+  const unread = new Set();
+  const parts = {
+    Input: { value: '下一条草稿', focus() {} },
+    Answer: {}, Reply: {}, Dismiss: { focus() {} },
+    Recall: { classList: { add: key => unread.add(key), remove: key => unread.delete(key) } },
+    Send: { setAttribute(name, value) { this[name] = value; } },
+    Ask: { setAttribute(name, value) { this[name] = value; } },
+  };
+  const context = { deskEl: key => parts[key], desk: { addEventListener() {} }, copilotPending: false };
+  runInNewContext(source.slice(source.indexOf('function showDeskReply('),source.indexOf("deskEl('Now').onclick")), context);
+  context.showDeskReply(true);
+  context.setCopilotPending(true);
+  assert.equal(parts.Send.disabled, true);
+  assert.equal(parts.Ask['aria-busy'], 'true');
+  parts.Dismiss.onclick();
+  context.setCopilotPending(false);
+  context.deskReply('已收到');
+  assert.equal(parts.Answer.hidden, true);
+  assert.equal(parts.Recall.hidden, false);
+  assert.equal(unread.has('unread'), true);
+  parts.Recall.onclick();
+  assert.equal(parts.Answer.hidden, false);
+  assert.equal(parts.Reply.textContent, '已收到');
+  assert.equal(parts.Input.value, '下一条草稿');
+  assert.equal(parts.Send.disabled, false);
+  assert.equal(unread.size, 0);
+});
+
+test('副脑光球每帧重新投影光丝，拒绝非有限动画参数', () => {
+  const src = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');
+  const draw = runInNewContext(src.slice(src.indexOf('function drawFilaments'), src.indexOf('function initDeskOrb')) + 'drawFilaments');
+  let points;
+  const ctx = {
+    clearRect() { points = []; },
+    beginPath() { points.push([]); },
+    lineTo(x,y) { points.at(-1).push([x,y]); },
+    closePath() { assert.ok(points.at(-1).length > 1); },
+    stroke() { assert.ok(this.lineWidth > 0); },
+  };
+  draw(ctx,0,0,0);
+  const first = points;
+  draw(ctx,1,0,0);
+  const middle = Math.floor(points.length / 2);
+  assert.notDeepEqual(points[middle], first[middle]);
+  assert.throws(() => draw(ctx,NaN,0,0), /有限数值/);
+  assert.throws(() => draw(ctx,0,Infinity,0), /有限数值/);
+});
+
+test('今日工作台：零成果时显示平线，拒绝残缺或非法趋势，清除旧图', () => {
+  const src = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');
+  const chart = { replaceChildren() { this.innerHTML = ''; } };
+  const total = {};
+  const weekTrend = { replaceChildren() { this.innerHTML = ''; } };
+  const weekTotal = {};
+  const render = runInNewContext(src.slice(src.indexOf('function renderDeskTrend'), src.indexOf('function renderDesk()')) + 'renderDeskTrend', {
+    document: { getElementById: id => ({ weekTrend, weekTotal })[id] },
+    STATE: { insights: { activeDays7: 0 } }, deskEl: key => key === 'Chart' ? chart : total, esc: String,
+  });
+  const days = Array.from({ length: 7 }, (_,i) => ({ date: '2026-12-0' + (i+1), label: String(i), count: 0 }));
+  render(days);
+  assert.equal(total.textContent, '0 条 · 0 天');
+  assert.equal(chart.innerHTML.match(/cy="112"/g).length, 7);
+  assert.equal(weekTrend.innerHTML.match(/cy="112"/g).length, 7);
+  assert.equal(weekTotal.textContent, total.textContent);
+  for (const {date} of days) {
+    assert.ok(chart.innerHTML.includes('data-day="' + date + '"'));
+    assert.ok(weekTrend.innerHTML.includes('data-day="' + date + '"'));
+  }
+  for (const invalid of [days.slice(1), [...days.slice(1), { count: -1 }], [...days.slice(1), { count: NaN }]]) {
+    render(days);
+    render(invalid);
+    assert.equal(weekTrend.innerHTML, '');
+    assert.equal(weekTotal.textContent, '成果数据异常');
+    assert.equal(chart.innerHTML, '');
+    assert.equal(total.textContent, '成果数据异常');
+  }
+});
+
 test('electron-hardening: main.js uses utilityProcess without ELECTRON_RUN_AS_NODE and defines quotaMode', () => {
   const mainSrc = readFileSync(path.join(process.cwd(), 'main.js'), 'utf8');
   const pkg = JSON.parse(readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
@@ -301,4 +448,250 @@ test('electron-hardening: main.js uses utilityProcess without ELECTRON_RUN_AS_NO
   assert.equal(pkg.build.electronFuses.runAsNode, false);
   assert.equal(pkg.build.electronFuses.enableNodeOptionsEnvironmentVariable, false);
   assert.equal(pkg.build.electronFuses.enableNodeCliInspectArguments, false);
+});
+
+test('guard watch inputs require original metric timestamps, never packet capture or fallback', () => {
+  const code = readFileSync(new URL('./guard.mjs', import.meta.url), 'utf8');
+  const section = (a, b) => code.slice(code.indexOf(a), code.indexOf(b, code.indexOf(a)));
+  const src = section('const watchTimeFor =', 'const autoD =') +
+    section('const wm = watchSt.latest.metrics;', 'if (Object.keys(sigs).length)') +
+    '\n({watchSleepPayload, sigs})';
+  const nowMs = Date.now();
+  const capturedAt = new Date(nowMs).toISOString();
+  const measuredAt = new Date(nowMs - 60000).toISOString();
+  const keys = ['hr','sleep','stress'];
+  const sample = (patch = {}, stamp = measuredAt, enabled = true) => runInNewContext(src, { nowMs,
+    watchSt: { enabled, latest: {
+      capturedAt, metrics: { sleep: { hours: 7, score: 80 }, hr: 75, stress: 66 },
+      metricTimes: Object.fromEntries(keys.map(key => [key, stamp])),
+      metricMeta: Object.fromEntries(keys.map(key => [key, {
+        measuredAt, quality: 'ok', fromFallback: false, stale: false, ...patch,
+      }])),
+    } },
+  });
+  const fresh = sample();
+  assert.equal(fresh.watchSleepPayload.measuredAt, measuredAt);
+  assert.equal(fresh.sigs.sleepWakeMs, nowMs - 60000);
+  assert.equal(fresh.sigs.hr, 75);
+  assert.equal(fresh.sigs.stress, 66);
+  for (const bad of [sample({ stale: true }), sample({ fromFallback: true }), sample({ measuredAt: '' }, ''),
+    sample({}, null), sample({ quality: 'unverified' }), sample({}, measuredAt, false), sample({}, capturedAt)]) {
+    assert.equal(bad.watchSleepPayload, null);
+    assert.deepEqual(Object.keys(bad.sigs), []);
+  }
+});
+
+test('guard 4s timer: delayed poll respects lower bounds and reports faulty providers without settlement', t => {
+  const start = new Date(2026, 5, 7, 12, 0, 40).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const guard = readFileSync(new URL('./guard.mjs', import.meta.url), 'utf8');
+  const section = (a, b) => guard.slice(guard.indexOf(a), guard.indexOf(b, guard.indexOf(a)));
+  const wiring = section('function readJson(p, def,', 'const WATCH = createWatchSync(') +
+    section('const readPauseUntil =', 'const readFocusUntil =') +
+    section('function runAutoExperiment(', 'const COMPANION = createCompanionEngine(');
+  const scheduler = guard.slice(guard.lastIndexOf('setInterval(() => {', guard.indexOf('const r = EVOLUTION.settlePendingEpisodes()')),
+    guard.indexOf('const archiveModel ='));
+  for (const continuous of [true, false]) {
+    t.mock.timers.setTime(start);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-4s-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const vt = createValidTime({ file: path.join(dir, 'validtime.json'), cfg: { quota2: { validMinute: { enabled: true } } } });
+    const errors = [];
+    let poll, fault;
+    const boot = () => runInNewContext(wiring + scheduler + '\n({engine: EVOLUTION, observe: observeBrowserEntertainment})', {
+      norm: name => name.toLowerCase(), WATCH: null, AI_AUTOPILOT: { getCache: () => ({}) },
+      Date, DATA_DIR: dir, INTERVAL: 4000, UNLOCK_PATH: 'fixture', VALIDT: vt, GROWTH: null,
+      emitSystemPulse() { return { dispatchAccepted: true }; },
+      createEvolutionEngine: opts => createEvolutionEngine({ ...opts, rng: () => 0.8 }),
+      readFileSync() { if (fault) throw fault; return '{"until":null}'; },
+      setInterval(fn) { poll = fn; return { unref() {} }; },
+      HEALTH: { recordOk() {}, recordError(scope, e) { errors.push([scope, e]); } },
+    });
+    const { engine, observe } = boot();
+    const page = { fresh: true, ageSec: 2, visible: true, tier: 'entertain', browser: 'chrome' };
+    observe(page, 'Chrome');
+    assert.equal(engine.getSnapshot().pendingCount, 0);
+    vt.tick({ dtSec: 4 });
+    observe(page, 'msedge');
+    observe({ ...page, visible: false }, 'Chrome');
+    observe({ ...page, fresh: false }, 'Chrome');
+    assert.equal(engine.getSnapshot().pendingCount, 0);
+    observe(page, 'Chrome');
+    assert.equal(engine.getSnapshot().pendingCount, 1);
+    assert.equal(engine.getSnapshot().observationEndsAtMs, start + 600000);
+    for (let elapsed = 4; elapsed <= 648; elapsed += 4) {
+      t.mock.timers.tick(4000);
+      const learning = continuous || (elapsed >= 20 && elapsed < 140) || elapsed >= 560;
+      vt.tick({ dtSec: 4, learning, hasInput: learning });
+    }
+    assert.ok(vt.studySecToday(9000) >= 180); // The late total is deliberately misleading.
+    fault = Object.assign(Error('injected read failure'), { code: 'EACCES' });
+    poll();
+    assert.deepEqual(errors, [['evolution', fault]]);
+    assert.equal(engine.getSettledEpisodes().length, 0);
+    fault = null;
+    poll();
+    const [outcome] = engine.getSettledEpisodes();
+    assert.equal(outcome.measurementKind, 'lower_bound');
+    assert.ok(outcome.throughMs <= start + 600000);
+    assert.equal(outcome.reward, continuous ? 1 : null);
+    assert.equal(outcome.trained, continuous);
+    assert.equal(engine.getSnapshot().historyCount, Number(continuous));
+    assert.equal(engine.getSnapshot().lastTrainingBlocker, continuous ? '' : '已确认的时长不足以判定结果');
+    assert.equal(engine.getSnapshot().delayedCount, Number(continuous));
+    assert.equal(outcome.gainedSec, continuous ? 540 : null);
+    const restarted = boot();
+    assert.equal(restarted.engine.autoExperimentReadyAt(), start + 900000);
+    t.mock.timers.setTime(start + 899999);
+    vt.tick({ dtSec: 4 });
+    restarted.observe(page, 'Chrome');
+    assert.equal(restarted.engine.getSnapshot().pendingCount, 0);
+    t.mock.timers.tick(1);
+    restarted.observe(page, 'Chrome');
+    assert.equal(restarted.engine.getSnapshot().pendingCount, 1);
+  }
+});
+
+test('guard /api/page: assignment alone never proves an SSE dispatch; settlement reads the exact deadline', async t => {
+  const start = new Date(2026, 5, 7, 12).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const guard = readFileSync(new URL('./guard.mjs', import.meta.url), 'utf8');
+  const section = (a, b) => {
+    const at = guard.indexOf(a);
+    const end = guard.indexOf(b, at);
+    assert.ok(at >= 0 && end > at);
+    return guard.slice(at, end);
+  };
+  const code = [
+    section('function emitSystemPulse(', 'let lastUltradianPulseAt'),
+    section('function runAutoExperiment(', 'const COMPANION = createCompanionEngine('),
+    '(async () => {',
+    section("    if (url === '/api/page' && req.method === 'POST')", "    if (url === '/api/page/current')"),
+    '})().then(() => ({ engine: EVOLUTION, observe: observeBrowserEntertainment }))',
+  ].join('\n');
+  for (const example of ['none', 'disabled', 'budget', 'closed', 'throws', 'accepted', 'control', 'paused', 'pausedAtStart']) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'studyguard-page-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const calls = [];
+    const messages = [];
+    const logErrors = [];
+    const receivers = new Set();
+    if (example !== 'none') receivers.add({
+      writableEnded: example === 'closed',
+      write(value) {
+        if (example === 'throws') throw new Error('simulated disconnect');
+        messages.push(value);
+        return false; // accepted by Node's stream, even with backpressure
+      },
+    });
+    const proactive = createProactiveEngine({
+      dataDir: dir,
+      attentionGuard: () => example === 'budget' ? { veto: 'hourly_limit' } : null,
+    });
+    let paused = example === 'pausedAtStart';
+    const page = { tier: 'entertain', visible: true, browser: 'msedge', fresh: true, ageSec: 0 };
+    const { engine, observe } = await runInNewContext(code, {
+      norm: name => name.toLowerCase(),
+      Date, DATA_DIR: dir, GROWTH: null, INTERVAL: 4000,
+      createEvolutionEngine: options => createEvolutionEngine({ ...options, rng: () => example === 'control' ? 0.1 : 0.8 }),
+      readPauseUntil: () => paused ? start + 700000 : 0,
+      VALIDT: { studySecAt(end, from, gap) {
+        calls.push([end, from, gap]);
+        return end === start ? 0 : 240;
+      }, studyObservationAt(end, from, gap) {
+        calls.push([end, from, gap]);
+        return { kind: 'exact', seconds: end === start + 600000 ? 179 : 240, throughMs: end };
+      } },
+      AI_AUTOPILOT: { getCache: () => ({}) }, SYS: { enabled: example !== 'disabled' },
+      WATCH: null, PROACTIVE: proactive, SSE_CLIENTS: receivers,
+      url: '/api/page', req: { method: 'POST' }, cors: {}, res: { writeHead() {}, end() {} },
+      readBody: async () => ({}), handlePage: async () => page,
+      recordAttentionTier() {}, log: (...args) => logErrors.push(args),
+    });
+    assert.equal(engine.getSnapshot().pendingCount, 0);
+    assert.deepEqual(messages, []);
+    observe(page, 'Chrome');
+    assert.equal(engine.getSnapshot().pendingCount, 0);
+    observe(page, 'MsEdge');
+    const read = () => JSON.parse(readFileSync(path.join(dir, 'evolution-state.json'), 'utf8'));
+    if (example === 'pausedAtStart') {
+      assert.equal(calls.length, 0);
+      assert.deepEqual(messages, []);
+      assert.deepEqual(logErrors, []);
+      assert.equal(engine.getSnapshot().pendingCount, 0);
+      continue;
+    }
+    const ep = read().pendingEpisodes[0];
+    assert.deepEqual(logErrors, [], example);
+    const accepted = example === 'accepted' || example === 'paused';
+    assert.equal(messages.length, Number(accepted), example);
+    if (example === 'control') assert.equal(ep.isControl, true);
+    else {
+      assert.equal(ep.delivery.delivered, accepted, example);
+      assert.equal(ep.delivery.reason, accepted ? 'dispatch_accepted' :
+        example === 'none' ? 'no_receiver' :
+        ['closed', 'throws'].includes(example) ? 'dispatch_failed' : 'attention_veto');
+    }
+    paused = example === 'paused';
+    engine.settlePendingEpisodes(start + 645000);
+    if (example === 'paused') {
+      assert.deepEqual(calls, [[start, start, 9000]]);
+      const audit = read().settledEpisodes[0];
+      assert.equal(audit.windowStatus, 'unavailable');
+      assert.equal(audit.delivery.delivered, true);
+      assert.equal(audit.reward, null);
+      assert.equal(audit.trained, false);
+      continue;
+    }
+    assert.deepEqual(calls, [[start, start, 9000], [start + 600000, start, 9000]]);
+    const outcome = read().settledEpisodes[0];
+    assert.equal(outcome.gainedSec, 179);
+    assert.equal(outcome.reward, 0);
+    assert.equal(outcome.trained, accepted || example === 'control', example);
+    if (example === 'budget') assert.equal(engine.getSnapshot().lastTrainingBlocker, '提醒被打扰限制拦截');
+    if (example === 'none') assert.equal(engine.getSnapshot().lastTrainingBlocker, '没有在线接收端');
+  }
+});
+
+test('主动提醒采纳动作路由覆盖全部脉冲类型并拒绝非法输入', () => {
+  const source = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function resolveProactivePulseAction(');
+  const end = source.indexOf('async function executeProactivePulseAction(');
+  assert.ok(start > 0 && end > start, 'resolveProactivePulseAction should exist in host3-app.js');
+  const resolveAction = runInNewContext(`${source.slice(start, end)}; resolveProactivePulseAction`, {});
+
+  assert.throws(() => resolveAction(null, {}), { name: 'TypeError', message: /non-null object/ });
+  assert.throws(() => resolveAction('bad', {}), { name: 'TypeError', message: /non-null object/ });
+
+  assert.equal(resolveAction({ kind: 'relapse_warning', message: '建议：立即生理叹息 60s', meta: { countermeasure: { action: 'breathing_reset', label: '立即生理叹息 60s' } } }, {}).type, 'breathing_reset');
+  assert.equal(resolveAction({ kind: 'relapse_warning', message: '心魔预警', meta: { countermeasure: { action: 'protocol_shield', label: '启动护盾' } } }, {}).type, 'relapse_countermeasure');
+  assert.equal(resolveAction({ kind: 'ultradian_rest', message: '离屏休息' }, {}).type, 'breathing_reset');
+  assert.equal(resolveAction({ kind: 'cognitive_overload', message: '认知过载' }, {}).type, 'breathing_reset');
+  assert.equal(resolveAction({ kind: 'camera_care', message: '护眼提醒' }, {}).type, 'breathing_reset');
+  assert.equal(resolveAction({ kind: 'desk_return', message: '回到工位', meta: { resumeCard: { title: '微积分' } } }, {}).type, 'desk_return');
+  assert.equal(resolveAction({ kind: 'morning_awaken', message: '晨间觉醒' }, {}).type, 'next_best_action');
+  assert.equal(resolveAction({ kind: 'auto_encounter', message: '今日奇遇' }, { hiddenQuest: { accepted: false } }).type, 'accept_hidden_quest');
+  assert.equal(resolveAction({ kind: 'auto_encounter', message: '今日奇遇' }, { hiddenQuest: { accepted: true } }).type, 'tasks');
+  assert.equal(resolveAction({ kind: 'streak_guard', message: '护签提醒' }, {}).type, 'tasks');
+  assert.equal(resolveAction({ kind: 'passive_study', message: '萃取笔记' }, {}).type, 'kb');
+  assert.equal(resolveAction({ kind: 'ai_autodraft', message: '草拟知识卡' }, {}).type, 'hub');
+  assert.deepEqual(
+    { type: resolveAction({ kind: 'auto_chronicle', message: '编年史' }, {}).type, section: resolveAction({ kind: 'auto_chronicle', message: '编年史' }, {}).section },
+    { type: 'growth', section: 'history' }
+  );
+  assert.deepEqual(
+    { type: resolveAction({ kind: 'system_evolve', message: '进化' }, {}).type, section: resolveAction({ kind: 'system_evolve', message: '进化' }, {}).section },
+    { type: 'growth', section: 'lab' }
+  );
+  assert.deepEqual(
+    { type: resolveAction({ kind: 'learning_feedback', message: '方向反馈' }, {}).type, section: resolveAction({ kind: 'learning_feedback', message: '方向反馈' }, {}).section },
+    { type: 'growth', section: 'plan' }
+  );
+  assert.deepEqual(
+    { type: resolveAction({ kind: 'auto_protocol', message: '铸造契约' }, {}).type, section: resolveAction({ kind: 'auto_protocol', message: '铸造契约' }, {}).section },
+    { type: 'growth', section: 'rhythm' }
+  );
+  assert.equal(resolveAction({ kind: 'remote_pause', message: '暂停托管' }, {}).type, 'autopilot');
+  assert.equal(resolveAction({ kind: 'custom_nudge', message: '建议立即生理叹息 60s' }, {}).type, 'breathing_reset');
+  assert.equal(resolveAction({ kind: 'unknown_kind', message: '其他提示' }, {}).type, 'proactive_modal');
 });

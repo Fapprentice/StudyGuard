@@ -206,7 +206,7 @@ export function getStrengthStageIndex(count) {
 export function getAutonomyMode(count = 0) {
   const n = assertNonNegativeCount(count, 'count');
   if (n >= 6) {
-    return { mode: 'autonomous', label: '自主超越', showMicroSteps: false, allowSelfAuthored: true };
+    return { mode: 'scaffold', label: '可自拟 · 保留步骤', showMicroSteps: true, allowSelfAuthored: true };
   }
   return { mode: 'scaffold', label: '领航助力', showMicroSteps: true, allowSelfAuthored: false };
 }
@@ -287,9 +287,10 @@ const NON_FOCUS_EVIDENCE_TYPES = new Set(['obsidian_import', 'passive_study', 'e
 
 export function isCountableFocusArtifact(artifact) {
   if (!artifact || typeof artifact !== 'object') return false;
+  if (artifact.trustTier === 'self_report' || artifact.trustTier === 'pending_review') return false;
   if (artifact.status === 'revoked' || artifact.status === 'dismissed' || artifact.status === 'pending_review') return false;
   if (NON_FOCUS_EVIDENCE_TYPES.has(artifact.evidenceType)) return false;
-  if (artifact.sessionId) return true;
+  if (artifact.sessionId || artifact.trustTier === 'verified' || artifact.trustTier === 'mastery') return true;
   if (artifact.evidenceType === 'ambient_auto' || artifact.autoSettled) return true;
   return Boolean(artifact.questId && (Number(artifact.durationMin || 0) > 0 || Number(artifact.rewardMin || 0) > 0));
 }
@@ -322,8 +323,29 @@ export function reconcileUnseenFocusArtifacts(profile, strength, recentArtifacts
 }
 
 // StudyGuard 4.3 · 将个人优势建模为「可验证假设」（附证据链、置信度、用户纠偏与反茧房微探索）
-export function buildStrengthHypotheses(dash, strengthProfile, { nowMs = Date.now(), corrections = {} } = {}) {
-  const discovery = analyzeRealStrengths(dash, strengthProfile, nowMs);
+// A draft identifies the next missing observation, never an ability score.
+function experimentDraft(name,{interest,outputs,transfer}) {
+  if (transfer) return {kind:'replicate',reason:'这组陌生变式通过，独立性来自自报；不能推断整个方向。',
+    step:'换一份真实材料，先写下同一条判据，再做一个小样。',check:'逐项对照判据，标明哪些步骤借助了提示。'};
+  if (outputs) return {kind:'transfer',reason:'有标题相关的确认产物，还不知道换个场景能否复现。',
+    step:'从一件作品提取一条验收标准，换个陌生但同难度的例子试一次。',check:'留下新旧两个结果，对照同一标准，分开记录提示和独立部分。'};
+  if (interest) return {kind:'output',reason:'有主动投入线索，尚缺可检查的产物。',
+    step:'围绕「'+name+'」选个小问题，用 10 分钟做一份能展示的样例。',check:'留下样例和一个可复核的预期结果。'};
+  return {kind:'explore',reason:'活动记录不能说明兴趣或能力。',
+    step:'用 5 分钟试试「'+name+'」里自己想做的一小步。',check:'留下一个草稿，再问自己：没有要求还愿意继续吗？'};
+}
+
+function trialTransfer(t) {
+  if (!Array.isArray(t?.attempts)) return 0;
+  const [a,b]=t.attempts;
+  return t?.support==='supported' && t.attempts.length===2 && a?.passed===true && b?.passed===true &&
+    a.artifactId && b.artifactId && a.artifactId!==b.artifactId && a.task===t.challenge &&
+    b.task===t.transfer && a.task!==b.task && b.independent===true && b.assistanceLevel==='independent' &&
+    b.hintsUsed===false && b.comparable===true && b.unfamiliar===true ? 1 : 0;
+}
+
+export function buildStrengthHypotheses(dash, strengthProfile, { nowMs = Date.now(), corrections = strengthProfile?.corrections || {}, trial = null, trials = [trial] } = {}) {
+  const discovery = analyzeRealStrengths(dash, strengthProfile, nowMs, {corrections});
   const arts = (dash && Array.isArray(dash.recentArtifacts)) ? dash.recentArtifacts : [];
   const highlights = (strengthProfile && Array.isArray(strengthProfile.highlights)) ? strengthProfile.highlights : [];
   const totalRounds = Object.values((strengthProfile && strengthProfile.counts) || {})
@@ -338,38 +360,46 @@ export function buildStrengthHypotheses(dash, strengthProfile, { nowMs = Date.no
       .slice(0, 5)
       .map((a) => ({ id: a.id || '', title: a.title || a.questTitle || '', tier: (a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier) || a.trustTier || '' }));
     const relHighlights = highlights.filter((h) => h && (h.strengthId === s.id || matchStrengthIds(h.title || '').includes(s.id)));
-    const flowCount = relHighlights.filter((h) => h.tag !== '例行应付').length;
+    const flowCount = relHighlights.filter((h) => h.tag === '忘我投入').length;
     const dutyCount = relHighlights.filter((h) => h.tag === '例行应付').length;
     const flowRatio = (flowCount + dutyCount) > 0 ? Math.round((flowCount / (flowCount + dutyCount)) * 100) / 100 : null;
-    const confidence = Math.min(0.95, Math.round((Math.min(1, score / 10) * 0.7 + (evidence.length >= 2 ? 0.25 : evidence.length * 0.1)) * 100) / 100);
-    const status = corr && corr.action === 'not_my_strength'
-      ? 'rejected_by_user'
-      : (score >= 4 && (!corr || corr.action !== 'downgrade') ? 'active' : 'exploring');
+    const pilot = trials.find(t=>t?.strengthId===s.id && t.phase==='closed' && t.wantsMore===true);
+    const signals = {
+      rounds: Number.isSafeInteger(strengthProfile?.counts?.[s.id]) ? Math.max(0,strengthProfile.counts[s.id]) : 0,
+      interest: relHighlights.filter(h=>h.strengthId===s.id && h.tag==='忘我投入').length + Number(Boolean(pilot)),
+      outputs: new Set(arts.filter(a=>a?.status==='verified' && typeof a.id==='string' && a.id.trim() &&
+        a.receipt?.output?.confirmed===true && matchStrengthIds(a.title || a.questTitle || '').includes(s.id)).map(a=>a.id)).size,
+      transfer: trialTransfer(pilot),
+    };
+    const muted = ['not_my_strength','downgrade'].includes(corr?.action);
+    const draft = muted || (!signals.interest && dutyCount) ? null : experimentDraft(s.name,signals);
+    const status = corr?.action==='not_my_strength' ? 'rejected_by_user' :
+      (draft && signals.outputs && signals.interest ? 'active' : 'exploring');
 
     hypotheses[s.id] = {
       id: s.id,
       name: s.name,
       status,
       score,
-      confidence,
+      confidence:null, signals, draft,
       flowRatio,
       subNiche: (discovery.subNiches && discovery.subNiches[s.id]) || '',
       evidence,
       counterEvidenceCount: dutyCount,
       userCorrection: corr,
-      nextExperiment: `用 25 分钟围绕「${s.frontier.direction}」完成一个最小可运行小实验，结束后记录是否进入心流`,
+      nextExperiment: draft?.step || '',
     };
   }
 
   const exploreCandidates = STRENGTH_CATALOG
-    .filter((s) => hypotheses[s.id].status === 'exploring')
+    .filter((s) => hypotheses[s.id].status === 'exploring' && hypotheses[s.id].draft)
     .sort((a, b) => hypotheses[a.id].score - hypotheses[b.id].score);
   const shouldOfferExploration = totalRounds > 0 && totalRounds % 4 === 0 && exploreCandidates.length > 0;
 
   return {
     hypotheses,
     topActive: Object.values(hypotheses)
-      .filter((h) => h.status !== 'rejected_by_user' && h.score > 0)
+      .filter((h) => h.draft && (h.score > 0 || h.signals.interest))
       .sort((a, b) => b.score - a.score)[0] || null,
     shouldOfferExploration,
     exploreSuggestion: exploreCandidates[0] || null,
@@ -520,7 +550,7 @@ export function analyzeRealStrengths(dash, strengthProfile, nowMs = Date.now(), 
         score: effectiveScore,
         duty: dutyPenalty[s.id],
         subNiche: subNiches[s.id],
-        rejected,
+        rejected: rejected || downgraded,
       };
     })
     .filter((x) => !x.rejected && x.score > 0)
@@ -528,10 +558,7 @@ export function analyzeRealStrengths(dash, strengthProfile, nowMs = Date.now(), 
 
   const top = ranked[0] || null;
   const second = ranked[1] || null;
-  const leadMargin = top ? (top.score - (second ? second.score : 0)) : 0;
-  const confidence = !top || top.score < 2
-    ? '待观察'
-    : (top.score >= 6 && leadMargin >= 2 ? '高置信' : '初步发现');
+  const confidence = top ? '活动线索，待验证' : '待观察';
 
   return {
     scores: roundedScores,

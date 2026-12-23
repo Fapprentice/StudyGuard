@@ -31,6 +31,21 @@ class QuotaRingView @JvmOverloads constructor(
         color = INK
     }
 
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val blue = android.graphics.Color.rgb(67, 95, 228)
+        val lavender = android.graphics.Color.rgb(150, 108, 222)
+        progressPaint.shader = android.graphics.SweepGradient(w / 2f, h / 2f, intArrayOf(blue, lavender, blue), null)
+        glow.shader = android.graphics.RadialGradient(
+            0f, 0f, dp(context, 8).toFloat(),
+            intArrayOf(android.graphics.Color.WHITE, blue, android.graphics.Color.TRANSPARENT),
+            floatArrayOf(0f, 0.45f, 1f), android.graphics.Shader.TileMode.CLAMP
+        )
+        dot.color = android.graphics.Color.WHITE
+    }
+
     private val startAngle = 135f
     private val sweepAngle = 270f
     private val oval = RectF()
@@ -81,7 +96,11 @@ class QuotaRingView @JvmOverloads constructor(
             val r = oval.width() / 2f
             val cx = oval.centerX() + r * Math.cos(rad).toFloat()
             val cy = oval.centerY() + r * Math.sin(rad).toFloat()
-            canvas.drawCircle(cx, cy, dp(context, 2).toFloat(), dot)
+            canvas.save()
+            canvas.translate(cx, cy)
+            canvas.drawCircle(0f, 0f, dp(context, 8).toFloat(), glow)
+            canvas.drawCircle(0f, 0f, dp(context, 2).toFloat(), dot)
+            canvas.restore()
         }
     }
 }

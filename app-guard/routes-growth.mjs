@@ -2,6 +2,7 @@
 import { sendJson } from './http-utils.mjs';
 import { computeAutonomyMetrics } from './autonomy-metrics.mjs';
 import { buildDigitalTwinSnapshot } from './digital-twin.mjs';
+import { gradeFeynmanOffline } from './causal-insights.mjs';
 
 let lastCameraCarePulseAt = 0;
 const todayStr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -20,10 +21,59 @@ function pickUserCompletionFields(body) {
   };
 }
 
-export function finalizeSettledSession(r, { LEARNING_PATH, PROJECTS = null, QUOTA2, MOBILE, quotaAudit, emitSystemPulse, note = '' }) {
+export function suggestPostSessionAction({
+  continuousFocusMin = 0,
+  ultradianAlert = false,
+  vitalState = null,
+  dueReviewCount = 0,
+  nextTaskTitle = '',
+} = {}) {
+  if (!Number.isFinite(continuousFocusMin) || continuousFocusMin < 0) {
+    throw new TypeError('invalid continuousFocusMin');
+  }
+  if (!Number.isInteger(dueReviewCount) || dueReviewCount < 0) {
+    throw new TypeError('invalid dueReviewCount');
+  }
+  if (ultradianAlert === true || continuousFocusMin >= 75 || (vitalState && (vitalState.level === 'high_stress' || vitalState.code === 'high-stress'))) {
+    return {
+      action: 'rest',
+      label: '离屏休息 10 分钟固化记忆',
+      reason: ultradianAlert === true || continuousFocusMin >= 75 ? 'ultradian_fatigue' : 'high_stress',
+    };
+  }
+  if (dueReviewCount > 0) {
+    return {
+      action: 'review',
+      label: `趁热完成 1 轮碎片复习（${dueReviewCount} 张到期）`,
+      reason: 'due_review',
+    };
+  }
+  const cleanNext = String(nextTaskTitle || '').trim();
+  if (cleanNext) {
+    return {
+      action: 'next_task',
+      label: `可无缝衔接下一项：${cleanNext.slice(0, 40)}`,
+      reason: 'next_task',
+    };
+  }
+  return {
+    action: 'idle',
+    label: '本轮节奏良好，适当补水放松',
+    reason: 'balanced',
+  };
+}
+
+export function finalizeSettledSession(r, { log, LEARNING_PATH, PROJECTS = null, EVAL_ENGINE = null, QUOTA2, MOBILE, quotaAudit, emitSystemPulse, note = '', nextSuggestion = null }) {
   let creditedMin = 0;
   if (!r || !r.ok || r.alreadySettled || r.alreadyDone) {
-    return { creditedMin };
+    return { creditedMin, nextSuggestion };
+  }
+  const verified = !r.pendingReview && ['verified','mastery'].includes(r.trustTier);
+  if (verified && EVAL_ENGINE && typeof EVAL_ENGINE.recordCompletedIfAccepted === 'function') {
+    EVAL_ENGINE.recordCompletedIfAccepted({
+      itemId: String((r.item && r.item.id) || ''),
+      sessionId: String(r.sessionId || ''),
+    });
   }
   const linkedProjectId = (r.item && r.item.projectId) || (r.artifact && r.artifact.projectId) || '';
   if (!r.pendingReview && linkedProjectId && r.artifact && r.artifact.id && PROJECTS && typeof PROJECTS.recordProjectArtifact === 'function') {
@@ -31,7 +81,7 @@ export function finalizeSettledSession(r, { LEARNING_PATH, PROJECTS = null, QUOT
       progressNote: (note && note.trim()) || (r.item && r.item.title) || '',
     });
   }
-  if (!r.pendingReview && r.item && r.item.status && LEARNING_PATH && typeof LEARNING_PATH.get === 'function') {
+  if (verified && r.item && r.item.status && LEARNING_PATH && typeof LEARNING_PATH.get === 'function') {
     const learningResult = LEARNING_PATH.get().tasks.some((task) => task.questId === r.item.id)
       ? LEARNING_PATH.recordOutcome({ questId: r.item.id, result: r.item.status === 'done' ? 'completed' : 'partial', difficulty: String(note || '') })
       : null;
@@ -39,7 +89,7 @@ export function finalizeSettledSession(r, { LEARNING_PATH, PROJECTS = null, QUOT
       emitSystemPulse('learning_feedback', `学习方向任务已收到成长任务反馈：${r.item.title}`, { priority: 'low' });
     }
   }
-  if (!r.pendingReview && r.rewardMin > 0 && QUOTA2 && typeof QUOTA2.addEarned === 'function') {
+  if (verified && r.rewardMin > 0 && QUOTA2 && typeof QUOTA2.addEarned === 'function') {
     const eventId = `session_settle:${r.sessionId || (r.artifact ? r.artifact.id : '')}`;
     creditedMin = QUOTA2.addEarned(r.rewardMin, {
       eventId,
@@ -51,18 +101,22 @@ export function finalizeSettledSession(r, { LEARNING_PATH, PROJECTS = null, QUOT
     }
   }
   if (typeof emitSystemPulse === 'function') {
-    emitSystemPulse('session_settled', `已完成专注会话结算：${(r.item && r.item.title) || ''}`, {
+    const nextHint = nextSuggestion && nextSuggestion.label ? ` · 建议：${nextSuggestion.label}` : '';
+    const notice = verified ? '专注结算完成' : (r.pendingReview ? '已提交，待核对' : '已记录，缺少可验证成果，未增加自由时间');
+    emitSystemPulse('session_settled', `${notice}：${(r.item && r.item.title) || ''}${nextHint}`, {
+      verified,
       sessionId: r.sessionId || '',
       questId: (r.item && r.item.id) || '',
       artifactId: (r.artifact && r.artifact.id) || '',
       title: (r.item && r.item.title) || '',
       rewardMin: creditedMin,
+      nextSuggestion,
     });
   }
   if (MOBILE && typeof MOBILE.publishQuota === 'function') {
-    MOBILE.publishQuota().catch(() => {});
+    MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
   }
-  return { creditedMin };
+  return { creditedMin, nextSuggestion };
 }
 
 export async function handleGrowthRoutes(req, res, {
@@ -71,6 +125,7 @@ export async function handleGrowthRoutes(req, res, {
   cors,
   originOk,
   isExtOrigin,
+  allowDirectionDraft = () => false,
   readBody,
   GROWTH,
   QUOTA2,
@@ -96,7 +151,9 @@ export async function handleGrowthRoutes(req, res, {
   resolveT2,
   modelCfgOf,
   chatText,
+  aiDispatch = null,
   quotaAudit,
+  flushValidStudy = null,
   log,
 }) {
 
@@ -126,6 +183,9 @@ export async function handleGrowthRoutes(req, res, {
           return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
         }
         try {
+          if (body?.event === 'completed') {
+            return sendJson(res, 400, {ok:false, error:'completion_requires_verified_artifact'}, cors);
+          }
           return sendJson(res, 200, EVAL_ENGINE.recordRecommendationOutcome(body || {}), cors);
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
@@ -214,6 +274,21 @@ export async function handleGrowthRoutes(req, res, {
       }
       if (url === '/api/companion/experiment/launch' && req.method === 'POST') {
         try {
+          if (body && (Object.hasOwn(body,'draft') || Object.hasOwn(body,'confirmed'))) {
+            const host = req.headers.host;
+            if (!['127.0.0.1:'+port,'localhost:'+port].includes(host) || req.headers.origin !== 'http://'+host ||
+                !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+              return sendJson(res,403,{ok:false,error:'forbidden'},cors);
+            }
+            try {
+              if (!allowDirectionDraft()) return sendJson(res,409,{ok:false,error:'active'},cors);
+              const result = COMPANION.launchDirectionDraft(body);
+              const status = result.ok ? 200 : ['active','partial'].includes(result.error) ? 409 : result.error === 'invalid' ? 400 : 503;
+              return sendJson(res,status,status === 503 ? {ok:false,error:'unavailable'} : result,cors);
+            } catch {
+              return sendJson(res,503,{ok:false,error:'unavailable'},cors);
+            }
+          }
           const r = COMPANION.launchDirectionExperiment(body || {});
           return sendJson(res, r.ok ? 200 : 400, r, cors);
         } catch (err) {
@@ -389,6 +464,15 @@ export async function handleGrowthRoutes(req, res, {
       if (url === '/api/projects' && req.method === 'POST') {
         return sendJson(res, 200, PROJECTS.createProject(body || {}), cors);
       }
+      if (url === '/api/projects/pilot-review' && req.method === 'POST') {
+        if (!req.headers?.origin || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)) {
+          return sendJson(res, 403, { ok: false, error: 'local_review_only' }, cors);
+        }
+        const result = PROJECTS.reviewPilot(body || {});
+        const conflict = result.error === 'stale_review' || result.error === 'stage_changed';
+        res.setHeader('Cache-Control', 'no-store');
+        return sendJson(res, result.ok ? 200 : conflict ? 409 : 400, result, cors);
+      }
       if (url === '/api/projects/resume-task' && req.method === 'POST') {
         const active = PROJECTS.getActiveResumeContext();
         if (!active || !active.nextConcreteStep || active.projectId !== body?.projectId
@@ -462,7 +546,7 @@ export async function handleGrowthRoutes(req, res, {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const item = GROWTH.createQuest(body || {});
-      MOBILE.publishQuota().catch(() => {});
+      MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
       return sendJson(res, 200, { ok: true, item }, cors);
     }
 
@@ -477,15 +561,17 @@ export async function handleGrowthRoutes(req, res, {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.updateQuest(String(body.id || ''), body || {});
-      if (r.ok) MOBILE.publishQuota().catch(() => {});
+      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
-    if (url === '/api/growth/quests/delete' && req.method === 'POST') {
+    if (['/api/growth/quests/delete','/api/growth/quests/restore','/api/growth/quests/reorder'].includes(url) && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
-      const r = GROWTH.deleteQuest(String(body.id || ''));
-      if (r.ok) MOBILE.publishQuota().catch(() => {});
+      const r = url.endsWith('/restore') ? GROWTH.restoreQuest(body.token)
+        : url.endsWith('/reorder') ? GROWTH.reorderMain(body.ids)
+        : GROWTH.deleteQuest(String(body.id || ''),body.allowUndo === true);
+      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
@@ -494,15 +580,20 @@ export async function handleGrowthRoutes(req, res, {
       const body = await readBody(req);
       const validSec = (VALIDT.summary() || {}).validSec || 0;
       const r = GROWTH.startSession(String(body.id || ''), { validSec, durationMin: body.durationMin });
-      if (r.ok) MOBILE.publishQuota().catch(() => {});
+      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
     if (url === '/api/growth/session/stop' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      const r = GROWTH.clearSession();
-      MOBILE.publishQuota().catch(() => {});
-      return sendJson(res, 200, r, cors);
+      const body = await readBody(req);
+      if (typeof body?.sessionId !== 'string' || !body.sessionId.trim()) {
+        return sendJson(res, 400, { ok: false, error: 'session_id_required' }, cors);
+      }
+      const r = GROWTH.clearSession(body.sessionId);
+      if (r.ok && !r.decisionTimerOnly && typeof flushValidStudy === 'function') flushValidStudy(true);
+      if (r.ok && !r.decisionTimerOnly) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      return sendJson(res, r.ok ? 200 : 409, r, cors);
     }
 
     if (url === '/api/growth/session/settle' && req.method === 'POST') {
@@ -517,6 +608,8 @@ export async function handleGrowthRoutes(req, res, {
       if (!sessionId) {
         return sendJson(res, 400, { ok: false, error: 'sessionId is required' }, cors);
       }
+      const active = GROWTH.loadQuests().activeSession;
+      if (active?.sessionId === sessionId && !active.decisionTimerOnly && typeof flushValidStudy === 'function') flushValidStudy(true);
       const currentValidSec = (VALIDT.summary() || {}).validSec || 0;
       const wLatest = (WATCH.status() || {}).latest;
       const sleepMeta = wLatest && wLatest.metricMeta && wLatest.metricMeta.sleep;
@@ -524,25 +617,52 @@ export async function handleGrowthRoutes(req, res, {
         ? Number(wLatest.metrics && wLatest.metrics.sleep && wLatest.metrics.sleep.hours)
         : NaN;
 
+      const questIdStr = typeof body?.questId === 'string' ? body.questId.trim() : '';
       // 仅透传会话标识、任务标识与用户成果说明，严禁客户端注入 sessionValidSec / fileChanged 等服务端实测证据
       const r = GROWTH.settleSession({
         ...pickUserCompletionFields(body),
+        feynmanToken: body.feynmanToken,
         sessionId,
-        questId: typeof body?.questId === 'string' ? body.questId.trim() : '',
+        questId: questIdStr,
         currentValidSec,
         watchSleepHours,
         remainMin: (QUOTA2.summary() || {}).remainMin,
       });
+      const afterQuests = r && r.ok ? GROWTH.loadQuests() : null;
+      const nowMs = Date.now();
+      const dueReviewCount = afterQuests
+        ? (afterQuests.artifacts || []).filter((a) => {
+          const dueAt = a && (a.nextRecallAt || a.nextReviewAt);
+          return Boolean(a && a.status === 'verified' && dueAt && Date.parse(dueAt) <= nowMs);
+        }).length
+        : 0;
+      const resumeNext = PROJECTS && typeof PROJECTS.getActiveResumeContext === 'function'
+        ? (PROJECTS.getActiveResumeContext()?.nextConcreteStep || '')
+        : '';
+      const firstActiveMain = afterQuests
+        ? ((afterQuests.main || []).find((m) => m && !m.doneToday && (!m.status || m.status === 'active'))?.title || '')
+        : '';
+      const wStatus = (WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {}) || {};
+      const nextSuggestion = r && r.ok
+        ? suggestPostSessionAction({
+          continuousFocusMin: Math.round(currentValidSec / 60),
+          vitalState: wStatus.hostVitalState || null,
+          dueReviewCount,
+          nextTaskTitle: resumeNext || firstActiveMain,
+        })
+        : null;
       const { creditedMin } = finalizeSettledSession(r, {
-        LEARNING_PATH,
+        log, LEARNING_PATH,
         PROJECTS,
+        EVAL_ENGINE,
         QUOTA2,
         MOBILE,
         quotaAudit,
         emitSystemPulse,
         note: typeof body?.note === 'string' ? body.note : '',
+        nextSuggestion,
       });
-      return sendJson(res, r.ok ? 200 : 400, { ...r, creditedMin, quota: QUOTA2.summary() }, cors);
+      return sendJson(res, r.ok ? 200 : 400, { ...r, creditedMin, nextSuggestion, quota: QUOTA2.summary() }, cors);
     }
 
     if (url === '/api/growth/quests/complete' && req.method === 'POST') {
@@ -553,6 +673,8 @@ export async function handleGrowthRoutes(req, res, {
       } catch (err) {
         return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
       }
+      const active = GROWTH.loadQuests().activeSession;
+      if (active && active.questId === body.id && !active.decisionTimerOnly && typeof flushValidStudy === 'function') flushValidStudy(true);
       const currentValidSec = (VALIDT.summary() || {}).validSec || 0;
       const wLatest = (WATCH.status() || {}).latest;
       const sleepMeta = wLatest && wLatest.metricMeta && wLatest.metricMeta.sleep;
@@ -561,21 +683,18 @@ export async function handleGrowthRoutes(req, res, {
         : NaN;
 
       const questIdStr = String(body.id || '').trim();
-      const feynmanToken = typeof body?.feynmanToken === 'string' ? body.feynmanToken.trim() : '';
-      const serverFeynmanPassed = Boolean(
-        feynmanToken
-        && typeof GROWTH.consumeFeynmanPass === 'function'
-        && GROWTH.consumeFeynmanPass(questIdStr, feynmanToken),
-      );
+
       const r = GROWTH.completeQuest(questIdStr, {
         ...pickUserCompletionFields(body),
-        feynmanPassed: serverFeynmanPassed,
+        feynmanToken: body.feynmanToken,
         currentValidSec,
         watchSleepHours,
         remainMin: (QUOTA2.summary() || {}).remainMin,
       });
-      if (r.ok && !r.pendingReview && r.item && r.item.status) {
-        const learningResult = LEARNING_PATH.get().tasks.some((task) => task.questId === r.item.id)
+      let creditedMin = 0;
+      const verified = r.ok && !r.alreadyDone && !r.pendingReview && ['verified','mastery'].includes(r.trustTier);
+      if (r.ok && !r.alreadyDone && !r.pendingReview && r.item && r.item.status) {
+        const learningResult = verified && LEARNING_PATH.get().tasks.some((task) => task.questId === r.item.id)
           ? LEARNING_PATH.recordOutcome({ questId: r.item.id, result: r.item.status === 'done' ? 'completed' : 'partial', difficulty: String(body.note || '') })
           : null;
         if (learningResult) emitSystemPulse('learning_feedback', `学习方向任务已收到成长任务反馈：${r.item.title}`, { priority: 'low' });
@@ -585,14 +704,20 @@ export async function handleGrowthRoutes(req, res, {
             progressNote: (typeof body.note === 'string' && body.note.trim()) || r.item.title || '',
           });
         }
+        if (verified && EVAL_ENGINE && typeof EVAL_ENGINE.recordCompletedIfAccepted === 'function') {
+          EVAL_ENGINE.recordCompletedIfAccepted({
+            itemId: String(r.item.id || ''),
+            sessionId: String((r.artifact && r.artifact.sessionId) || ''),
+          });
+        }
       }
-      if (r.ok && !r.alreadyDone && !r.pendingReview && r.rewardMin > 0) {
+      if (verified && r.rewardMin > 0) {
         const eventId = `quest:${r.artifact ? r.artifact.id : body.id}`;
-        const got = QUOTA2.addEarned(r.rewardMin, { eventId, source: 'growth_quest', meta: { questId: body.id, trustTier: r.trustTier } });
-        if (got > 0) quotaAudit('earn_quest', got, `成长任务（${r.trustLabel || '已验证'}）：${r.item.title}`, { questId: r.item.id, eventId, trustTier: r.trustTier });
+        creditedMin = QUOTA2.addEarned(r.rewardMin, { eventId, source: 'growth_quest', meta: { questId: body.id, trustTier: r.trustTier } });
+        if (creditedMin > 0) quotaAudit('earn_quest', creditedMin, `成长任务（${r.trustLabel || '已验证'}）：${r.item.title}`, { questId: r.item.id, eventId, trustTier: r.trustTier });
       }
-      MOBILE.publishQuota().catch(() => {});
-      return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
+      MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      return sendJson(res, r.ok ? 200 : 400, { ...r, creditedMin, quota: QUOTA2.summary() }, cors);
     }
 
     if (url === '/api/growth/quests/revoke' && req.method === 'POST') {
@@ -605,7 +730,7 @@ export async function handleGrowthRoutes(req, res, {
         QUOTA2.addAdjustmentSec(-r.revertMin * 60, `诚实撤回：${r.artifact.questTitle}`, { eventId, source: 'honest_revoke' });
         quotaAudit('adjustment', -r.revertMin, `诚实撤回：${r.artifact.questTitle}`, { eventId, artifactId });
       }
-      MOBILE.publishQuota().catch(() => {});
+      MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
       return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
     }
 
@@ -698,7 +823,7 @@ export async function handleGrowthRoutes(req, res, {
         remembered: body.remembered !== false,
         rating: body.rating != null ? Number(body.rating) : null,
       });
-      if (r.ok) MOBILE.publishQuota().catch(() => {});
+      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
@@ -706,7 +831,7 @@ export async function handleGrowthRoutes(req, res, {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const vitalState = (WATCH.status() || {}).hostVitalState || null;
       const r = GROWTH.rollEncounter({ vitalState });
-      if (r.ok) MOBILE.publishQuota().catch(() => {});
+      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
       return sendJson(res, 200, r, cors);
     }
 
@@ -727,7 +852,7 @@ export async function handleGrowthRoutes(req, res, {
         if (got > 0) quotaAudit('earn_quest', got, `试炼通关：${r.trial.title}`, { eventId });
       }
       if (r.ok) {
-        MOBILE.publishQuota().catch(() => {});
+        MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
         emitSystemPulse(r.cleared ? 'trial_clear' : 'trial_step', r.cleared ? `阶段试炼「${r.trial.title}」通关 +${r.rewardExp} EXP` : `推进试炼节点 +${r.rewardExp} EXP`, { rewardExp: r.rewardExp });
       }
       return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
@@ -748,7 +873,7 @@ export async function handleGrowthRoutes(req, res, {
         if (got > 0) quotaAudit('earn_quest', got, `试炼通关：${r.advance.trial.title}`, { eventId });
       }
       if (r.ok) {
-        MOBILE.publishQuota().catch(() => {});
+        MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
         if (r.advance) emitSystemPulse(r.advance.cleared ? 'trial_clear' : 'trial_step', r.advance.cleared ? `阶段试炼「${r.advance.trial.title}」通关 +${r.advance.rewardExp} EXP` : `确认试炼关联并推进节点 +${r.advance.rewardExp} EXP`, { rewardExp: r.advance.rewardExp });
       }
       return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
@@ -804,7 +929,7 @@ export async function handleGrowthRoutes(req, res, {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.resetTrialStep(String(body.trialId || ''), String(body.stepId || ''));
-      if (r.ok) MOBILE.publishQuota().catch(() => {});
+      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
@@ -839,9 +964,11 @@ export async function handleGrowthRoutes(req, res, {
       let usedAi = false;
       try {
         const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-        if (mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model) {
+        const hasLocal = Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+        const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
+        if (hasLocal || canDispatch) {
           const artsStr = todayArts.map((a) => `「${a.questTitle}」${a.note ? `(${a.note.slice(0, 40)})` : ''}`).join('；') || '今日暂无新留痕';
-          const out = await chatText(mcfg, [
+          const chronicleMsgs = [
             {
               role: 'system',
               content: '你是个人成长系统的「史官」，负责为宿主撰写每日成长编年史。用 75 字以内克制、凝练、有历史厚重感的现代中文写一段今日纪要，只陈述真实数据与收获，不浮夸不说教。',
@@ -850,7 +977,11 @@ export async function handleGrowthRoutes(req, res, {
               role: 'user',
               content: `宿主：${p.hostName || '宿主'} Lv.${dash.hostLevel} ${dash.hostTitle ? dash.hostTitle.name : ''}｜流派：${arch.name || '稳健长跑者'}（T型指数 ${arch.tShapeIndex || 0}）\n今日成果：${artsStr}\n注意力与行为节律：${coh.label} · ${dopaSummary}\n心流与秩序度：${(dash.flowChannel && dash.flowChannel.label) || ''} · 秩序度 ${(dash.telemetry && dash.telemetry.orderIndex) || '--'}/100 · 成长币 ${dash.coins ?? 0}\n连击：${(dash.insights && dash.insights.streak) || 0} 天`,
             },
-          ], { maxTokens: 320, temperature: 0.6, timeoutMs: Math.max(25000, Number(mcfg.timeoutMs) || 25000), priority: 'interactive' });
+          ];
+          const chronicleOpts = { maxTokens: 320, temperature: 0.6, timeoutMs: Math.max(25000, Number(mcfg?.timeoutMs) || 25000), priority: 'interactive' };
+          const out = canDispatch
+            ? await aiDispatch.dispatch(chronicleMsgs, { scope: 'modules', localCfg: mcfg, localOpts: chronicleOpts, useChatText: true })
+            : await chatText(mcfg, chronicleMsgs, chronicleOpts);
           const clean = String((out && out.text) || '').trim();
           if (clean.length >= 10) {
             detail = clean;
@@ -892,7 +1023,9 @@ export async function handleGrowthRoutes(req, res, {
       let usedAi = false;
       try {
         const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-        if (mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model) {
+        const hasLocal = Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+        const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
+        if (hasLocal || canDispatch) {
           const arts = (dash.recentArtifacts || []).slice(0, 6).map((a) => `「${a.questTitle}」`).join('、') || '暂无';
           const arch = dash.archetype || {};
           const dopa = dash.dopamineBaseline || {};
@@ -902,7 +1035,7 @@ export async function handleGrowthRoutes(req, res, {
           const sb = dash.trajectorySandbox || {};
           const rd = dash.readiness || {};
           const epi = (dash.epiphanyBridges || [])[0];
-          const out = await chatText(mcfg, [
+          const reviewMsgs = [
             {
               role: 'system',
               content: '你是宿主的个人成长系统战略顾问（精通库伯经验学习圈与德鲁克反馈分析法）。根据近7日真实遥测数据，严格输出 JSON：{"highlight":"45字内亮点突破","bottleneck":"45字内结构短板","nextLeverage":"45字内下周唯一最高杠杆动作","questTitle":"22字内可立即立项的主线标题"}。只输出 JSON。',
@@ -911,10 +1044,11 @@ export async function handleGrowthRoutes(req, res, {
               role: 'user',
               content: `宿主 Lv.${dash.hostLevel}｜天命流派：${arch.name || '稳健长跑者'}（T型指数 ${arch.tShapeIndex || 0}）｜近7日活跃 ${ins.activeDays7 || 0}/7 天｜连击 ${ins.streak || 0} 天｜日均 +${fc.expPerDay || 0} EXP（复利可提前 ${sb.daysSaved || 0} 天破境）｜香农熵秩序度 ${tel.orderIndex || 0}/100｜${dopaSummary}｜状态规则估算/本地留痕负荷比：${rd.score ?? '--'}/${rd.acwr ?? '常规'}（非生理测量）｜SDT短板：${tel.lowestAxis || ''}｜黄金时段：${ch.goldenSlot ? ch.goldenSlot.label + ch.goldenSlot.id : '未知'}｜短板/生锈属性：${(rustyAttr || weakestAttr).name}${epi ? `｜待打通跨界结构洞：${epi.conceptA}×${epi.conceptB}` : ''}｜近期成果：${arts}`,
             },
-          ], {
+          ];
+          const reviewOpts = {
             maxTokens: 480,
             temperature: 0.55,
-            timeoutMs: Math.max(30000, Number(mcfg.timeoutMs) || 30000),
+            timeoutMs: Math.max(30000, Number(mcfg?.timeoutMs) || 30000),
             priority: 'interactive',
             jsonSchema: {
               name: 'weekly_review',
@@ -930,7 +1064,10 @@ export async function handleGrowthRoutes(req, res, {
                 required: ['highlight', 'bottleneck', 'nextLeverage', 'questTitle'],
               },
             },
-          });
+          };
+          const out = canDispatch
+            ? await aiDispatch.dispatch(reviewMsgs, { scope: 'modules', deep: true, localCfg: mcfg, localOpts: reviewOpts, useChatText: true })
+            : await chatText(mcfg, reviewMsgs, reviewOpts);
           const raw = String((out && out.text) || '').trim();
           const m = raw.match(/\{[\s\S]*\}/);
           if (m) {
@@ -961,7 +1098,7 @@ export async function handleGrowthRoutes(req, res, {
       const body = await readBody(req);
       const r = GROWTH.triggerProtocol(String(body.id || ''));
       if (r.ok && r.rewardExp > 0) {
-        MOBILE.publishQuota().catch(() => {});
+        MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
         emitSystemPulse('protocol_hit', `契约践行成功：+${r.rewardExp} EXP`, {
           fromExt: extOrigin,
           rewardExp: r.rewardExp,
@@ -989,10 +1126,78 @@ export async function handleGrowthRoutes(req, res, {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.redeemShopItem(String(body.id || ''));
-      if (r.ok && r.item) {
-        emitSystemPulse('shop_redeem', `✦ 已兑换现实奖励「${r.item.title}」（余额 ${r.coins} 成长币）`, { priority: 'high', coins: r.coins });
+      let creditedMin = 0;
+      if (r.ok && r.grantMinutes > 0 && QUOTA2 && typeof QUOTA2.addEarned === 'function') {
+        const eventId = `shop_redeem:${r.entry ? r.entry.id : body.id}`;
+        creditedMin = QUOTA2.addEarned(r.grantMinutes, {
+          eventId,
+          source: 'shop_redeem',
+          meta: { itemId: r.item && r.item.id, title: r.item && r.item.title },
+        });
+        if (creditedMin > 0 && typeof quotaAudit === 'function') {
+          quotaAudit('earn_shop', creditedMin, `商城兑换「${r.item.title}」`, { eventId, itemId: r.item.id });
+        }
+        if (MOBILE && typeof MOBILE.publishQuota === 'function') {
+          MOBILE.publishQuota().catch((error) => log('MOBILE-QUOTA', '', error.message || String(error)));
+        }
       }
-      return sendJson(res, r.ok ? 200 : 400, r, cors);
+      if (r.ok && r.item) {
+        emitSystemPulse(
+          'shop_redeem',
+          `✦ 已兑换「${r.item.title}」${creditedMin > 0 ? `（+${creditedMin} 分自由额度已到账）` : ''}（余额 ${r.coins} 成长币）`,
+          { priority: 'high', coins: r.coins, creditedMin },
+        );
+      }
+      return sendJson(res, r.ok ? 200 : 400, { ...r, creditedMin, quota: QUOTA2 ? QUOTA2.summary() : null }, cors);
+    }
+
+    if (url === '/api/growth/quick-recharge' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
+      }
+      let r;
+      try {
+        r = GROWTH.quickRecharge({
+          kind: body?.kind,
+          artifactId: body?.artifactId,
+          remembered: body?.remembered !== false,
+          rating: body?.rating != null ? Number(body.rating) : null,
+          title: body?.title,
+          answer: body?.answer,
+          gradeFn: gradeFeynmanOffline,
+        });
+      } catch (err) {
+        if (err instanceof TypeError || err instanceof RangeError) {
+          return sendJson(res, 400, { ok: false, error: err.message }, cors);
+        }
+        throw err;
+      }
+      let creditedMin = 0;
+      if (r.ok && r.rewardMin > 0 && QUOTA2 && typeof QUOTA2.addEarned === 'function') {
+        creditedMin = QUOTA2.addEarned(r.rewardMin, {
+          eventId: r.eventId,
+          source: 'quick_recharge',
+          meta: { kind: r.kind },
+        });
+        if (creditedMin > 0 && typeof quotaAudit === 'function') {
+          quotaAudit('earn_recharge', creditedMin, `2 分钟速充（${r.kind === 'recall' ? '复习卡片' : '费曼复述'}）`, { eventId: r.eventId, kind: r.kind });
+        }
+        if (MOBILE && typeof MOBILE.publishQuota === 'function') {
+          MOBILE.publishQuota().catch((error) => log('MOBILE-QUOTA', '', error.message || String(error)));
+        }
+        if (typeof emitSystemPulse === 'function') {
+          emitSystemPulse(
+            'quick_recharge',
+            `⚡ 2 分钟速充到账 +${creditedMin} 分自由额度（今日剩余 ${r.remainingToday} 次）`,
+            { priority: 'high', kind: r.kind, creditedMin },
+          );
+        }
+      }
+      return sendJson(res, r.ok ? 200 : 400, { ...r, creditedMin, quota: QUOTA2 ? QUOTA2.summary() : null }, cors);
     }
 
     if (url === '/api/growth/shop/delete' && req.method === 'POST') {
@@ -1025,12 +1230,15 @@ export async function handleGrowthRoutes(req, res, {
     if (url.startsWith('/api/growth/artifacts') && req.method === 'GET') {
       const u = new URL(req.url, 'http://127.0.0.1');
       const r = GROWTH.searchArtifacts({
+        day: u.searchParams.get("day") ?? undefined,
+        questId: u.searchParams.get("questId") ?? undefined,
         query: u.searchParams.get('q') || '',
         attrId: u.searchParams.get('attrId') || '',
         includeRevoked: u.searchParams.get('all') === '1',
         limit: Number(u.searchParams.get('limit')) || 60,
       });
-      if (r && Array.isArray(r.items)) {
+      if (!r.ok) return sendJson(res, 400, r, cors);
+      if (Array.isArray(r.items)) {
         r.items = r.items.map((a) => ({
           ...a,
           obsidianUri: a.obsidianRelPath ? OBSIDIAN.getOpenUri(a.obsidianRelPath) : '',
@@ -1087,4 +1295,3 @@ export async function handleGrowthRoutes(req, res, {
 
   return false;
 }
-

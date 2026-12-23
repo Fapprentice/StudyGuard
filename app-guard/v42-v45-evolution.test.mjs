@@ -1,10 +1,11 @@
-import { selectArchiveStrength } from './ui-modules/simple-mode.mjs';
+import { selectArchiveStrength, explorationDraft, draftLaunchBody } from './ui-modules/simple-mode.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { computeGrowthLayers, inspectLocalOutputDelta } from './growth-evidence.mjs';
@@ -105,11 +106,12 @@ test('4.2: four-layer real growth evaluation (input -> output -> mastery -> tran
 
     // Evolution engine delayed growth evaluation
     let studySec = 0;
-    const evo = createEvolutionEngine({ dataDir: dir, GROWTH: growth, getStudySecToday: () => studySec });
-    const act = evo.selectAction({ vitalState: 'steady', hour: 10 });
+    const evo = createEvolutionEngine({ dataDir: dir, GROWTH: growth, getStudySecAt: () => studySec });
+    const startMs = new Date(2026, 0, 5, 12).getTime();
+    const act = assign(evo, { vitalState: 'steady', hour: 10, nowMs: startMs });
     assert.ok(act.episodeId);
     studySec = 300;
-    const tShort = Date.now() + 11 * 60_000;
+    const tShort = startMs + 11 * 60_000;
     const s1 = evo.settlePendingEpisodes(tShort);
     assert.equal(s1.settled, 1);
     const delayed = evo.settleDelayedGrowthEvaluations({
@@ -391,6 +393,168 @@ test('4.5+: local git diff output semantics, 1-click friction tags (syncing proj
   }
 });
 
+test('companion evidence gate: explore without labels; deepen only with matching verified output', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-brief-gate-'));
+  try {
+    const growth = createGrowthEngine({ dataDir: dir });
+    const companion = createCompanionEngine({
+      dataDir: dir, GROWTH: growth, MEMORY_STORE: createMemoryStore({ dataDir: dir }),
+      PROJECTS: createProjectStore({ dataDir: dir }),
+    });
+    const cold = companion.buildCompanionBrief();
+    assert.deepEqual(cold.directionExperiments.map((e) => e.kind), ['explore']);
+    assert.equal(cold.fiveQuestions.enjoyMost.confidence, 0);
+    assert.doesNotMatch(cold.opening, /投入信号/);
+    assert.equal(cold.nextBestStep.title, cold.directionExperiments[0].firstStep);
+    const firstId = cold.directionExperiments[0].strengthId;
+    for (const action of ['downgrade', 'not_my_strength']) {
+      const revised = companion.buildCompanionBrief({ corrections: { [firstId]: { action } } });
+      assert.equal(revised.directionExperiments.length, 1);
+      assert.notEqual(revised.directionExperiments[0].strengthId, firstId);
+    }
+
+    const strengthProfile = { counts: { create: 5 } };
+    const brief = (corrections = {}) => companion.buildCompanionBrief({ strengthProfile, corrections });
+    assert.deepEqual(brief().directionExperiments.map((e) => e.kind), ['explore']);
+    const dash = growth.getDashboard({});
+    const art = { id: 'a1', title: '自动化脚本工具', status: 'verified', receipt: { growthScore: { tier: 'process' } } };
+    growth.getDashboard = () => ({ ...dash, recentArtifacts: [art] });
+    assert.equal(brief().directionExperiments.some((e) => e.kind === 'deepen'), false);
+    art.receipt.growthScore.tier = 'output';
+    art.status = 'pending';
+    assert.equal(brief().directionExperiments.some((e) => e.kind === 'deepen'), false);
+    art.status = 'verified';
+    assert.equal(brief().directionExperiments.some(e=>e.kind==='deepen'),false);
+    art.receipt.output = { confirmed:true };
+    assert.equal(brief().directionExperiments.some(e=>e.kind==='deepen'),false);
+    strengthProfile.highlights = [{strengthId:'create',tag:'\u5fd8\u6211\u6295\u5165'}];
+    const ready = brief();
+    assert.equal(ready.directionExperiments[0].kind, 'deepen');
+    assert.equal(ready.directionExperiments[0].strengthId, 'create');
+    assert.equal(new Set(ready.directionExperiments.map((e) => e.strengthId)).size, ready.directionExperiments.length);
+    for (const action of ['downgrade', 'not_my_strength']) {
+      assert.equal(brief({ create: { action } }).directionExperiments.some((e) => e.strengthId === 'create'), false);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('exploration draft: synthetic dashboard -> renderer -> explicit guarded project and one task', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(),'sg-draft-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const growth = createGrowthEngine({dataDir:dir});
+  const projects = createProjectStore({dataDir:dir});
+  const companion = createCompanionEngine({dataDir:dir,GROWTH:growth,PROJECTS:projects,
+    MEMORY_STORE:createMemoryStore({dataDir:dir})});
+  const dash = growth.getDashboard({});
+  const profile = {highlights:[{strengthId:'create',tag:'\u5fd8\u6211\u6295\u5165'}]};
+  const projectState = projects.listProjects();
+  const pack = buildStrengthHypotheses(dash,profile);
+  const draft = explorationDraft(pack,dash,projectState,'create');
+  assert.equal(draft?.strengthId,'create');
+  assert.equal(projects.getActiveResumeContext(),null);
+  assert.equal(growth.loadQuests().activeSession,null);
+  const body = draftLaunchBody(draft);
+  const url='/api/companion/experiment/launch';
+  let quiet = false, paused = false, focused = false, mobile = false, workMode = 'unknown', dayOff = false;
+  const guard = readFileSync(new URL('./guard.mjs',import.meta.url),'utf8');
+  const allow = runInNewContext(guard.slice(guard.indexOf('function allowDirectionDraft('),
+    guard.indexOf('function decisionContext(')) + '\nallowDirectionDraft',{
+    STATE_DB:null, readAttentionPolicy:()=>({workMode}),decisionContext:()=>({quiet,paused,focused}),
+    activeMobileFocus:()=>mobile,todayStr:()=> 'test',PROACTIVE:{getQuietStats:()=>({restDayDate:dayOff?'test':''})},
+  });
+  const send = async (data, origin='http://127.0.0.1:39100') => {
+    const req=makeJsonReq(JSON.stringify(data),{url});
+    Object.assign(req.headers,{host:'127.0.0.1:39100',origin});
+    const res=makeMockRes();
+    await handleGrowthRoutes(req,res,{url,port:39100,cors:{},originOk:()=>true,
+      readBody:readJsonBody,allowDirectionDraft:allow,COMPANION:companion,GROWTH:growth,PROJECTS:projects});
+    return {status:res.out.status,...JSON.parse(res.out.body)};
+  };
+  assert.equal((await send(body,'https://invalid')).status,403);
+  quiet=true;
+  assert.equal((await send(body)).status,409);
+  quiet=false;
+  paused=true; assert.equal((await send(body)).status,409); paused=false;
+  focused=true; assert.equal((await send(body)).status,409); focused=false;
+  mobile=true; assert.equal((await send(body)).status,409); mobile=false;
+  dayOff=true; assert.equal((await send(body)).status,409); dayOff=false;
+  workMode='working'; assert.equal((await send(body)).status,409); workMode='unknown';
+  for(const patch of [{confirmed:false},{draft:false},{resumeTarget:'private'},{strengthId:'unknown'}]){
+    assert.equal((await send({...body,...patch})).status,400);
+  }
+  const qFile=path.join(dir,'quests.json');
+  const snapshot=growth.loadQuests();
+  writeFileSync(qFile,'{');
+  assert.equal((await send(body)).status,503);
+  assert.throws(()=>growth.loadQuests(),SyntaxError);
+  assert.equal(readFileSync(qFile,'utf8'),'{');
+  for(const patch of [{activeSession:{sessionId:'test'}},{main:[{status:'active',id:'new'}]}]){
+    writeFileSync(qFile,JSON.stringify({...snapshot,...patch}));
+    assert.equal((await send(body)).status,409);
+  }
+  writeFileSync(qFile,JSON.stringify(snapshot));
+  assert.equal(projects.listProjects().projects.length,0);
+  const create = growth.createQuest;
+  growth.createQuest = () => { throw Error('synthetic write failure'); };
+  assert.equal((await send(body)).error,'partial');
+  assert.equal(projects.listProjects().projects.length,1);
+  const savedProject = projects.listProjects().projects[0];
+  assert.equal(savedProject.directionId,'direction-experiment-v1');
+  assert.equal((await send(body)).status,409);
+  assert.equal(growth.loadQuests().main.some(q=>q.projectId===savedProject.id),false);
+  growth.createQuest = create;
+  const resumeUrl='/api/projects/resume-task';
+  const resume = async () => {
+    const req=makeJsonReq(JSON.stringify({...projects.getActiveResumeContext(),estMin:25}),{url:resumeUrl});
+    const res=makeMockRes();
+    await handleGrowthRoutes(req,res,{url:resumeUrl,port:39100,cors:{},originOk:()=>true,
+      readBody:readJsonBody,GROWTH:growth,PROJECTS:projects});
+    return JSON.parse(res.out.body).item;
+  };
+  const restored = await resume();
+  assert.equal((await resume()).id,restored.id);
+  assert.equal(restored.projectId,savedProject.id);
+  assert.equal(growth.loadQuests().activeSession,null);
+
+  // Independent fresh fixture for the crash after quest rename.
+  const nextDir = mkdtempSync(path.join(os.tmpdir(),'sg-post-rename-'));
+  t.after(()=>rmSync(nextDir,{recursive:true,force:true}));
+  const nextGrowth = createGrowthEngine({dataDir:nextDir});
+  nextGrowth.getDashboard({});
+  const nextProjects = createProjectStore({dataDir:nextDir});
+  const nextCompanion = createCompanionEngine({dataDir:nextDir,GROWTH:nextGrowth,PROJECTS:nextProjects,
+    MEMORY_STORE:createMemoryStore({dataDir:nextDir})});
+  const original = nextGrowth.createQuest;
+  nextGrowth.createQuest = input => { original(input); throw Error('synthetic post-write interruption'); };
+  const nextSend = async () => {
+    const req=makeJsonReq(JSON.stringify(body),{url});
+    Object.assign(req.headers,{host:'127.0.0.1:39100',origin:'http://127.0.0.1:39100'});
+    const res=makeMockRes();
+    await handleGrowthRoutes(req,res,{url,port:39100,cors:{},originOk:()=>true,
+      readBody:readJsonBody,allowDirectionDraft:()=>true,COMPANION:nextCompanion,GROWTH:nextGrowth,PROJECTS:nextProjects});
+    return {status:res.out.status,...JSON.parse(res.out.body)};
+  };
+  const [first,retry]=await Promise.all([nextSend(),nextSend()]);
+  assert.equal(first.status,200);
+  assert.equal(retry.status,409);
+  assert.equal(projects.listProjects().projects.length,1);
+  assert.equal(first.quest.projectId,first.project.id);
+  assert.equal(first.quest.title,draft.firstStep);
+  assert.equal(first.quest.estMin,25);
+  assert.equal(nextGrowth.loadQuests().main.filter(q=>q.projectId===first.project.id).length,1);
+  assert.equal(growth.loadQuests().activeSession,null);
+
+  const mirrorDir=mkdtempSync(path.join(os.tmpdir(),'sg-project-mirror-'));
+  t.after(()=>rmSync(mirrorDir,{recursive:true,force:true}));
+  const mirror=createProjectStore({dataDir:mirrorDir,stateDb:{setJson(){throw Error('synthetic mirror failure');}}});
+  const partial=mirror.createProject({title:'Synthetic',directionId:'direction-experiment-v1',milestones:['first']});
+  assert.deepEqual(partial,{ok:false,error:'partial'});
+  assert.equal(mirror.listProjects().projects.length,1);
+  assert.deepEqual(mirror.listProjects(),createProjectStore({dataDir:mirrorDir}).listProjects());
+});
+
 test('5.0: companion engine synthesizes memory + 4-layer growth + friction + projects into partner brief, auto-distills capability memory & launches direction experiments', async () => {
   assert.throws(() => createCompanionEngine({}), TypeError);
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-v50-companion-'));
@@ -458,7 +622,8 @@ test('5.0: companion engine synthesizes memory + 4-layer growth + friction + pro
     assert.equal(brief.version, '5.0');
     assert.ok(brief.fiveQuestions.enjoyMost.statement);
     assert.ok(brief.weeklyReview && brief.weeklyReview.realFeedbackWins >= 1);
-    assert.ok(brief.directionExperiments.length >= 1);
+    assert.equal(brief.directionExperiments[0].kind, 'deepen');
+    assert.equal(brief.directionExperiments[0].strengthId, 'create');
 
     // 3) POST /api/companion/experiment/launch atomically creates a 3-milestone project + first focus quest
     const exp = brief.directionExperiments[0];
@@ -482,6 +647,18 @@ test('5.0: companion engine synthesizes memory + 4-layer growth + friction + pro
     assert.equal(launched.ok, true);
     assert.equal(launched.project.milestones.length, 3);
     assert.ok(launched.quest && launched.quest.id);
+    assert.equal(launched.quest.projectId, launched.project.id);
+    assert.equal(launched.quest.milestoneId, launched.project.milestones[0].id);
+    const resumeRes = makeMockRes();
+    const url = '/api/projects/resume-task';
+    await handleGrowthRoutes(
+      makeJsonReq(JSON.stringify(projects.getActiveResumeContext()), { method: 'POST', url }),
+      resumeRes,
+      { url, port: 39100, cors: {}, originOk: () => true, isExtOrigin: () => false,
+        readBody: readJsonBody, GROWTH: growth, PROJECTS: projects },
+    );
+    assert.equal(resumeRes.out.status, 200);
+    assert.equal(JSON.parse(resumeRes.out.body).item.id, launched.quest.id);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -712,7 +889,7 @@ test('4.5.1 cross-module closure: quiet gatePulse, passive-only growth=0%, delay
     const projects = createProjectStore({ dataDir: dir, nowFn });
     const memory = createMemoryStore({ dataDir: dir, nowFn });
     let studySec = 0;
-    const evolution = createEvolutionEngine({ dataDir: dir, GROWTH: growth, getStudySecToday: () => studySec });
+    const evolution = createEvolutionEngine({ dataDir: dir, GROWTH: growth, getStudySecAt: () => studySec });
 
     // P1-1: Rest day & deep focus & consecutive declines actually block gatePulse()
     proactive.setRestDay(localDay);
@@ -746,11 +923,11 @@ test('4.5.1 cross-module closure: quiet gatePulse, passive-only growth=0%, delay
     assert.equal(summaryPassive.realGrowthRatePct, 0);
 
     // P1-5: Delayed reward bounds (24h out-of-window gets 0; 1 artifact in-window credits at most 1 episode)
-    const tBase1 = Date.now();
-    evolution.selectAction({ vitalState: 'steady', hour: 10 });
+    const tBase1 = new Date(2026, 0, 5, 12).getTime();
+    assign(evolution, { vitalState: 'steady', hour: 10, nowMs: tBase1 });
     studySec = 300;
-    evolution.settlePendingEpisodes(tBase1 + 12 * 60_000);
-    evolution.selectAction({ vitalState: 'peak', hour: 15 });
+    evolution.settlePendingEpisodes(tBase1 + 11 * 60_000);
+    assign(evolution, { vitalState: 'peak', hour: 15, nowMs: tBase1 + 14 * 60_000 });
     studySec = 600;
     const tShort1 = tBase1 + 25 * 60_000;
     evolution.settlePendingEpisodes(tShort1);
@@ -763,12 +940,12 @@ test('4.5.1 cross-module closure: quiet gatePulse, passive-only growth=0%, delay
     assert.equal(delayedOutOfWindow.rewarded, 0);
 
     // Now test 2 episodes + 1 artifact within 6h window -> rewarded === 1 (not 2!)
-    const tBase2 = Date.now();
+    const tBase2 = new Date(2026, 0, 7, 12).getTime();
     studySec = 2000;
-    evolution.selectAction({ vitalState: 'steady', hour: 10 });
+    assign(evolution, { vitalState: 'steady', hour: 10, nowMs: tBase2 });
     studySec = 2300;
-    evolution.settlePendingEpisodes(tBase2 + 12 * 60_000);
-    evolution.selectAction({ vitalState: 'peak', hour: 15 });
+    evolution.settlePendingEpisodes(tBase2 + 11 * 60_000);
+    assign(evolution, { vitalState: 'peak', hour: 15, nowMs: tBase2 + 14 * 60_000 });
     studySec = 2600;
     const tShort2 = tBase2 + 25 * 60_000;
     evolution.settlePendingEpisodes(tShort2);
@@ -893,13 +1070,13 @@ test('4.5.1 cross-module closure: quiet gatePulse, passive-only growth=0%, delay
 test('one output can reward only one overlapping intervention across separate ticks and restart', (t) => {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sg-reward-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
-  const start = Date.now();
+  const start = new Date(2026, 0, 5, 12).getTime();
   const hour = 3600_000;
   const artifact = { id: 'one', ts: new Date(start + 2 * hour).toISOString(), status: 'verified', trustTier: 'mastery' };
-  const open = () => createEvolutionEngine({ dataDir, GROWTH: { loadQuests: () => ({ artifacts: [artifact] }) }, getStudySecToday: () => 0 });
+  const open = () => createEvolutionEngine({ dataDir, GROWTH: { loadQuests: () => ({ artifacts: [artifact] }) }, getStudySecAt: () => 0 });
   const evo = open();
   for (const nowMs of [start, start + hour]) {
-    evo.selectAction({ nowMs });
+    assign(evo, { nowMs });
     evo.settlePendingEpisodes(nowMs + 660_000);
   }
   const first = evo.settleDelayedGrowthEvaluations({ nowMs: start + 6.5 * hour });
@@ -908,7 +1085,7 @@ test('one output can reward only one overlapping intervention across separate ti
   assert.equal(first.rewarded + second.rewarded, 1);
   assert.equal(second.rewarded, 1);
   const replay = open();
-  replay.selectAction({ nowMs: start + 1.5 * hour });
+  assign(replay, { nowMs: start + 1.5 * hour });
   replay.settlePendingEpisodes(start + 2 * hour);
   assert.equal(replay.settleDelayedGrowthEvaluations({ nowMs: start + 8 * hour }).rewarded, 0);
   assert.throws(() => replay.settleDelayedGrowthEvaluations({ nowMs: NaN }), TypeError);
@@ -943,3 +1120,12 @@ test('legacy receipt keeps zero valid time and refuses invalid durations', (t) =
   assert.equal(summary({ evidenceType: 'ambient_auto' }).counts.input_only, 1);
   for (const key of ['estMin', 'validSec', 'durationMin']) assert.throws(() => summary({ [key]: -1 }), RangeError);
 });
+
+function assign(evo, options) {
+  const pick = evo.selectAction(options);
+  if (!pick.isControl) {
+    assert.equal(evo.recordDelivery({ episodeId: pick.episodeId, delivered: true,
+      reason: 'dispatch_accepted', nowMs: options.nowMs }).ok, true);
+  }
+  return pick;
+}

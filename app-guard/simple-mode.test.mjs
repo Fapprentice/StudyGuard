@@ -13,9 +13,71 @@ import {
   getAutonomyMode,
   snapFocusDuration,
   computeProactiveDecision,
+  quickTask, focusChoice, dueReview,
   timeDecayWeight,
+  assignmentComparisonText,
+  weightedLiftText,
+  validDecisionSettings,
+  settingsChangeConfirmed,
+  queueTimerOffer,
+  queueTimerResult,
+  validStepQueue,
+  queueAllowsStep,
+  resolveStepPreview,
+  recheckStepPreview,
+  stepFeedbackMessage,
+  activeMobileFocusInfo, experimentAdvice, directionPauses, changeDirectionPause, explorationDraft, draftLaunchBody,
+  postRoundPlan,
+  describeCrossDevicePulse,
 } from './ui-modules/simple-mode.mjs';
 import { createStrengthFrontierStore, validateFrontierDirections } from './strength-frontier.mjs';
+import { buildDigitalTwinSnapshot } from './digital-twin.mjs';
+
+test('quick capture recognizes explicit starts and keeps ordinary entries passive', () => {
+  assert.deepEqual(quickTask('开始专注 整理错题 20分钟',25), {title:'整理错题',estMin:20,start:true,kind:'main'});
+  assert.deepEqual(quickTask('主线：学习 Python',15), {title:'学习 Python',estMin:15,start:false,kind:'main'});
+  assert.deepEqual(quickTask('每天朗读英语15分钟',25), {title:'朗读英语',estMin:15,start:false,kind:'daily'});
+  assert.equal(quickTask('开始学习第三章',25).start,false);
+  assert.throws(()=>quickTask('立即开始',25),TypeError);
+  assert.throws(()=>quickTask('整理错题 181分钟',25),RangeError);
+});
+
+test('the same matched task drives display and start, and a due review stays quiet during focus', () => {
+  const main = [{id:'a'}, {id:'b'}];
+  const dash = {quests:{main}, focusPlan:{questId:'b',basis:'url',durationMin:12},
+    autopilot:{enabled:true,reviewAllowed:true}, recallCard:{artifactId:'r',note:'知识点',retentionPct:82}};
+  const choice = focusChoice(dash,{nextConcreteStep:'other project'});
+  assert.equal(choice.tasks[0].id,'b');
+  assert.equal(choice.resume,null);
+  assert.equal(main[0].id,'a');
+  assert.throws(()=>focusChoice({...dash,focusPlan:{...dash.focusPlan,questId:'missing'}}),TypeError);
+  assert.equal(dueReview(dash,''),dash.recallCard);
+  assert.equal(dueReview(dash,'r'),null);
+  for (const state of [{activeSession:{}},{autopilot:{enabled:false}},{autopilot:{enabled:true,reviewAllowed:false}},{attentionCoherence:{status:'deep'}},
+    {nextBestAction:{action:'breathing_reset'}},{chronobiology:{ultradianAlert:true}}]) {
+    assert.equal(dueReview({...dash,...state},''),null);
+  }
+});
+
+test('weighted lift displays v3 assignment percentage points only; missing estimates are not zero', () => {
+  const valid = { status: 'sufficient', rewardVersion: 3, estimand:'randomized_assignment', ipwLift: -0.127, netLift: 0.3 };
+  for (const [overall, expected] of [
+    [valid, '-12.7 个百分点'],
+    [{ ...valid, ipwLift: 0 }, '0 个百分点'],
+    [{ ...valid, ipwLift: null }, '暂无估计'],
+    [{ ...valid, ipwLift: NaN }, '暂无估计'],
+    [{ ...valid, rewardVersion: 1 }, '暂无估计'],
+    [{ ...valid, rewardVersion: 2 }, '暂无估计'],
+    [{ ...valid, rewardVersion: 4 }, '暂无估计'],
+    [{ ...valid, status: 'insufficient_data' }, '暂无估计'],
+    [undefined, '暂无估计'],
+  ]) {
+    assert.equal(weightedLiftText(overall), expected);
+    const EVOLUTION = { computeCausalLift: () => ({ overall }) };
+    const evidence = buildDigitalTwinSnapshot({ EVOLUTION }).behaviorState.evidence;
+    assert.ok(evidence.some(line => line.includes('加权差值') && line.includes(expected)));
+  }
+});
 
 test('simple-mode: STRENGTH_CATALOG defines 6 all-ages strengths with 4-stage ladders', () => {
   assert.equal(STRENGTH_CATALOG.length, 6);
@@ -89,15 +151,15 @@ test('simple-mode: computeProactiveDecision autonomously adapts to fatigue, retu
   assert.equal(passive.recommendedDuration, 45);
 });
 
-test('simple-mode: getAutonomyMode fades scaffolding as user reaches mastery stages', () => {
+test('simple-mode: getAutonomyMode retains scaffolding regardless of round count', () => {
   const early = getAutonomyMode(2);
   assert.equal(early.mode, 'scaffold');
   assert.equal(early.showMicroSteps, true);
   assert.equal(early.allowSelfAuthored, false);
 
   const master = getAutonomyMode(6);
-  assert.equal(master.mode, 'autonomous');
-  assert.equal(master.showMicroSteps, false);
+  assert.equal(master.mode, 'scaffold');
+  assert.equal(master.showMicroSteps, true);
   assert.equal(master.allowSelfAuthored, true);
 });
 
@@ -212,4 +274,234 @@ test('strength-frontier: fail-fast validation, TTL staleness, AI refresh & malfo
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('next-step preview: absent by default; resolve only active indexed main in the live project', () => {
+  const now = 1790000000000;
+  const step = { id:'main', title:'Build', status:'active', nextStep:'检查两个边界', nextStepUpdatedAt:new Date(now).toISOString() };
+  const dash = { ok:true, quests:{ main:[step] } };
+  assert.equal(resolveStepPreview(dash,null,now),null);
+  const preview = { mode:'shadow', action:'preview_resume_main', executable:false, reason:'recent_main_step',
+    attentionVeto:'work_status_unknown', freshness:'fresh', previewId:'a'.repeat(32), mainIndex:0, expiresAtMs:now+86400000 };
+  dash.decisionShadow = preview;
+  const lookup = (change, project = null) => resolveStepPreview({ ...dash, decisionShadow:{ ...preview, ...change } },project,now);
+  assert.equal(lookup({}).task,step);
+  assert.equal(lookup({}, {projectId:'other'}),null);
+  assert.equal(resolveStepPreview(dash,null,now+86400000),null);
+  for (const change of [{ action:'hold' }, { executable:true }, { reason:'other' }, { mode:'live' }, { previewId:'bad' },
+    { mainIndex:1 }, { mainIndex:'0' }, { expiresAtMs:now+1 }, { attentionVeto:'working' }, { freshness:'stale' }]) {
+    assert.equal(lookup(change),null);
+  }
+  const project = {projectId:'p',milestoneId:'m'};
+  const bound = {reason:'active_project_step'};
+  Object.assign(step,project);
+  assert.equal(lookup(bound,project).task,step);
+  assert.equal(lookup(bound,{...project,milestoneId:'old'}),null);
+  assert.equal(lookup(bound,{...project,projectId:'other'}),null);
+  for (const change of [{status:'done'}, {doneToday:true}, {nextStep:'D:\\private\\work'},
+    {nextStep:'https://example.test'}, {nextStep:'<b>private</b>'}, {nextStep:' '}, {nextStepUpdatedAt:'bad'}]) {
+    dash.quests.main = [{...step,...change}];
+    assert.equal(lookup(bound,project),null);
+  }
+  dash.quests.main = [step,step];
+  assert.equal(lookup(bound,project),null);
+});
+
+test('click revalidation: require a matching, unexpired, signed index without a second dashboard', () => {
+  const now = 1790000000000;
+  const main = [{id:'one',title:'Demo',status:'active',nextStep:'Review data',nextStepUpdatedAt:new Date(now).toISOString()}];
+  const p = { mode:'shadow', action:'preview_resume_main', executable:false, reason:'recent_main_step',
+    attentionVeto:null, freshness:'fresh', previewId:'1'.repeat(32), mainIndex:0, expiresAtMs:now+86400000 };
+  const dash = { ok:true, quests:{ main }, decisionShadow:p };
+  const response = { ok:true, decisionShadow:{...p} };
+  assert.equal(recheckStepPreview(dash,null,response,now).task,main[0]);
+  for (const change of [{previewId:'2'.repeat(32)}, {mainIndex:1}, {action:'hold'}, {executable:true}, {expiresAtMs:now}]) {
+    assert.equal(recheckStepPreview(dash,null,{ok:true,decisionShadow:{...p,...change}},now),null);
+  }
+  assert.equal(recheckStepPreview(dash,null,{ok:true},now),null);
+  assert.equal(recheckStepPreview(dash,null,response,p.expiresAtMs),null);
+});
+
+test('usefulness is confirmed only by a matching receipt; duplicate, expiry and uncertain saves stay distinct', () => {
+  const saved = { ok:true, receipt:{ feedback:'helpful', savedAtMs:1790000000000 } };
+  assert.match(stepFeedbackMessage(200,saved,'helpful'), /已在本机保存：有帮助/);
+  assert.match(stepFeedbackMessage(200,{ok:true,receipt:{feedback:'not_helpful',savedAtMs:1000}},'not_helpful'), /保存：不适合当前/);
+  for (const [status,body,choice] of [
+    [200,saved,'not_helpful'], [200,{ok:true},'helpful'], [200,{...saved,ok:false},'helpful'],
+    [200,{ok:true,receipt:{feedback:'helpful',savedAtMs:0}},'helpful'], [503,saved,'helpful'],
+    [200,{ok:true,receipt:{feedback:'other',savedAtMs:1000}},'other']
+  ]) assert.match(stepFeedbackMessage(status,body,choice),/无法确认/);
+  assert.match(stepFeedbackMessage(409,{error:'duplicate'},'helpful'), /未重复保存/);
+  assert.match(stepFeedbackMessage(409,{error:'stale'},'helpful'), /过期/);
+  assert.match(stepFeedbackMessage(403,{},'helpful'), /不可用/);
+  assert.match(stepFeedbackMessage(503,{error:'unavailable'},'helpful'), /暂不可用/);
+});
+
+test('only the same current ready revision allows a queued preview to navigate', () => {
+  const previewId = 'a'.repeat(32);
+  const shadow = { previewId, mainIndex: 1, expiresAtMs: 2000 };
+  const item = { ...shadow, status: 'ready', revision: 1, available: true, createdAtMs: 1000 };
+  const queue = { ok: true, items: [item] };
+  assert.ok(queueAllowsStep(queue, shadow, 1, 1200));
+  assert.ok(queueAllowsStep({ok:true,items:[]},shadow,undefined,1200));
+  assert.equal(queueAllowsStep({ok:true,items:[],blockedPreviewId:previewId},shadow,undefined,1200),false);
+  assert.equal(queueAllowsStep({ok:true,items:[]},shadow,1,1200),false);
+  assert.equal(queueAllowsStep(queue,shadow,1,2000),false);
+  for (const change of [{status:'paused'}, {revision:2}, {mainIndex:0}, {available:false}, {expiresAtMs:2100}]) {
+    assert.equal(queueAllowsStep({ok:true,items:[{...item,...change}]},shadow,1,1200),false);
+  }
+});
+
+test('queue rejects invalid, ambiguous, and oversized responses', () => {
+  const item = { previewId:'b'.repeat(32),status:'paused',revision:2,createdAtMs:1,expiresAtMs:2,available:false };
+  assert.ok(validStepQueue({ok:true,items:[item]}));
+  for (const items of [[item,item], [{...item,available:true}], [{...item,status:'wrong'}],
+    [{...item,previewId:'<script>'}], [{...item,revision:0}], [null],
+    Array.from({length:11}, (_,i) => ({...item,previewId:i.toString(16).repeat(32)}))]) {
+    assert.equal(validStepQueue({ok:true,items}),false);
+  }
+  assert.equal(validStepQueue(null),false);
+});
+
+test('timer offer requires explicit start gate, safe title and a current allowed saved item', () => {
+  const previewId = 'a'.repeat(32);
+  const shadow = { previewId, mainIndex: 1, expiresAtMs: 2000 };
+  const item = { ...shadow, status: 'ready', revision: 1, available: true, startAllowed:true, createdAtMs: 1000 };
+  const queue = { ok:true, startEnabled:true, items:[item] };
+  const preview = { id:previewId, task:{id:'target',title:'Demo'} };
+  const offer = queueTimerOffer(queue, shadow, preview, 1200);
+  assert.deepEqual(offer,{title:'Demo',questId:'target',previewId,revision:1,durationMin:5});
+  for (const change of [{startEnabled:undefined},{startEnabled:false},{items:[]},{blockedPreviewId:previewId},
+    {items:[{...item,startAllowed:undefined}]},{items:[{...item,status:'paused'}]}]) {
+    assert.equal(queueTimerOffer({...queue,...change},shadow,preview,1200),null);
+  }
+  assert.equal(queueTimerOffer(queue,shadow,preview,2000),null);
+  assert.equal(queueTimerOffer(queue,shadow,{...preview,task:{title:'D:/path'}},1200),null);
+});
+
+test('timer result requires matching receipt, active task, start time and timer-only marker', () => {
+  const offer = { previewId:'a'.repeat(32), questId:'target' };
+  const receipt = { previewId:offer.previewId,durationMin:5,startedAtMs:1000 };
+  const body = {ok:true,receipt,replayed:false};
+  const session = { questId:'target',decisionTimerOnly:true,estMin:5,startedAt:new Date(1000).toISOString() };
+  assert.match(queueTimerResult(200,body,offer,session),/已核对/);
+  for (const change of [{questId:'other'},{startedAt:''},{estMin:25},{decisionTimerOnly:false}]) {
+    assert.match(queueTimerResult(200,body,offer,{...session,...change}),/不匹配/);
+  }
+  assert.match(queueTimerResult(200,{...body,replayed:true},offer,null),/此前/);
+  assert.match(queueTimerResult(200,{...body,receipt:{...receipt,previewId:'other'}},offer,session),/不确定/);
+  assert.match(queueTimerResult(409,{error:'active'},offer),/已有计时/);
+  assert.match(queueTimerResult(409,{error:'stale'},offer),/变化/);
+  assert.match(queueTimerResult(409,{error:'conflict'},offer),/暂停/);
+  assert.match(queueTimerResult(403,null,offer),/关闭/);
+  assert.match(queueTimerResult(503,null,offer),/不确定/);
+  assert.match(queueTimerResult(503,{error:'unavailable'},offer),/暂不可用/);
+  assert.match(queueTimerResult(503,{error:'uncertain'},offer),/不确定/);
+});
+
+test('decision preferences reject partial and contradictory settings without optimistic defaults', () => {
+  const off = {ok:true,source:'default',revision:0,previewEnabled:false,startEnabled:false};
+  assert.ok(validDecisionSettings(off));
+  assert.ok(validDecisionSettings({...off,source:'environment',previewEnabled:true,startEnabled:true}));
+  for (const change of [{ok:false},{revision:1},{source:'local'},{previewEnabled:true},
+    {source:'other'}, {source:'environment',startEnabled:true}, {startEnabled:undefined}]) {
+    assert.equal(validDecisionSettings({...off,...change}),false);
+  }
+  assert.equal(validDecisionSettings(null),false);
+});
+
+test('decision preferences require exact next revision and separate timer opt-in', () => {
+  const change = {revision:3,setting:'preview',enabled:true};
+  const result = {ok:true,source:'local',revision:4,previewEnabled:true,startEnabled:false};
+  assert.ok(settingsChangeConfirmed(result,change));
+  assert.ok(settingsChangeConfirmed({...result,previewEnabled:false},{...change,enabled:false}));
+  assert.ok(settingsChangeConfirmed({...result,startEnabled:true},{...change,setting:'start'}));
+  assert.ok(settingsChangeConfirmed(result,{...change,setting:'start',enabled:false}));
+  for (const mismatch of [{revision:3},{revision:5},{startEnabled:true},{previewEnabled:false},{source:'environment'}]) {
+    assert.equal(settingsChangeConfirmed({...result,...mismatch},change),false);
+  }
+});
+
+test('random assignment includes unconfirmed delivery and does not measure reading',()=>{
+  const overall={status:'sufficient',rewardVersion:3,ipwLift:0.051,estimand:'randomized_assignment'};
+  assert.match(assignmentComparisonText(overall),/随机分配.*未确认送达.*不能.*阅读/);
+  assert.equal(weightedLiftText(overall),'5.1 个百分点');
+  assert.equal(weightedLiftText({...overall,estimand:'read'}),'暂无估计');
+  assert.match(assignmentComparisonText({...overall,status:'insufficient_data'}),/样本不足/);
+  assert.match(assignmentComparisonText({...overall,rewardVersion:2}),/暂无/);
+});
+
+test('cross-device UI helpers: mobile focus yield, post-round smart plan, and SSE pulse parsing', () => {
+  const now = 1_700_000_000_000;
+  assert.deepEqual(activeMobileFocusInfo({ mobileFocus: { title: '刷题', untilMs: now + 90_000 } }, now), {
+    title: '刷题',
+    remainMin: 2,
+  });
+  assert.equal(activeMobileFocusInfo({ mobileFocus: { title: '刷题', untilMs: now } }, now), null);
+  assert.throws(() => activeMobileFocusInfo({}, NaN), TypeError);
+
+  assert.equal(postRoundPlan({ nextSuggestion: { action: 'rest', label: '离屏休息 10 分钟' } }, true).primaryAct, 'start-break-10');
+  assert.equal(postRoundPlan({ nextSuggestion: { action: 'review', label: '复习 2 张' } }, true).primaryAct, 'start-post-review');
+  assert.equal(postRoundPlan({ nextSuggestion: { action: 'review', label: '复习 2 张' } }, false).primaryAct, 'start-break-5');
+  assert.equal(postRoundPlan({ nextSuggestion: { action: 'next_task', label: '衔接下一项' } }, false).primaryAct, 'dismiss-finished');
+  assert.equal(postRoundPlan({}, true).primaryAct, 'start-post-review');
+
+  const settled = describeCrossDevicePulse({
+    kind: 'session_settled',
+    message: '已完成专注会话结算：写报告',
+    meta: { title: '写报告', rewardMin: 15, nextSuggestion: { action: 'rest', label: '休息 10 分钟' } },
+  });
+  assert.equal(settled.settledRound.title, '写报告');
+  assert.equal(settled.settledRound.nextSuggestion.action, 'rest');
+  assert.equal(describeCrossDevicePulse({ kind: 'mobile_handoff', message: '手机记录卡点：SQL 报错' }).notice, '手机记录卡点：SQL 报错');
+  assert.equal(describeCrossDevicePulse({ kind: 'other', message: 'ignored' }), null);
+  assert.equal(describeCrossDevicePulse({kind:'session_settled', message:'已记录', meta:{title:'测试', verified:false}}).settledRound, null);
+});
+
+test('explore draft separates interest and output, excludes vetoes and existing commitments',()=>{
+  const dash={ok:true,quests:{main:[]}}, projects={projects:[]};
+  const h={name:'推理',id:'logic',signals:{interest:0,outputs:0,transfer:0},draft:{reason:'依据',step:'样例',check:'验收'}};
+  const pick=()=>explorationDraft({hypotheses:{logic:h}},dash,projects,'logic');
+  assert.equal(pick(),null);
+  h.signals.interest=1;
+  assert.deepEqual(draftLaunchBody(pick()),{draft:true,confirmed:true,title:'7 天验证 · 推理',strengthId:'logic',firstStep:'样例'});
+  h.userCorrection={action:'not_my_strength'};
+  assert.equal(pick(),null);
+  h.userCorrection=null;
+  dash.quests.main.push({id:'main_default_1',progressCount:0});
+  assert.ok(pick());
+  dash.quests.main[0].progressCount=1;
+  assert.equal(pick(),null);
+  dash.quests.main=[];
+  projects.projects.push({status:'active'});
+  assert.equal(pick(),null);
+  projects.projects=[];
+  dash.activeSession={};
+  assert.equal(pick(),null);
+});
+
+test('direction pause is explicit, scoped, reversible and expires without rewriting',()=>{
+  const map=new Map();let writes=0;
+  const store={getItem:k=>map.get(k),setItem:(k,v)=>{writes++;map.set(k,v)}};
+  const now=Date.UTC(2026,11,14),end=now+604800000;
+  assert.deepEqual(directionPauses(store,now),{});
+  assert.equal(changeDirectionPause(store,'bad direction',true,now),false);
+  assert.ok(changeDirectionPause(store,'logic',true,now));
+  assert.deepEqual(directionPauses(store,now+10),{logic:end});
+  assert.equal(changeDirectionPause(store,'logic',true,now+10),false);
+  assert.deepEqual(directionPauses(store,end),{});
+  assert.deepEqual(directionPauses(store,now-1),{});
+  assert.equal(writes,1);
+  assert.ok(changeDirectionPause(store,'logic',false,now+10));
+  assert.deepEqual(directionPauses(store,now+10),{});
+  assert.equal(changeDirectionPause({...store,setItem:()=>{throw Error('full')}},'logic',true,now),false);
+});
+
+test('experiment advice is read-only and only for marked active projects',()=>{
+  const now=Date.UTC(2026,11,14),p={id:'p',status:'active',directionId:'direction-experiment-v1',createdAt:new Date(now-1000).toISOString(),milestones:[{id:'a',status:'active'},{id:'b'}]};
+  assert.equal(experimentAdvice({...p,directionId:''},[],now),'');
+  assert.equal(experimentAdvice({...p,status:'paused'},[],now),'');
+  assert.match(experimentAdvice(p,[],now),/不更改当前主线.*没有可确认/);
+  assert.match(experimentAdvice(p,undefined,now),/记录不足/);
+  assert.doesNotMatch(experimentAdvice(p,[],now),/<button/);
 });

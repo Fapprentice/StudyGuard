@@ -1,4 +1,4 @@
-﻿// 应用锁 / 额度守护（Windows / Node 18+，零依赖）
+// 应用锁 / 额度守护（Windows / Node 18+，零依赖）
 //
 // 两种模式（config.json 里的 mode）：
 //   "quota"  白名单 + 共享额度：白名单和系统应用随便用；
@@ -58,6 +58,8 @@ import { ensureToken, tokenOk, originOk, resolveListenHost, audit, scrub, manife
 import { decide as brainDecide, DEFAULT_BRAIN, PERSONAS, PERSONA_KEYS, looksLikeReport, modelCfgOf } from './brain.mjs';
 // 手机用量同步：云端只传累计秒数，本机负责分类与扣池
 import { createMobileSync, MOBILE_DEFAULT } from './mobile.mjs';
+import { createLocalAiRuntime } from './local-ai-runtime.mjs';
+import { createMdnsAdvertiser } from './mdns-advertiser.mjs';
 // 手表健康快照：只做证据留存，不参与扣费
 import { createWatchSync, WATCH_DEFAULT } from './watch.mjs';
 // 通用即插即用设备感知总线与多传感器融合引擎
@@ -69,30 +71,46 @@ import { createObsidianBridge } from './obsidian-bridge.mjs';
 // 统一子系统健康诊断、DPAPI 凭据加密存储与外部集成路由模块
 import { createHealthMonitor } from './health-monitor.mjs';
 import { createSecretStore } from './secret-store.mjs';
+import { growthH1LanHttp } from './growth-h1-lan-route.mjs';
+import { growthContinuationHttp } from './growth-continuation-route.mjs';
+import { taskHttpController } from './shared-tasks-route.mjs';
 import { handleIntegrationRoutes, isAllowedLanRequest } from './routes-integration.mjs';
-import { readJsonBody } from './http-utils.mjs';
-import { handleGrowthRoutes, finalizeSettledSession } from './routes-growth.mjs';
+import { createBehaviorArchive, dailyGuidance } from './behavior-archive.mjs';
+import { readJsonBody, sendJson } from './http-utils.mjs';
+import { handleGrowthRoutes, finalizeSettledSession, suggestPostSessionAction } from './routes-growth.mjs';
+import { createCloudChat, CloudInputError } from './cloud-chat.mjs';
+import { canRoute, createAiDispatcher, createJournal, createMeter } from './ai-router.mjs';
+import { createLocalCliAgents, CliAgentInputError } from './local-cli-agents.mjs';
+import { createPendingActionStore } from './copilot-actions.mjs';
 import { handleCopilotRoutes } from './routes-copilot.mjs';
 import { handleMcpRoute } from './routes-mcp.mjs';
 import { createLegacyTaskStore, normTaskItem } from './legacy-tasks.mjs';
 import { buildTree, descendantsOf, blockedAncestor } from './guard-process-tree.mjs';
 import { cliArgs } from './guard-cli.mjs';
-import { classify, groupApps } from './guard-app-classifier.mjs';
+import { classify, groupApps, evaluateStudyContext } from './guard-app-classifier.mjs';
 import { launchDetachedProcess } from './process-launch.mjs';
-import { buildFullObsidianContext, generateEmbedding } from './local-ai.mjs';
+import { buildFullObsidianContext, generateEmbedding, postOpenAiChat } from './local-ai.mjs';
 import { createAiAutopilot } from './ai-autopilot.mjs';
 import { createEvolutionEngine } from './evolution-engine.mjs';
 import { createEvalEngine } from './eval-engine.mjs';
 import { createLearningPath } from './learning-path.mjs';
 import { gradeFeynmanOffline } from './causal-insights.mjs';
 // StudyGuard 3.0 个人成长核心：宿主档案 + 多维属性 + 三类任务流
-import { createGrowthEngine, isSubstantiveNote } from './growth.mjs';
+import { createGrowthEngine, isSubstantiveNote, deviceTask, readyForAutoFocus } from './growth.mjs';
 // StudyGuard 4.0 原生 SQLite WAL 事务状态库（FTS5 + Embedding 缓存）
 import { openStateDb } from './state-db.mjs';
 // StudyGuard 4.0 主动智能决策引擎（可打断性门控 + 隐式反馈闭环 + Sleep-Time 记忆整合 + 跨端联合推理）
 import { createProactiveEngine } from './proactive-engine.mjs';
+import { decisionShadow, saveDecisionFeedback, decisionReceipts, decisionQueue, verifiedTimerStart, startQueuedTimer, decisionSettings, updateDecisionSettings } from './decision-coordinator.mjs';
 import { createStrengthFrontierStore } from './strength-frontier.mjs';
-import { createMemoryStore } from './memory-store.mjs';
+import { createMemoryStore, temporalMemoryAction } from './memory-store.mjs';
+import { createTutorPractice } from './tutor-practice.mjs';
+import { compareFsrs7 } from './fsrs7-shadow.mjs';
+import { knowledgeAction, readKnowledgeReceipts } from './knowledge-tracking.mjs';
+import { twinAction } from './twin-simulation.mjs';
+import { multimodalAction, multimodalPreview } from './multimodal-context.mjs';
+import { personalStateAction } from './personal-state.mjs';
+import { decisionReview, watchAvailability, readAttentionPolicy, updateAttentionPolicy, attentionBudget, attentionVeto, recordDailyEmission } from './decision-coordinator.mjs';
 import { createProjectStore } from './projects.mjs';
 import { createCompanionEngine } from './companion-engine.mjs';
 
@@ -129,6 +147,24 @@ if (DATA_DIR !== DIR && !existsSync(CFG_PATH)) {
 }
 
 const SECRET_STORE = createSecretStore({ dataDir: DATA_DIR });
+const CLOUD_METER = createMeter(path.join(DATA_DIR, 'cloud-usage.json'), writeFileAtomic);
+const CLI_AGENT_METER = createMeter(path.join(DATA_DIR, 'cli-agent-usage.json'), writeFileAtomic);
+const COPILOT_JOURNAL = createJournal(path.join(DATA_DIR, 'copilot-journal.json'), SECRET_STORE, writeFileAtomic);
+const cloudChat = createCloudChat({ file: path.join(DATA_DIR, 'cloud-chat.json'), secrets: SECRET_STORE, write: writeFileAtomic, meter: CLOUD_METER, journal: COPILOT_JOURNAL });
+const CLI_AGENTS = createLocalCliAgents({ file: path.join(DATA_DIR, 'local-cli-agents.json'), write: writeFileAtomic, meter: CLI_AGENT_METER });
+const COPILOT_PENDING_ACTIONS = createPendingActionStore();
+const AI_DISPATCH = createAiDispatcher({
+  getLocalCfg: () => resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {})),
+  cloudChat,
+  cliAgents: CLI_AGENTS,
+  postLocal: postOpenAiChat,
+  chatLocal: chatText,
+  isForbidden: (text) => (typeof MEMORY_STORE !== 'undefined' && MEMORY_STORE ? MEMORY_STORE.isTopicForbidden(text) : false),
+  log: (...a) => log(...a),
+});
+const growthLan = growthH1LanHttp({dataDir: DATA_DIR,secrets: SECRET_STORE});
+const growthH1 = growthContinuationHttp({dataDir: DATA_DIR,secrets: SECRET_STORE});
+const sharedTasksHttp = taskHttpController({dataDir: DATA_DIR,secrets: SECRET_STORE});
 
 function isRawSecretKey(v) {
   const s = String(v || '').trim();
@@ -473,8 +509,15 @@ function readQuotaAudit(limit = 60) {
   } catch { return []; }
 }
 
-function readJson(p, def) {
-  try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return def; }
+function readJson(p, def, strict = false) {
+  try {
+    const value = JSON.parse(readFileSync(p, 'utf8'));
+    if (strict && (!value || typeof value !== 'object' || Array.isArray(value))) throw new Error('invalid local snapshot');
+    return value;
+  } catch (err) {
+    if (strict && err.code !== 'ENOENT') throw err;
+    return def;
+  }
 }
 
 const WATCH = createWatchSync({
@@ -498,7 +541,9 @@ const GROWTH = createGrowthEngine({
   log: (...a) => log(...a),
   stateDb: STATE_DB,
 });
+const TUTOR = createTutorPractice();
 const PROACTIVE = createProactiveEngine({
+  attentionGuard: pulseAttentionGuard,
   dataDir: DATA_DIR,
   stateDb: STATE_DB,
   log: (...a) => log(...a),
@@ -508,6 +553,43 @@ const STRENGTH_FRONTIER = createStrengthFrontierStore({
   ttlDays: 30,
   aiCall: async (prompt, { cloudConsent = false } = {}) => {
     const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
+    const frontierMsgs = [
+      {
+        role: 'system',
+        content: '你是面向全年龄用户的时代前沿发展顾问。请严格返回 JSON 对象，不要包含额外解释。',
+      },
+      { role: 'user', content: prompt },
+    ];
+    if (canRoute(cloudChat.status(), 'modules') || CLI_AGENTS.canRoute(CLI_AGENTS.status(), 'modules')) {
+      const t0 = Date.now();
+      try {
+        const out = await AI_DISPATCH.dispatch(frontierMsgs, {
+          scope: 'modules',
+          deep: true,
+          localCfg: mcfg,
+          localOpts: { maxTokens: 900, temperature: 0.4, timeoutMs: Math.max(45000, Number(mcfg?.timeoutMs) || 45000), priority: 'interactive' },
+          useChatText: true,
+          textForPolicy: prompt,
+        });
+        if (typeof EVAL_ENGINE !== 'undefined') {
+          try {
+            EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: out.model, local: out.local, latencyMs: Date.now() - t0, ok: true });
+          } catch (evalErr) {
+            log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
+          }
+        }
+        return out && typeof out.text === 'string' ? out.text : '';
+      } catch (err) {
+        if (typeof EVAL_ENGINE !== 'undefined') {
+          try {
+            EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: cloudChat.status().model || mcfg?.model || '', local: false, latencyMs: Date.now() - t0, ok: false });
+          } catch (evalErr) {
+            log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
+          }
+        }
+        throw err;
+      }
+    }
     if (!mcfg || !mcfg.baseUrl || !mcfg.model) {
       return null;
     }
@@ -522,25 +604,27 @@ const STRENGTH_FRONTIER = createStrengthFrontierStore({
     }
     const t0 = Date.now();
     try {
-      const out = await chatText(mcfg, [
-        {
-          role: 'system',
-          content: '你是面向全年龄用户的时代前沿发展顾问。请严格返回 JSON 对象，不要包含额外解释。',
-        },
-        { role: 'user', content: prompt },
-      ], {
+      const out = await chatText(mcfg, frontierMsgs, {
         maxTokens: 900,
         temperature: 0.4,
         timeoutMs: Math.max(45000, Number(mcfg.timeoutMs) || 45000),
         priority: 'interactive',
       });
       if (typeof EVAL_ENGINE !== 'undefined') {
-        EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: (out && out.model) || mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: true });
+        try {
+          EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: (out && out.model) || mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: true });
+        } catch (evalErr) {
+          log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
+        }
       }
       return out && typeof out.text === 'string' ? out.text : '';
     } catch (err) {
       if (typeof EVAL_ENGINE !== 'undefined') {
-        EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: false });
+        try {
+          EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: false });
+        } catch (evalErr) {
+          log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
+        }
       }
       throw err;
     }
@@ -548,9 +632,29 @@ const STRENGTH_FRONTIER = createStrengthFrontierStore({
 });
 const LEARNING_PATH = createLearningPath(DATA_DIR);
 const MEMORY_STORE = createMemoryStore({ dataDir: DATA_DIR, stateDb: STATE_DB });
+const ARCHIVE = createBehaviorArchive(STATE_DB, DATA_DIR);
 const PROJECTS = createProjectStore({ dataDir: DATA_DIR, stateDb: STATE_DB });
 
 let ACTIVE_UI_PORT = 39100;
+let mobileFocusLease = null;
+function setMobileFocusLease({ title = '', projectId = '', durationMin = 10, nowMs = Date.now() }) {
+  if (!Number.isFinite(nowMs) || !Number.isInteger(durationMin) || durationMin < 1 || durationMin > 120) {
+    throw new TypeError('invalid mobile focus lease');
+  }
+  mobileFocusLease = {
+    title: String(title || '随身专注').slice(0, 80),
+    projectId: String(projectId || ''),
+    untilMs: nowMs + durationMin * 60_000,
+  };
+}
+function activeMobileFocus(nowMs = Date.now()) {
+  if (!mobileFocusLease) return null;
+  if (nowMs >= mobileFocusLease.untilMs) {
+    mobileFocusLease = null;
+    return null;
+  }
+  return mobileFocusLease;
+}
 function detectBestLanIp() {
   try {
     const nets = os.networkInterfaces();
@@ -575,12 +679,20 @@ function detectBestLanIp() {
 function buildExtraQuotaPayload() {
   try {
     const watchSt = WATCH.status();
+    const studyPage = currentStudyPage();
+    const attentionCoherence = getAttentionCoherence();
     const dash = GROWTH.getDashboard({
+      studyPage,
       vitalState: watchSt.hostVitalState,
       quotaSummary: QUOTA2.summary(),
-      attentionCoherence: getAttentionCoherence(),
+      attentionCoherence,
     });
-    const main = (dash.quests && dash.quests.main) || [];
+    const now = Date.now();
+    const auto = dash.profile.rules.autopilot !== false;
+    const task = deviceTask({ ...dash.quests, activeSession: dash.activeSession },
+      PROJECTS.getActiveResumeContext(), auto ? studyPage : null, now);
+    const { quiet, paused, focused } = decisionContext(now, { activeSession: task.activeSession, attentionCoherence });
+    const allowNudge = auto && !quiet && !paused && !focused && !activeMobileFocus(now) && PROACTIVE.getQuietStats().restDayDate !== todayStr();
     const events = ((dash.quests && dash.quests.events) || []).slice(0, 4).map((e) => ({
       id: e.id,
       title: e.title,
@@ -618,12 +730,13 @@ function buildExtraQuotaPayload() {
       } : null,
       relapseRadar: dash.relapseRadar ? { hazardScore: dash.relapseRadar.hazardScore, level: dash.relapseRadar.level, label: dash.relapseRadar.label } : null,
       attributes: attrs,
-      nextQuestTitle: main[0] ? main[0].title : '',
-      activeSession: dash.activeSession || null,
+      nextQuestTitle: task.title,
+      activeSession: task.activeSession,
+      nudgeUntilMs: allowNudge ? now + 5 * 60_000 : 0,
       flowChannel: dash.flowChannel ? {
         zone: dash.flowChannel.zone,
         label: dash.flowChannel.label,
-        recommendedMin: dash.flowChannel.recommendedMin,
+        recommendedMin: !task.projectId && !task.activeSession && dash.focusPlan ? dash.focusPlan.durationMin : dash.flowChannel.recommendedMin,
       } : null,
       chronobiology: dash.chronobiology ? {
         currentSlotLabel: dash.chronobiology.currentSlotLabel,
@@ -656,28 +769,49 @@ setInterval(() => {
   }
 }, 25_000).unref();
 function emitSystemPulse(kind, message, meta = {}) {
-  const activeSession = GROWTH && typeof GROWTH.loadQuests === 'function'
-    ? (GROWTH.loadQuests().activeSession || null)
-    : null;
-  const gate = PROACTIVE.gatePulse(kind, message, meta, {
+  const reminder = ['morning_awaken', 'deadline_warning', 'auto_rescue', 'ultradian_rest',
+    'streak_guard', 'relapse_warning', 'offdesk_phone_trap', 'cognitive_overload',
+    'desk_return', 'camera_care', 'evolution_nudge'].includes(kind) && !meta.userInitiated;
+  let activeSession = null;
+  let unavailable = false;
+  if (GROWTH && typeof GROWTH.loadQuests === 'function') {
+    if (reminder) {
+      try {
+        // loadQuests can initialize a missing file or repair invalid data.
+        // Admission must never turn corruption into evidence of availability.
+        const quests = readJson(path.join(DATA_DIR, 'quests.json'), { main: [] }, true);
+        activeSession = quests.activeSession || null;
+        unavailable = !Array.isArray(quests.main);
+      } catch { unavailable = true; }
+    } else activeSession = GROWTH.loadQuests().activeSession || null;
+  }
+  const result = PROACTIVE.gatePulse(kind, message, meta, {
+    reminder, unavailable,
+    disabled: kind === 'evolution_nudge' && (SYS.enabled === false || SYS.notify?.enabled === false),
+    hasReceiver: SSE_CLIENTS.size > 0,
     attentionCoherence: typeof getAttentionCoherence === 'function' ? getAttentionCoherence() : null,
     vitalState: WATCH && typeof WATCH.status === 'function' ? WATCH.status().hostVitalState : null,
     activeSession,
+    dispatch(gate) {
+      if (!SSE_CLIENTS.size) return 'no_receiver';
+      const payload = 'event: pulse\ndata: ' + JSON.stringify({
+        pulseId: gate.pulseId || '', kind, message, meta,
+        interruptibility: gate.interruptibility || null, ts: Date.now(),
+      }) + '\n\n';
+      let accepted = false;
+      for (const client of SSE_CLIENTS) {
+        if (client.destroyed || client.writableEnded || client.closed || client.writable === false) {
+          SSE_CLIENTS.delete(client);
+          continue;
+        }
+        // Node write(false) still accepted the event into its outgoing buffer.
+        try { client.write(payload); accepted = true; } catch { SSE_CLIENTS.delete(client); }
+      }
+      return accepted;
+    },
   });
-  if (!gate.delivered) return gate;
-  if (!SSE_CLIENTS.size) return gate;
-  const payload = `event: pulse\ndata: ${JSON.stringify({
-    pulseId: gate.pulseId || '',
-    kind,
-    message,
-    meta,
-    interruptibility: gate.interruptibility || null,
-    ts: Date.now(),
-  })}\n\n`;
-  for (const client of SSE_CLIENTS) {
-    try { client.write(payload); } catch { SSE_CLIENTS.delete(client); }
-  }
-  return gate;
+  if (result.dispatchAccepted && result.countable) recordDailyEmission(STATE_DB, process.env);
+  return result;
 }
 
 // 全自动无感托管循环（每 60 秒静默巡检）：
@@ -713,6 +847,11 @@ function runRollingBackup(today = todayStr()) {
   return { ok: true, targetDir, copied };
 }
 
+function currentStudyPage() {
+  const page = readPage();
+  return page?.fresh && page.ageSec >= 0 && page.tier === 'study' && page.url && page.title ? page : null;
+}
+
 function getAutopilotProgress(dash) {
   const enabled = !(dash && dash.profile && dash.profile.rules && dash.profile.rules.autopilot === false);
   const blockMin = (dash && dash.flowChannel && dash.flowChannel.recommendedMin) || 25;
@@ -724,18 +863,23 @@ function getAutopilotProgress(dash) {
   const blockSec = blockMin * 60;
   const remainingMin = Math.max(1, Math.ceil((blockSec - (deltaSec % blockSec)) / 60));
   const progressPct = Math.min(99, Math.round(((deltaSec % blockSec) / blockSec) * 100));
-  return { enabled, blockMin, validSec, progressPct, remainingMin };
+  const context = decisionContext(Date.now(), { activeSession: dash.activeSession, attentionCoherence: dash.attentionCoherence });
+  const reviewAllowed = enabled && !context.quiet && !context.paused && !context.focused &&
+    PROACTIVE.getQuietStats().restDayDate !== today;
+  return { enabled, blockMin, validSec, progressPct, remainingMin, reviewAllowed };
 }
 setInterval(() => {
   try {
     const watchSt = WATCH.status();
     const coh = getAttentionCoherence();
-    const dash = GROWTH.getDashboard({ vitalState: watchSt.hostVitalState, quotaSummary: QUOTA2.summary(), attentionCoherence: coh });
+    const studyPage = currentStudyPage();
+    const dash = GROWTH.getDashboard({ vitalState: watchSt.hostVitalState, quotaSummary: QUOTA2.summary(), attentionCoherence: coh, studyPage });
     const now = new Date();
     const nowMs = now.getTime();
     const today = todayStr(now);
     const autopilotOn = !(dash.profile && dash.profile.rules && dash.profile.rules.autopilot === false);
-    const validSec = (VALIDT.summary() || {}).validSec || 0;
+    const valid = VALIDT.summary();
+    const validSec = valid.validSec;
 
     // 0) 晨间零点击觉醒播报（06:00-11:30 首次产生真实活动时静默问候一次，告知今日精力、黄金窗与首推动作）
     if (autopilotOn && validSec >= 60 && now.getHours() >= 6 && now.getHours() < 12 && lastMorningPulseDate !== today) {
@@ -748,6 +892,11 @@ setInterval(() => {
 
     // 0.5) 服务端专注会话到期自动结算（即使用户关闭简洁页面或切换专业模式，也能可靠完成结算并解除无感托管阻塞）
     if (dash.activeSession && dash.activeSession.endAt) {
+      const endMs = Date.parse(dash.activeSession.endAt);
+      if (Number.isFinite(endMs) && nowMs >= endMs && !dash.activeSession.decisionTimerOnly) {
+        settleValidStudy(true);
+      }
+      const latestValidSec = (VALIDT.summary() || {}).validSec || 0;
       const wLatest = (WATCH.status() || {}).latest;
       const sleepMeta = wLatest && wLatest.metricMeta && wLatest.metricMeta.sleep;
       const watchSleepHours = (sleepMeta && sleepMeta.quality === 'ok' && !sleepMeta.stale)
@@ -755,18 +904,33 @@ setInterval(() => {
         : NaN;
       const expRes = GROWTH.settleExpiredSession({
         nowMs: now.getTime(),
-        currentValidSec: validSec,
+        currentValidSec: latestValidSec,
         watchSleepHours,
         remainMin: (QUOTA2.summary() || {}).remainMin,
       });
       if (expRes && expRes.ok && expRes.settled) {
+        const afterQuests = GROWTH.loadQuests();
+        const dueReviewCount = (afterQuests.artifacts || []).filter((a) => {
+          const dueAt = a && (a.nextRecallAt || a.nextReviewAt);
+          return Boolean(a && a.status === 'verified' && dueAt && Date.parse(dueAt) <= nowMs);
+        }).length;
+        const nextTask = deviceTask(afterQuests, PROJECTS.getActiveResumeContext(), autopilotOn ? studyPage : null, nowMs);
+        const nextSuggestion = suggestPostSessionAction({
+          continuousFocusMin: Number((dash.chronobiology && dash.chronobiology.continuousFocusMin) || 0),
+          ultradianAlert: !!(dash.chronobiology && dash.chronobiology.ultradianAlert),
+          vitalState: watchSt.hostVitalState || null,
+          dueReviewCount,
+          nextTaskTitle: nextTask.nextConcreteStep || nextTask.title || '',
+        });
         finalizeSettledSession(expRes, {
-          LEARNING_PATH,
+          log, LEARNING_PATH,
           PROJECTS,
+          EVAL_ENGINE,
           QUOTA2,
           MOBILE,
           quotaAudit,
           emitSystemPulse,
+          nextSuggestion,
         });
       }
     }
@@ -780,9 +944,8 @@ setInterval(() => {
 
     // 1) 无感深度学习自动结算（每满一轮推荐心流时长自动入账，自动叠加实时共鸣增益）
     if (autopilotOn && validSec > 0) {
-      const pg = readPage();
-      const ctxLabel = (pg && pg.tier === 'study' && pg.title) ? pg.title : '';
-      const ctxUrl = (pg && pg.tier === 'study' && pg.url) ? pg.url : '';
+      const ctxLabel = studyPage ? studyPage.title : '';
+      const ctxUrl = studyPage ? studyPage.url : '';
       const blockMin = (dash.flowChannel && dash.flowChannel.recommendedMin) || 25;
       const synergyMult = (dash.activeBuffs && dash.activeBuffs.expMultiplier) || 1;
       const curRemainMin = (QUOTA2.summary() || {}).remainMin;
@@ -797,7 +960,7 @@ setInterval(() => {
           });
           if (creditedMin > 0) quotaAudit('earn_quest', creditedMin, `无感托管自动结算第 ${autoRes.blockIndex} 轮`, { eventId: autoRes.eventId });
         }
-        MOBILE.publishQuota().catch(() => {});
+        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
         emitSystemPulse(
           'ambient_settle',
           `✦ 无感结算第 ${autoRes.blockIndex} 轮（实测 ${autoRes.blockMin} 分）：+${autoRes.rewardExp} EXP · +${creditedMin} 分预算 · +${autoRes.rewardCoins || 0} 成长币`,
@@ -821,7 +984,7 @@ setInterval(() => {
             const got = QUOTA2.addEarned(gr.rewardMin, { eventId: gr.eventId, source: 'git_commit', meta: { hash } });
             if (got > 0) quotaAudit('earn_quest', got, `Git 提交自动结算：${message || hash.slice(0, 7)}`, { eventId: gr.eventId });
           }
-          MOBILE.publishQuota().catch(() => {});
+          MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
           emitSystemPulse('git_commit', `✦ 检测到真实代码提交「${String(message || '').slice(0, 26)}」· +${gr.rewardExp} EXP / +${gr.rewardMin} 分 / +${gr.rewardCoins || 0} 币`, { priority: 'high' });
         }
       });
@@ -829,14 +992,22 @@ setInterval(() => {
 
     // 1.5) 日常支线零点击自动打卡（依据真实有效学习时长与手表实测睡眠/体征）
     if (autopilotOn) {
-      const latestSleep = watchSt && watchSt.latest && watchSt.latest.metrics && watchSt.latest.metrics.sleep;
-      const sleepMeta = watchSt && watchSt.latest && watchSt.latest.metricMeta && watchSt.latest.metricMeta.sleep;
-      const watchSleepPayload = latestSleep && Number.isFinite(Number(latestSleep.hours))
+      // Packet capture or sync time never substitutes for a measurement.
+      const watchTimeFor = key => {
+        const meta = watchSt?.latest?.metricMeta?.[key];
+        const stamp = watchSt?.latest?.metricTimes?.[key];
+        return watchSt?.enabled === true && meta?.quality === 'ok' && meta.stale === false &&
+          meta.fromFallback === false && typeof stamp === 'string' && stamp === meta.measuredAt &&
+          Date.parse(stamp) <= nowMs ? stamp : null;
+      };
+      const latestSleep = watchSt?.latest?.metrics?.sleep;
+      const measuredSleep = watchTimeFor('sleep');
+      const watchSleepPayload = measuredSleep && latestSleep && Number.isFinite(Number(latestSleep.hours))
         ? {
             hours: Number(latestSleep.hours),
             score: Number(latestSleep.score) || 0,
-            measuredAt: (sleepMeta && sleepMeta.measuredAt) || (watchSt.latest && watchSt.latest.capturedAt) || '',
-            stale: !!(sleepMeta && sleepMeta.stale),
+            measuredAt: measuredSleep,
+            stale: false,
           }
         : null;
       const autoD = GROWTH.autoCompleteDailies({
@@ -853,7 +1024,7 @@ setInterval(() => {
           }
           emitSystemPulse('auto_daily', `✓ 自动点亮日常「${item.title}」：+${item.rewardExp} EXP`);
         }
-        MOBILE.publishQuota().catch(() => {});
+        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
       }
       // 1.6) 通用设备网格多源融合 + 主动智能时间/睡眠/离屏/手机防刷/文件自动裁决 + 事前预警 + 卡顿降阻
       const camFresh = CAMERA_STATE.enabled && (Date.now() - CAMERA_STATE.updatedAt < 30_000);
@@ -875,16 +1046,14 @@ setInterval(() => {
       });
       if (watchSt && watchSt.latest && watchSt.latest.metrics) {
         const wm = watchSt.latest.metrics;
-        const wmeta = watchSt.latest.metricMeta || {};
         const sigs = {};
-        if (wm.sleep && wmeta.sleep && wmeta.sleep.quality === 'ok' && !wmeta.sleep.stale) {
+        if (watchSleepPayload) {
           sigs.sleepHours = wm.sleep.hours;
           sigs.sleepScore = wm.sleep.score;
-          const wMs = Date.parse(wmeta.sleep.measuredAt || watchSt.latest.capturedAt || '') || 0;
-          if (wMs > 0) sigs.sleepWakeMs = wMs;
+          sigs.sleepWakeMs = Date.parse(measuredSleep);
         }
-        if (wm.hr && wmeta.hr && !wmeta.hr.stale) sigs.hr = wm.hr;
-        if (wm.stress != null && wmeta.stress && !wmeta.stress.stale) sigs.stress = wm.stress;
+        if (wm.hr && watchTimeFor('hr')) sigs.hr = wm.hr;
+        if (wm.stress != null && watchTimeFor('stress')) sigs.stress = wm.stress;
         if (Object.keys(sigs).length) {
           SENSOR_BUS.ingest({
             deviceId: 'watch-primary',
@@ -959,12 +1128,12 @@ setInterval(() => {
         for (const item of adj.failed || []) {
           emitSystemPulse('auto_adjudicate_fail', `⏰ 「${item.title}」已自动判定超时失败：${item.reason}`, { priority: 'high' });
         }
-        MOBILE.publishQuota().catch(() => {});
+        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
       }
 
       // 1.7) 浏览器深度阅读自动萃取（同一学习页停留满 12 分钟自动沉淀入知识星图与 FSRS）+ 自动感知开干启动专注
-      const pgNow = readPage();
-      if (pgNow && pgNow.tier === 'study' && pgNow.url && pgNow.title) {
+      const pgNow = studyPage;
+      if (pgNow) {
         if (STUDY_PAGE_TRACK.url !== pgNow.url) {
           STUDY_PAGE_TRACK.url = pgNow.url;
           STUDY_PAGE_TRACK.title = pgNow.title;
@@ -983,14 +1152,22 @@ setInterval(() => {
             emitSystemPulse('passive_study', `📚 深度阅读自动萃取「${STUDY_PAGE_TRACK.title.slice(0, 24)}」入知识星图 · +${cap.rewardExp} EXP`);
           }
         }
+      } else {
+        STUDY_PAGE_TRACK.url = '';
       }
-      const mainTop = dash.quests && dash.quests.main && dash.quests.main[0];
-      if (!dash.activeSession && mainTop && validSec >= 300 && coh.switches30m === 0 && coh.cleanMin >= 5 && nowMs - lastAutoFocusAt >= 60 * 60_000) {
-        lastAutoFocusAt = nowMs;
-        const st = GROWTH.startSession(mainTop.id, { validSec, source: 'automatic' });
-        if (st && st.ok) {
-          MOBILE.publishQuota().catch(() => {});
-          emitSystemPulse('auto_focus', `⚡ 检测到已连续专注 ${coh.cleanMin} 分钟，自动启动主线「${mainTop.title}」倒计时`);
+      const plan = dash.focusPlan;
+      if (plan && !dash.activeSession && !activeMobileFocus(nowMs) && dash.nextBestAction.action !== 'breathing_reset' &&
+          coh.switches30m === 0 && readyForAutoFocus(valid, nowMs) &&
+          PROACTIVE.getQuietStats().restDayDate !== today &&
+          (plan.basis !== 'only' || !PROJECTS.getActiveResumeContext()?.nextConcreteStep) &&
+          VALIDT.studySecToday(INTERVAL + 5000) !== null) {
+        const context = decisionContext(nowMs, { activeSession: null, reminder: true });
+        if (!context.quiet && !context.paused && !context.focused) {
+          const st = GROWTH.startSession(plan.questId, { validSec, durationMin: plan.durationMin, source: 'automatic' });
+          if (st.ok) {
+            MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '自动专注同步'));
+            emitSystemPulse('auto_focus', `已检测到 5 分钟有效学习，自动开始「${st.session.title}」${st.session.estMin} 分钟。`);
+          } else if (st.error !== 'automatic_focus_blocked') throw new Error(st.error);
         }
       }
     }
@@ -999,7 +1176,7 @@ setInterval(() => {
     if (autopilotOn && (!dash.quests || !dash.quests.main || dash.quests.main.length === 0)) {
       const rep = GROWTH.autoReplenishMainQuest({ flowChannel: dash.flowChannel });
       if (rep && rep.created && rep.item) {
-        MOBILE.publishQuota().catch(() => {});
+        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
         emitSystemPulse('auto_quest', `✦ 系统已为你自动续接主线：「${rep.item.title}」`);
       }
     }
@@ -1009,7 +1186,7 @@ setInterval(() => {
       lastAutoEncounterDate = today;
       const enc = GROWTH.rollEncounter({ vitalState: watchSt.hostVitalState });
       if (enc && enc.ok && !enc.alreadyTriggered && enc.event) {
-        MOBILE.publishQuota().catch(() => {});
+        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
         emitSystemPulse('auto_encounter', `✦ 今日限定奇遇已自动觉醒：「${enc.event.title}」`);
       }
     }
@@ -1059,7 +1236,7 @@ setInterval(() => {
       emitSystemPulse(
         'relapse_warning',
         `⚠ 心魔雷达预警（风险 ${dash.relapseRadar.hazardScore}%）：${(dash.relapseRadar.triggers || []).join(' · ')}。建议：${cm ? cm.label : '先深呼吸 60 秒'}`,
-        { priority: 'high', hazardScore: dash.relapseRadar.hazardScore }
+        { priority: 'high', hazardScore: dash.relapseRadar.hazardScore, countermeasure: cm || null }
       );
     }
     // 6) 跨端联合状态迁移推理（雷达 + 手机 + 手表 + 桌面心流）与 Sleep-Time Compute 空闲期记忆整合
@@ -1093,7 +1270,7 @@ setInterval(() => {
       });
     }
     const lastConsolMs = Date.parse(PROACTIVE.snapshot().lastConsolidationAt || 0) || 0;
-    const idleSecNow = Number((VALIDT.summary() || {}).idleSec || 0);
+    const idleSecNow = (typeof lastIdleMs === 'number' && lastIdleMs > 0) ? Math.round(lastIdleMs / 1000) : 0;
     if (PROACTIVE.isSleepWindow({ idleSec: idleSecNow, hour: now.getHours(), activeSession: qNow.activeSession }) && (nowMs - lastConsolMs >= 12 * 3600_000)) {
       const ledgerEvents = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(400) : [];
       const lifeEvents = EVOLUTION && typeof EVOLUTION.snapshot === 'function' ? (EVOLUTION.snapshot().lifeEvents || []) : [];
@@ -1102,10 +1279,31 @@ setInterval(() => {
     HEALTH.recordOk('autopilot', `有效学习 ${Math.round(validSec / 60)} 分 · 余量 ${(QUOTA2.summary() || {}).remainMin || 0} 分`, '成长无感巡检');
     HEALTH.recordOk('quota', `月度余量 ${(QUOTA2.summary() || {}).remainMin || 0} 分`, 'P0 账本守护');
     const wLast = watchSt && watchSt.lastSyncAt ? watchSt.lastSyncAt : '';
-    if (wLast) HEALTH.recordOk('watch', (watchSt.hostVitalState && watchSt.hostVitalState.label) || '已同步', '智能手表体征');
+    if (watchSt && watchSt.lastError) {
+      HEALTH.recordError('watch', watchSt.lastError, '智能手表体征');
+    } else if (wLast) {
+      const vitalCode = watchSt.hostVitalState && watchSt.hostVitalState.code;
+      const vitalLabel = (watchSt.hostVitalState && watchSt.hostVitalState.label) || '已同步';
+      if (vitalCode === 'unavailable') HEALTH.recordWarn('watch', vitalLabel, '智能手表体征');
+      else HEALTH.recordOk('watch', vitalLabel, '智能手表体征');
+    }
     const mSt = MOBILE.status();
     if (mSt && mSt.lastError) HEALTH.recordError('mobile', mSt.lastError, '手机 Relay 同步');
     else if (mSt && mSt.lastSyncAt) HEALTH.recordOk('mobile', `上次同步 ${mSt.lastSyncAt.slice(11, 19)}`, '手机 Relay 同步');
+    if (EVOLUTION && typeof EVOLUTION.getSnapshot === 'function') {
+      const evSnap = EVOLUTION.getSnapshot();
+      HEALTH.recordOk('evolution', `已训练 ${evSnap.historyCount || 0} · 延迟复核 ${(evSnap.delayedEvaluations || []).length} · 技能 ${(evSnap.skills || []).length}`, '4.0 自主进化引擎');
+    }
+    if (AI_AUTOPILOT && typeof AI_AUTOPILOT.getCache === 'function') {
+      const apCache = AI_AUTOPILOT.getCache();
+      if (apCache && apCache.updatedAt) {
+        HEALTH.recordOk('aiAutopilot', `简报${apCache.briefing ? '已生成' : '待生成'} · 破冰${apCache.icebreaker ? '就绪' : '待生成'}`, 'AI 无感托管');
+      }
+    }
+    if (SENSOR_BUS && typeof SENSOR_BUS.listDevices === 'function') {
+      const meshNow = SENSOR_BUS.listDevices();
+      HEALTH.recordOk('sensorBus', `在线 ${meshNow.online || 0}/${meshNow.total || 0} 台设备`, '通用感知总线');
+    }
   } catch (e) {
     HEALTH.recordError('autopilot', e, '成长无感巡检');
     log('AUTOPILOT-ERR', '', e && e.message ? e.message : String(e));
@@ -1124,7 +1322,6 @@ const CAMERA_STATE = {
 };
 let lastCameraCarePulseAt = 0;
 let lastMobSecCheck = -1;
-let lastAutoFocusAt = 0;
 const STUDY_PAGE_TRACK = { url: '', title: '', tags: [], firstSeenAt: 0, captured: false };
 const HEALTH = createHealthMonitor();
 HEALTH.register('quota', 'P0 账本守护');
@@ -1132,7 +1329,7 @@ HEALTH.register('mobile', '手机 Relay 同步');
 HEALTH.register('watch', '智能手表体征');
 HEALTH.register('mijia', '米家存在雷达');
 HEALTH.register('obsidian', 'Obsidian 双向库');
-HEALTH.register('aiAutopilot', '本地 AI 无感托管');
+HEALTH.register('aiAutopilot', 'AI 无感托管');
 HEALTH.register('evolution', '4.0 自主进化引擎');
 HEALTH.register('sensorBus', '通用感知总线');
 HEALTH.register('autopilot', '成长无感巡检');
@@ -1147,7 +1344,7 @@ const MIJIA = createMijiaRadarBridge({
 });
 let lastMijiaSig = '';
 async function pollMijiaAndBroadcast(forceEmit = false) {
-  const r = await MIJIA.pollNow().catch((e) => {
+  const r = await MIJIA.pollNow({ force: forceEmit }).catch((e) => {
     HEALTH.recordError('mijia', e, '米家存在雷达');
     return { ok: false, error: e.message || String(e) };
   });
@@ -1187,18 +1384,52 @@ const OBSIDIAN = createObsidianBridge({
 OBSIDIAN.startWatcher();
 
 // StudyGuard 4.0 自主进化核心引擎（LLM+TS 策略自学习 + 生活事件记忆 + 客观 Reward 自动结算）
-let lastAutoEvoTriggerAt = 0;
+function runAutoExperiment(trigger) {
+  try {
+    const readyAt = EVOLUTION.autoExperimentReadyAt();
+    if (readyAt !== null && Date.now() < readyAt) return;
+    const wSt = WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {};
+    const vitalState = (wSt.hostVitalState && (wSt.hostVitalState.code || wSt.hostVitalState.state)) || 'steady';
+    const pick = EVOLUTION.selectAction({ vitalState, trigger, recordEpisode: true, requireBaseline: true });
+    if (pick?.ok && pick.episodeId && !pick.isControl && pick.selected && pick.selected.id !== 'silent_observe') {
+      let reason = 'dispatch_failed';
+      try {
+        const ice = AI_AUTOPILOT.getCache().icebreaker;
+        const tip = pick.selected.id === 'icebreaker_2m' && ice && ice.microStep
+          ? `${ice.nudge} ▶ ${ice.microStep}`
+          : `${pick.selected.name}：${pick.selected.desc}`;
+        const result = emitSystemPulse('evolution_nudge', `🧬 自主策略触发 [${pick.contextKey}] · ${tip}`, { priority: 'low', episodeId: pick.episodeId });
+        reason = result.dispatchAccepted === true ? 'dispatch_accepted'
+          : ['no_receiver', 'dispatch_failed'].includes(result.reason) ? result.reason : 'attention_veto';
+      } finally {
+        EVOLUTION.recordDelivery({ episodeId: pick.episodeId, delivered: reason === 'dispatch_accepted',
+          reason, nowMs: Date.now() });
+      }
+    }
+  } catch (err) { HEALTH.recordError('evolution', err, '自主进化实验'); }
+}
+let entertainmentSec = 0;
+function observeBrowserEntertainment(page, app) {
+  if (page?.fresh && page.ageSec >= 0 && page.visible && page.tier === 'entertain' && page.browser === norm(app)) {
+    runAutoExperiment('browser');
+  }
+}
+let lastDesktopSample = 0;
+function todayGuidance(watch) {
+  const today = todayStr();
+  return dailyGuidance({ today, window: ARCHIVE.recentWindow(today), days: ARCHIVE.enabled() ? ARCHIVE.days() : {},
+    mobile: MOBILE.status(), watch, pageAt: readPage()?.at, valid: VALIDT.summary(),
+    due: GROWTH.getCapabilitySummary().dueCheckCount, lift: EVOLUTION.computeCausalLift().overall });
+}
 const EVOLUTION = createEvolutionEngine({
   dataDir: DATA_DIR,
   GROWTH,
-  getStudySecToday: () => {
-    try {
-      const vt = VALIDT && typeof VALIDT.summary === 'function' ? VALIDT.summary() : null;
-      if (vt && Number.isFinite(Number(vt.validMinutes))) return Math.round(Number(vt.validMinutes) * 60);
-    } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-    const qSum = QUOTA2 && typeof QUOTA2.summary === 'function' ? QUOTA2.summary() : null;
-    return Math.round(Number((qSum && qSum.earnedMin) || 0) * 30);
-  },
+  // Only exact baselines; endpoints may prove a threshold from closed buckets.
+  // Pause is missing evidence. Faults must reach the scheduling boundary.
+  getStudySecAt: (asOfMs, startedAtMs = asOfMs) => readPauseUntil(true) > Date.now()
+    ? null : VALIDT.studySecAt(asOfMs, startedAtMs, INTERVAL + 5000),
+  getStudyObservationAt: (asOfMs, startedAtMs) => readPauseUntil(true) > Date.now()
+    ? null : VALIDT.studyObservationAt(asOfMs, startedAtMs, INTERVAL + 5000),
   emitSystemPulse,
 });
 const COMPANION = createCompanionEngine({
@@ -1211,6 +1442,34 @@ const COMPANION = createCompanionEngine({
   EVOLUTION,
   aiCall: async (messages, { cloudConsent = false } = {}) => {
     const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
+    if (canRoute(cloudChat.status(), 'modules') || CLI_AGENTS.canRoute(CLI_AGENTS.status(), 'modules')) {
+      const t0 = Date.now();
+      try {
+        const out = await AI_DISPATCH.dispatch(messages, {
+          scope: 'modules',
+          localCfg: mcfg,
+          localOpts: { maxTokens: 600, temperature: 0.5, timeoutMs: Math.max(35000, Number(mcfg?.timeoutMs) || 35000), priority: 'interactive' },
+          useChatText: true,
+        });
+        if (typeof EVAL_ENGINE !== 'undefined') {
+          try {
+            EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: out.model, local: out.local, latencyMs: Date.now() - t0, ok: true });
+          } catch (evalErr) {
+            log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
+          }
+        }
+        return { text: out.text, model: out.model, local: out.local };
+      } catch (err) {
+        if (typeof EVAL_ENGINE !== 'undefined') {
+          try {
+            EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: cloudChat.status().model || mcfg?.model || '', local: false, latencyMs: Date.now() - t0, ok: false });
+          } catch (evalErr) {
+            log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
+          }
+        }
+        throw err;
+      }
+    }
     if (!mcfg || !mcfg.baseUrl || !mcfg.model) return null;
     const isLocal = isLocalModelConfig(mcfg);
     if (!isLocal && !mcfg.apiKey && mcfg.protocol !== 'ollama') return null;
@@ -1223,7 +1482,11 @@ const COMPANION = createCompanionEngine({
     try {
       const out = await chatText(mcfg, messages, { maxTokens: 600, temperature: 0.5, timeoutMs: Math.max(35000, Number(mcfg.timeoutMs) || 35000), priority: 'interactive' });
       if (typeof EVAL_ENGINE !== 'undefined') {
-        EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: (out && out.model) || mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: true });
+        try {
+          EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: (out && out.model) || mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: true });
+        } catch (evalErr) {
+          log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
+        }
       }
       return {
         text: out && typeof out.text === 'string' ? out.text : '',
@@ -1232,7 +1495,11 @@ const COMPANION = createCompanionEngine({
       };
     } catch (err) {
       if (typeof EVAL_ENGINE !== 'undefined') {
-        EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: false });
+        try {
+          EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: false });
+        } catch (evalErr) {
+          log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
+        }
       }
       throw err;
     }
@@ -1249,7 +1516,7 @@ async function embedMemoryText(text) {
   if (!mcfg || !mcfg.local || !mcfg.baseUrl || !mcfg.model) return null;
   try {
     const res = await generateEmbedding(mcfg, text, { timeoutMs: 8000 });
-    return res && res.ok && Array.isArray(res.embedding) && res.embedding.length ? res.embedding : null;
+    return res && res.ok && Array.isArray(res.vector) && res.vector.length ? res.vector : null;
   } catch (err) {
     log('EMBED-WARN', '', (err && err.message) || String(err));
     return null;
@@ -1258,14 +1525,40 @@ async function embedMemoryText(text) {
 setInterval(() => {
   try {
     const r = EVOLUTION.settlePendingEpisodes();
-    if (r && r.settled > 0) HEALTH.recordOk('evolution', `已客观结算 ${r.settled} 条策略反馈`, '4.0 自主进化引擎');
+    if (r.settled > 0) HEALTH.recordOk('evolution', `训练 ${r.settled - r.neutral} 回合 · 未训练 ${r.neutral} 回合`, '4.0 自主进化引擎');
   } catch (e) {
     HEALTH.recordError('evolution', e, '4.0 自主进化引擎');
   }
-}, 60 * 1000).unref();
+}, 10 * 1000).unref();
+
+const archiveModel = () => resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {}));
+function startArchive() {
+  setTimeout(archiveTick, 3000).unref();
+  setInterval(archiveTick, 15 * 60_000).unref();
+}
+async function archiveTick() {
+  try {
+    if (!ARCHIVE.enabled()) return ARCHIVE.refresh();
+    const { validSec, restCount, resting } = VALIDT.summary();
+    ARCHIVE.sample('pc', Date.now(), { validSec, restCount, resting });
+    ARCHIVE.refresh();
+    const period = ARCHIVE.pending(todayStr());
+    if (period && GROWTH.getProfile().rules?.autopilot !== false && !ARCHIVE.busy()) {
+      await ARCHIVE.analyze(period, archiveModel());
+    }
+    HEALTH.recordOk('archive', '已归档', '长期行为档案');
+  } catch (error) {
+    ARCHIVE.recordError(error);
+    HEALTH.recordError('archive', error, '长期行为档案');
+  }
+}
+
+const LOCAL_AI_RUNTIME = createLocalAiRuntime({ dataDir: DATA_DIR });
 
 // StudyGuard 3.1 本地 AI 全自动无感托管引擎（串行防并发、后台自动补齐播报/跨界顿悟/破冰/盲区/草稿/奇遇/语义链/自主调参）
 const AI_AUTOPILOT = createAiAutopilot({
+  cloudChat,
+  cliAgents: CLI_AGENTS,
   dataDir: DATA_DIR,
   getAiModelCfg: () => resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {})),
   GROWTH,
@@ -1275,6 +1568,9 @@ const AI_AUTOPILOT = createAiAutopilot({
   HEALTH,
   EVOLUTION,
   PROACTIVE,
+  PROJECTS,
+  VALIDT,
+  currentStudyPage,
   stateDb: STATE_DB,
   emitSystemPulse,
   log,
@@ -1322,6 +1618,7 @@ function recordAttentionTier(tier, urlStr = '') {
   }
   if (lastAttentionTier && lastAttentionTier !== t) {
     ATTENTION_LOG.push({ at: now, from: lastAttentionTier, to: t });
+    ARCHIVE.sample('switch', now, { from: lastAttentionTier, to: t });
     while (ATTENTION_LOG.length && ATTENTION_LOG[0].at < cutoff) ATTENTION_LOG.shift();
   }
   lastAttentionTier = t;
@@ -1330,8 +1627,11 @@ function getAttentionCoherence() {
   const now = Date.now();
   const cutoff = now - 30 * 60_000;
   while (ATTENTION_LOG.length && ATTENTION_LOG[0].at < cutoff) ATTENTION_LOG.shift();
-  const switches30m = ATTENTION_LOG.length;
-  const validTodayMin = Math.round(((VALIDT.summary() || {}).validSec || 0) / 60);
+  return attentionSnapshot(now, ATTENTION_LOG.length, (VALIDT.summary() || {}).validSec || 0);
+}
+
+function attentionSnapshot(now, switches30m, validSec) {
+  const validTodayMin = Math.round(validSec / 60);
   const cleanMin = lastDistractionAt > 0 ? Math.round((now - lastDistractionAt) / 60_000) : validTodayMin;
   const score = Math.max(20, Math.min(100, 100 - switches30m * 16));
   if (switches30m >= 4) {
@@ -1404,9 +1704,13 @@ const MOBILE = createMobileSync({
   log: (...a) => log(...a),
 });
 
-const readPauseUntil = () => {
-  const u = readJson(UNLOCK_PATH, {});
-  return u.until ? new Date(u.until).getTime() : 0;
+const readPauseUntil = (strict = false) => {
+  const u = readJson(UNLOCK_PATH, {}, strict);
+  const until = u.until ? new Date(u.until).getTime() : 0;
+  if (strict && u.until != null && (typeof u.until !== 'string' || !u.until || !Number.isFinite(until))) {
+    throw new Error('invalid pause timestamp');
+  }
+  return until;
 };
 const readFocusUntil = () => {
   const u = readJson(FOCUS_PATH, {});
@@ -1426,7 +1730,13 @@ function readPageDb() {
 function withFreshness(rec) {
   if (!rec || !rec.at) return null;
   const ageMs = Date.now() - new Date(rec.at).getTime();
-  return { ...rec, ageSec: Math.round(ageMs / 1000), fresh: ageMs < (Number(PAGE.staleSec) || 150) * 1000 };
+  return { ...rec, ageSec: Math.round(ageMs / 1000), fresh: ageMs >= 0 && ageMs < (Number(PAGE.staleSec) || 150) * 1000 };
+}
+
+function readCurrentPages() {
+  const { byApp } = readPageDb();
+  return { enabled: PAGE.enabled !== false, byApp: Object.fromEntries(
+    Object.entries(byApp).map(([app, rec]) => [app, withFreshness(rec)])) };
 }
 
 // 传进程名：只看这个浏览器自己的记录。不传：返回最近的一条
@@ -1513,12 +1823,13 @@ async function handlePage(body) {
     reasons: (r.reasons || []).slice(0, 6),
     ms: r.ms,
     cached: !!r.cached,
+    visible: body.visible !== false,
     browser: norm(body.browser || 'default'),
     at: new Date().toISOString(),
   };
   const db = readPageDb();
   db.byApp[rec.browser] = rec;
-  try { writeFileSync(PAGE_STATE_PATH, JSON.stringify(db, null, 2)); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+  writeFileSync(PAGE_STATE_PATH, JSON.stringify(db, null, 2));
 
   const key = rec.host + '|' + rec.tier;
   if (key !== lastPageKey) {
@@ -1694,7 +2005,7 @@ function setTaskPlan(body = {}) {
   const raw = Array.isArray(body.items) ? body.items.slice(0, 20) : [];
   const today = todayStr();
   const cur = readTasks();
-  const baselineMin = studyEvidence().totalMin;
+  const baseline = studyEvidence();
   const base = mode === 'append' && cur.date === today ? cur.items.slice() : [];
 
   let added = 0;
@@ -1702,7 +2013,9 @@ function setTaskPlan(body = {}) {
     const it = normTaskItem(r);
     if (!it) continue;
     if (it.src === 'agent' || !it.src) it.src = 'agent';
-    it.baselineMin = baselineMin;
+    it.baselineMin = baseline.totalMin;
+    it.baselineValidMin = baseline.realMin;
+    it.dailyRole = '';
     if (base.some((x) => x.text === it.text)) continue;   // 同一条不重复派
     base.push(it);
     added += 1;
@@ -2331,14 +2644,16 @@ function syncTasks(body = {}, opts = {}) {
   // 只报数字的老调用方依然可用，清单沿用上一次的
   let items = prev.items;
   if (Array.isArray(body.items)) {
-    const evidenceMin = studyEvidence().totalMin;
+    const evidence = studyEvidence();
     items = body.items.map(normTaskItem).filter(Boolean).slice(0, 20);
     // 完成状态只认后端记过的。页面报上来的 done 一律不信 ——
     // 否则改一下 localStorage 就能给自己刷满完成，规则当场作废。
     // trust 只能由进程内部传（判定/结算走的就是这条路），HTTP 入口拿不到
     for (const it of items) {
-      const old = prev.items.find((x) => x.id === it.id);
-      it.baselineMin = old && prev.date === today ? old.baselineMin : evidenceMin;
+      const old = prev.date === today && prev.items.find((x) => x.id === it.id);
+      it.baselineMin = old ? old.baselineMin : evidence.totalMin;
+      it.baselineValidMin = old ? old.baselineValidMin : evidence.realMin;
+      if (!opts.trust) it.dailyRole = old ? old.dailyRole : '';
       if (opts.trust) {
         // 内部判定已经算好的结果，别抹掉，只补章节绑定
         if (old) {
@@ -2563,7 +2878,11 @@ function rollDay(prevState) {
     taskMiss = Math.round((undone + rej * (t2.allowReject ? Number(t2.rejectPenalty) || 1 / 3 : 1)) * 10) / 10;
   }
 
-  if (taskMiss > 0 && !freeDay) {
+  const noPunishRule = (() => {
+    try { return (GROWTH.getProfile().rules || {}).punishMode === 'none'; } catch { return false; }
+  })();
+
+  if (taskMiss > 0 && !freeDay && !noPunishRule) {
     const punishCfg = {
       ...DEFAULT_SYS,
       punish: [
@@ -2607,6 +2926,7 @@ function rollDay(prevState) {
   }
 
   if (freeDay) taskPunish = '免罚日生效，今天不罚';
+  else if (noPunishRule && taskMiss > 0) taskPunish = '已启用零惩罚模式，不扣历史额度';
   todayTaskPenaltyMin = taskPenalty;
   if (taskPenalty > 0) {
     quotaAudit('penalty', -taskPenalty, taskPunish, { date: prevDate || '' });
@@ -2776,7 +3096,7 @@ function addStudy(minutes, note = '', source = 'manual') {
   study.minutes += m;
   study.earnedMin += earn;
   study.sessions.push({
-    at: new Date().toISOString(), minutes: m, earnMin: earn,
+    at: new Date().toISOString(), minutes: m, earnMin: earn, source,
     note: String(note || '').slice(0, 60), streak: study.streak,
   });
 
@@ -3480,8 +3800,10 @@ function installMcp(key, port) {
 
 const EXT_SRC = path.join(DIR, 'extension');
 const EXT_APPDATA = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-const EXT_DIR = path.join(EXT_APPDATA, 'study-guard', 'extension');
-const EXT_FILES = ['manifest.json', 'bg.js', 'cs.js', 'popup.html', 'popup.js', 'README.md'];
+const EXT_DIR = process.env.GUARD_DATA_DIR && path.resolve(DATA_DIR) !== path.resolve(EXT_APPDATA, 'study-guard', 'data')
+  ? path.join(DATA_DIR, 'extension')
+  : path.join(EXT_APPDATA, 'study-guard', 'extension');
+const EXT_FILES = ['manifest.json', 'bg.js', 'cs.js', 'popup.html', 'popup.js'];
 let EXT_PING = null;
 
 function extBrowsers() {
@@ -3980,9 +4302,21 @@ async function notifierTick(force = false, wait = false) {
   const qe = Number(N.quietEnd ?? 7);
   const quiet = qs > qe ? (h >= qs || h < qe) : (h >= qs && h < qe);
   if (quiet && !force) return [];
+  // Force is a deliberate manual request. For automatic candidates the check
+  // before inference is only an optimization; the final gate decides again.
+  const initial = force ? null : decisionSettings(STATE_DB, process.env);
+  const inboxContext = () => {
+    const settings = decisionSettings(STATE_DB, process.env);
+    if (!settings.ok || settings.revision !== initial.revision || settings.previewEnabled !== initial.previewEnabled ||
+        SYS.enabled === false || SYS.notify?.enabled === false) return { disabled: true };
+    if (!settings.previewEnabled) return {};
+    try { return { attentionCoherence: getAttentionCoherence() }; }
+    catch { return { unavailable: true }; }
+  };
+  if (!force && !PROACTIVE.gateInbox('notifier', inboxContext()).delivered) return [];
 
   const today = todayStr();
-  const s = sysLoad();
+  let s = sysLoad();
   sysSettleBoost(s);
   const st = readState();
   const study = readStudy();
@@ -4004,11 +4338,33 @@ async function notifierTick(force = false, wait = false) {
   const B = SYS.brain || DEFAULT_BRAIN;
 
   // 纯规则模式：没开人格层就完全按旧逻辑走
+  let committed = false;
+  const deliverCandidate = (candidate, message) => {
+    if (force) return pushMsg(s, message);
+    if (committed) return null;
+    let item = null;
+    const result = PROACTIVE.gateInbox(candidate?.key || 'idle', inboxContext(), () => {
+      // An asynchronous model response may have raced a different inbox writer.
+      const latest = sysLoad();
+      const next = pushMsg(latest, message);
+      if (!next) return 'duplicate';
+      sysSettleBoost(latest);
+      pruneSeen(latest);
+      if (sysSave(latest) !== true) return false;
+      committed = true;
+      s = latest;
+      item = next;
+      return true;
+    });
+    if (result.dispatchAccepted && result.countable) recordDailyEmission(STATE_DB, process.env);
+    return item;
+  };
+
   const emitFallback = (pool) => {
     const list = (pool || fresh).slice(0, 1);   // 一轮只说一条，避免一次弹五个气泡
     let last = null;
     for (const c of list) {
-      const m = pushMsg(s, {
+      const m = deliverCandidate(c, {
         kind: 'sys',
         tone: c.fallback.tone,
         title: c.fallback.title,
@@ -4023,8 +4379,7 @@ async function notifierTick(force = false, wait = false) {
 
   if (B.enabled === false) {
     emitFallback(fresh);
-    pruneSeen(s);
-    sysSave(s);
+    if (force) { pruneSeen(s); sysSave(s); }
     return s.inbox.filter((x) => Number(x.id) > before);
   }
 
@@ -4091,7 +4446,7 @@ async function notifierTick(force = false, wait = false) {
 
       brainHourCount += 1;
       const picked = pool.find((c) => c.key === (r.item.pick || '')) || pool[0];
-      const m = pushMsg(s, {
+      const m = deliverCandidate(picked, {
         kind: 'sys',
         tone: r.item.tone || 'info',
         title: r.item.title,
@@ -4100,19 +4455,18 @@ async function notifierTick(force = false, wait = false) {
       });
       if (m) {
         lastSpokeAt = Date.now();
-        log('BRAIN-SAY', r.item.title,
+        log('BRAIN-SAY', '',
           `${r.persona || B.persona}｜${r.ms}ms｜${r.model || ''}${r.retried ? '｜重写一次' : ''}`);
       } else {
         // 命中去重：这件事刚才说过了，标记已被占用，避免下一轮重复问模型
-        log('BRAIN-DUP', r.item.title, '同一件事已经说过');
+        log('BRAIN-DUP', '', '同一件事已经说过');
       }
     } catch (e) {
       log('BRAIN-ERR', '', String((e && e.message) || e));
       emitFallback(pool);
     } finally {
       brainBusy = false;
-      pruneSeen(s);
-      sysSave(s);
+      if (force) { pruneSeen(s); sysSave(s); }
     }
   })();
 
@@ -4740,6 +5094,7 @@ async function snapshot() {
 // 两轮之间按过键，这个数会掉下来；一直没动就一路上涨。比模拟鼠标可靠。
 let lastIdleMs = -1;
 let lastQ2Flush = 0;
+let lastStudyTelemetry = { learning: false, source: 'none', fgApp: '', updatedAt: 0 };
 function detectInput(snap) {
   const idle = Math.max(0, Number(snap && snap.idleMs) || 0);
   let has = false;
@@ -4755,12 +5110,15 @@ let validSettling = false;
 function settleValidStudy(force = false) {
   if (validSettling) return null;
   const sum = VALIDT.summary();
-  if (sum.pendingSec < (force ? 60 : 300)) return null;
+  const openBucketActiveSec = force && typeof VALIDT.state === 'function'
+    ? Number((VALIDT.state()?.bucket || {}).activeSec) || 0
+    : 0;
+  if (sum.pendingSec < (force ? 60 : 300) && !(force && openBucketActiveSec >= 30)) return null;
   validSettling = true;
   try {
-    const sec = VALIDT.settle();
+    const sec = VALIDT.settle({ forceClose: force, wholeMinutes: true });
     if (sec <= 0) return null;
-    const min = Math.max(1, Math.round(sec / 60));
+    const min = sec / 60;
     const r = addStudy(min, '有效分钟自动结算', 'auto');
     log('VALID-SETTLE', '', `有效 ${Math.round(sec / 60 * 10) / 10} 分 → 兑换 +${r.earnedNow || 0} 分｜本月剩 ${QUOTA2.remainMin()} 分`);
     return r;
@@ -4815,6 +5173,11 @@ async function quotaScan(report = false) {
       // 同步进月度池：池里的 used 实时累加，跨天时就不用再汇总一次
       QUOTA2.consumeSec(dt * mult);
       dirty = true;
+      const nowPub = Date.now();
+      if (nowPub - (globalThis.__sgLastQuotaPublishMs || 0) >= 15_000) {
+        globalThis.__sgLastQuotaPublishMs = nowPub;
+        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
+      }
     }
     // 娱乐/游戏各自单独记「今天在双倍档待了多久」，播报规则要用。
     // 浏览器娱乐页和本地游戏分开统计，界面上才能说清是哪种在烧额度。
@@ -4834,31 +5197,61 @@ async function quotaScan(report = false) {
   }
 
   // ---- 有效分钟：v2 的兑换来源 ----
-  // 「在学」= 学习页在前台，或专注模式且没有违规进程；
+  // 「在学」= 学习页在前台、专注会话/专注模式（无计费分心进程）、或前台学习/开发/阅读应用；
   // 若已接入本地视觉感知/毫米波在座雷达且确认宿主在座、无违规娱乐进程、未刷手机，支持「纸质书/手写演算」离线在座有效续计。
+  const chargeable = counting.filter((r) => weightOf(r) > 0);
+  if (paused || dt <= 0 || now - lastDesktopSample > INTERVAL + 5000) entertainmentSec = 0;
+  lastDesktopSample = now;
   if (dt > 0 && !paused) {
-    const cpg = readPage();
-    const onStudyPage = !!cpg && cpg.tier === 'study' && cpg.fresh;
-    const focusStudy = focused && counting.length === 0;
+    const foreground = snap.rows.find(row => row.fg);
+    const cpg = foreground && isBrowserProc(foreground.name, PAGE) ? readPage(foreground.name) : null;
+    const activeSessionNow = GROWTH.loadQuests().activeSession || null;
     const fusedNow = SENSOR_BUS.fuse();
     const hasPhysicalSensor = fusedNow.presence.sources.some((id) => id !== 'pc-os');
-    const physicalDeskStudy = hasPhysicalSensor
-      && fusedNow.presence.present === true
-      && counting.length === 0
-      && (fusedNow.mobileEntertainSec || 0) === 0
-      && (onStudyPage || focusStudy || !!(GROWTH.loadQuests().activeSession));
-    const learning = ((onStudyPage || focusStudy) && !idle) || physicalDeskStudy;
-
+    const studyCtx = evaluateStudyContext({
+      rows: snap.rows,
+      chargeable,
+      page: cpg,
+      cliFocused: focused,
+      activeSession: activeSessionNow,
+      idle,
+      hasPhysicalSensor,
+      physicalPresent: fusedNow.presence.present === true,
+      mobileEntertainSec: fusedNow.mobileEntertainSec || 0,
+      studyApps: Array.isArray(STUDY.apps) ? STUDY.apps : null,
+      nowMs: now,
+    });
+    const { learning, pageActive, physicalDeskStudy } = studyCtx;
+    lastStudyTelemetry = {
+      learning,
+      source: studyCtx.source || 'none',
+      fgApp: studyCtx.fgApp || '',
+      updatedAt: now,
+    };
     const hasInput = detectInput(snap) || physicalDeskStudy;
-    const pageActive = (!!cpg && cpg.fresh && cpg.visible !== false) || physicalDeskStudy;
 
     if (learning) {
       st.studyRealSec = (Number(st.studyRealSec) || 0) + dt;
       writeState(st);
     }
 
-    VALIDT.tick({ dtSec: dt, hasInput, pageActive, learning });
+    VALIDT.tick({ dtSec: dt, hasInput, pageActive, learning, maxGapMs: INTERVAL + 5000 });
+    if (!learning && !focused && !developerPaused && !idle && !activeSessionNow && !activeMobileFocus(now)) {
+      observeBrowserEntertainment(cpg, foreground?.name);
+    }
     if (learning) settleValidStudy(false);
+    else if (VALIDT.summary().pendingSec >= 60) settleValidStudy(true);
+    entertainmentSec = !learning && !focused && !developerPaused && !idle && counting.some(row => row.fg && isChargeGame(row))
+      ? entertainmentSec + dt : 0;
+    if (entertainmentSec >= 180) {
+      entertainmentSec = 0;
+      try {
+        if (STATE_DB.getJson('desktop-experiments', false) === true && ARCHIVE.enabled() &&
+            GROWTH.getProfile().rules?.autopilot !== false && !activeMobileFocus(now) &&
+            !attentionVeto(attentionBudget(readAttentionPolicy(STATE_DB, now), PROACTIVE.attentionUsage(now), now),
+              decisionContext(now, { reminder: true }))) runAutoExperiment('desktop');
+      } catch (error) { HEALTH.recordError('evolution', error, '桌面干预'); }
+    }
   }
 
   const remain = totalSec - st.usedSec;
@@ -4883,7 +5276,6 @@ async function quotaScan(report = false) {
   const constraintLevel = (() => {
     try { return (GROWTH.getProfile().rules || {}).constraintLevel || 'balanced'; } catch { return 'balanced'; }
   })();
-  const chargeable = counting.filter((r) => weightOf(r) > 0);
   if (remain <= 0 && chargeable.length) {
     if (constraintLevel === 'gentle') {
       try {
@@ -5468,6 +5860,313 @@ function agentGuard(req, res) {
   return true;
 }
 
+// One synchronous, veto-only policy for the existing desktop intervention
+// gateway. It must never become another scheduler or decide a task is complete.
+function allowDirectionDraft() {
+  const now = Date.now();
+  const attention = readAttentionPolicy(STATE_DB, now);
+  const context = decisionContext(now, {reminder:true});
+  return !attention.unavailable && attention.workMode !== 'working' &&
+    !context.quiet && !context.paused && !context.focused &&
+    !activeMobileFocus(now) && PROACTIVE.getQuietStats().restDayDate !== todayStr(now);
+}
+
+function decisionContext(nowMs, context = {}) {
+  const notify = SYS.notify || {};
+  const from = Number(notify.quietStart ?? 23);
+  const to = Number(notify.quietEnd ?? 7);
+  const h = new Date(nowMs).getHours();
+  const quiet = SYS.enabled === false || notify.enabled === false ||
+    ![from, to].every(n => Number.isInteger(n) && n >= 0 && n < 24) ||
+    (from > to ? h >= from || h < to : h >= from && h < to);
+  const strict = !!(context.reminder || context.inbox);
+  const valid = readJson(VALID_PATH, null, strict);
+  const quests = 'activeSession' in context ? null
+    : readJson(path.join(DATA_DIR, 'quests.json'), { main: [] }, strict);
+  if (strict && ((quests && !Array.isArray(quests.main)) ||
+      (valid && (!Number.isFinite(valid.restUntil) || valid.restUntil < 0)))) {
+    throw new Error('invalid attention context');
+  }
+  const active = context.activeSession || quests?.activeSession;
+  return {
+    quiet, paused: readPauseUntil() > nowMs || !!cfg.developer?.quotaPaused || valid?.restUntil > nowMs,
+    focused: !!active || readFocusUntil() > nowMs || context.attentionCoherence?.status === 'deep',
+  };
+}
+
+function pulseAttentionGuard(usage, nowMs, context) {
+  const settings = decisionSettings(STATE_DB, process.env);
+  if (!settings.ok) return { veto: 'unavailable' };
+  if (!settings.previewEnabled) return null;
+  const attention = attentionBudget(readAttentionPolicy(STATE_DB, nowMs), usage, nowMs);
+  const veto = attentionVeto(attention, decisionContext(nowMs, context));
+  return { veto: veto || (context.hasReceiver === false ? 'no_receiver' : null) };
+}
+
+// Routes authenticate the pairing group. No credential or claim travels into logs.
+function mobileAttention(action, body, binding) {
+  const mode = action === 'mode';
+  try {
+    const nowMs = Date.now();
+    const settings = decisionSettings(STATE_DB, process.env);
+    const policy = settings.previewEnabled && readAttentionPolicy(STATE_DB, nowMs);
+    if (!settings.ok || policy?.unavailable) throw new Error('unavailable');
+    if (!policy?.mobileOptIn) return mode ? 'legacy' : { ok: false, error: 'denied' };
+    if (mode) return 'shared';
+    const result = PROACTIVE.mobilePermit(action, body, binding, {
+      nowMs, attentionCoherence: action === 'claim' ? getAttentionCoherence() : null,
+    });
+    if (result.status === 'channel_accepted') recordDailyEmission(STATE_DB, process.env, nowMs);
+    return result;
+  } catch { return mode ? 'silent' : { ok: false, error: 'unavailable' }; }
+}
+
+function currentReview(results) {
+  const nowMs = Date.now();
+  const attention = attentionBudget(readAttentionPolicy(STATE_DB, nowMs), PROACTIVE.attentionUsage(nowMs), nowMs);
+  attention.watchOptIn = cfg?.personalState?.watchOptIn === true;
+  const review = decisionReview(readDecisionPreview(), attention, results, decisionContext(nowMs));
+  review.dispatch = PROACTIVE.dispatchSnapshot?.() ?? { scope: 'process', receipts: [] };
+  return review;
+}
+
+async function evidenceAction(source, body, reviewOnly = false) {
+  const invalid = { ok: false, error: 'invalid' };
+  if (body?.consent !== true || Array.isArray(body)) return invalid;
+  // Tutor checks per-operation consent and revision before using its
+  // single delayed-transfer slot. Never accept a client-provided clock.
+  if (source === 'tutor') {
+    if (reviewOnly) return invalid;
+    const evidence = ['delayed-evidence', 'delayed-archive', 'delayed-withdraw'].includes(body.action);
+    if (evidence && (body.delayedConsent !== true || body.evidenceConsent !== true)) return invalid;
+    return TUTOR(body, Date.now(), STATE_DB);
+  }
+  if (source === 'recall-comparison') {
+    if (reviewOnly || Object.keys(body).sort().join() !== 'action,consent' || body.action !== 'compare') return invalid;
+    // Read the unmodified snapshot only after explicit consent. Do not call
+    // loadQuests(), which can backfill and write to an older profile.
+    let q;
+    try { q = JSON.parse(readFileSync(path.join(DATA_DIR, 'quests.json'), 'utf8')); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      q = {};
+    }
+    if (!q || typeof q !== 'object' || Array.isArray(q)) throw new Error('invalid recall snapshot');
+    const { recallReviewLogs = [], artifacts = [] } = q;
+    if (!Array.isArray(recallReviewLogs) || recallReviewLogs.length > 1000 ||
+        !Array.isArray(artifacts) || artifacts.length > 500) throw new Error('invalid recall snapshot');
+    return compareFsrs7({
+      recallReviewLogs: recallReviewLogs.map(row => row && ({
+        artifactId: row.artifactId, reviewedAt: row.reviewedAt, rating: row.rating, actual: row.actual,
+        fsrs6Prob: row.fsrs6Prob, shadowProb: row.shadowProb, predictorVersion: row.predictorVersion,
+        elapsedDays: row.elapsedDays,
+      })),
+      artifacts: artifacts.map(card => ({id:card.id, recallCount:card.recallCount, lastRecalledAt:card.lastRecalledAt})),
+    }, Date.now());
+  }
+  if (source === 'receipts') {
+    if (reviewOnly || Object.keys(body).join() !== 'consent') return invalid;
+    let readError;
+    const result = decisionReceipts(STATE_DB, readKnowledgeReceipts, Date.now(), () => {
+      try {
+        return JSON.parse(readFileSync(path.join(DATA_DIR, 'quests.json'), 'utf8')).sessionStarts;
+      } catch (error) {
+        readError = error instanceof SyntaxError ? 'invalid_history' : 'history_unavailable';
+        return null;
+      }
+    });
+    return readError ? { ...result, ok: false, error: readError } : result;
+  }
+  if (source === 'memory') {
+    if (reviewOnly && (body.action !== 'search' || body.includeInferred)) return invalid;
+    const result = temporalMemoryAction(MEMORY_STORE, body);
+    if (!result.ok) return result;
+    // Only explicit review issues edit tokens. Keep lineage, evidence IDs,
+    // old links and internal ranking data out of the search and write replies.
+    if (reviewOnly) return { ok:true, items:result.items.map(({provenance}) => ({provenance})) };
+    const publicSummary = ({id,type,summary,provenance,validFrom,expiresAt,createdAt}) =>
+      ({id,type,summary,provenance,validFrom,expiresAt,createdAt});
+    if (body.action === 'search') return {ok:true,items:result.items.map(publicSummary)};
+    if (body.action === 'remember' || body.action === 'correct') return {ok:true,item:publicSummary(result.item)};
+    return result;
+  }
+  if (source === 'knowledge') {
+    if (reviewOnly && body.action !== 'review') return invalid;
+    const context = { nowMs: Date.now(), combined: reviewOnly };
+    // Only the validated graph can request references. Do not use loadQuests:
+    // it can repair state, and an unreadable store is not a missing artifact.
+    if (body.useArtifacts === true) context.readArtifacts = ids => {
+      const linked = new Set(ids);
+      if (!linked.size) return [];
+      const { artifacts } = JSON.parse(readFileSync(path.join(DATA_DIR, 'quests.json'), 'utf8'));
+      if (!Array.isArray(artifacts) || artifacts.length > 500) throw new Error('unavailable');
+      const rows = [];
+      const seen = new Set();
+      for (const row of artifacts) {
+        if (!linked.has(row?.id)) continue;
+        const { id, status, ts, nextRecallAt, delayedChecks = [] } = row;
+        if (seen.has(id) || !status || typeof status !== 'string') throw new Error('unavailable');
+        seen.add(id);
+        if (status !== 'verified') continue;
+        if (!Array.isArray(delayedChecks) || typeof ts !== 'string' || !Number.isFinite(Date.parse(ts)) ||
+            (nextRecallAt && (typeof nextRecallAt !== 'string' || !Number.isFinite(Date.parse(nextRecallAt))))) {
+          throw new Error('unavailable');
+        }
+        const checks = delayedChecks.map(({ intervalDay, dueAt, checkedAt, passed, status, assistanceLevel }) => {
+          if (![1, 7, 30].includes(intervalDay) || !Number.isFinite(Date.parse(dueAt)) ||
+              (status !== 'pending' && (typeof passed !== 'boolean' ||
+                status !== (passed ? 'passed' : 'retry') || !Number.isFinite(Date.parse(checkedAt))))) {
+            throw new Error('unavailable');
+          }
+          return { intervalDay, dueAt, checkedAt, passed, status, assistanceLevel };
+        });
+        rows.push({ id, status, ts, nextRecallAt, delayedChecks: checks });
+      }
+      return rows;
+    };
+    const report = knowledgeAction(STATE_DB, body, context);
+    if (reviewOnly && report.ok && (report.planStale ||
+        Date.parse(report.plan?.dueAt) > context.nowMs || Date.parse(report.proposal?.dueAt) > context.nowMs)) {
+      return { ...report, nextPractice: null };
+    }
+    return report;
+  }
+  if (source === 'twin') {
+    // The combined review is limited to historical output. The voluntary
+    // completion ledger is a separate explicit decision, even for list.
+    if (reviewOnly && Object.keys(body).some(key => !['consent', 'minutes'].includes(key))) return invalid;
+    // A general completion opt-in is not permission to disclose, store or
+    // erase effort. The engine validates the narrow action-specific schema.
+    if (('effort' in body || 'effortConsent' in body || body.action === 'completion-clear-effort') &&
+        body.effortConsent !== true) return invalid;
+    return twinAction(STATE_DB, body, Date.now());
+  }
+  // This endpoint (also used in combined review) accepts enums only.
+  if (source === 'multimodal') return multimodalAction(body);
+  if (!reviewOnly && source === 'multimodal-image') {
+    const image = body.image;
+    if (!image || body.manual !== true || body.sensitive !== false || body.context !== 'unknown' ||
+        ('domRole' in body && body.domRole !== 'unknown') || image.consent !== true ||
+        image.ocrConsent !== true || typeof image.visionConsent !== 'boolean') return invalid;
+    return multimodalPreview(body, () => {
+      // The OCR stage may have taken time. Recheck the local switch before
+      // consulting model settings; never downgrade an OCR-only request.
+      if (!image.visionConsent || !decisionSettings(STATE_DB, process.env).previewEnabled) return null;
+      return resolveT2(modelCfgOf(PAGE, cfg?.brain || {}));
+    });
+  }
+  if (source === 'personal-state') {
+    if (body.mode === 'device' && cfg?.personalState?.watchOptIn !== true) {
+      return { ok: false, error: 'watch_not_authorized' };
+    }
+    const context = decisionContext(Date.now());
+    const mode = readAttentionPolicy(STATE_DB).workMode;
+    return personalStateAction(body, {
+      readWatch: () => WATCH.status(), watchOptIn: cfg?.personalState?.watchOptIn === true,
+      work: mode === 'unknown' ? undefined : mode === 'working',
+      quiet: context.quiet || context.paused || context.focused,
+    });
+  }
+  if (source === 'review' && !reviewOnly) {
+    if (Object.keys(body).length !== 2 || !body.sources || typeof body.sources !== 'object') return invalid;
+    const entries = Object.entries(body.sources);
+    if (!entries.length || entries.some(([key, request]) =>
+      !['memory', 'knowledge', 'multimodal', 'personal-state', 'twin'].includes(key) || request?.consent !== true)) return invalid;
+    const results = {};
+    for (const [key, request] of entries) {
+      try { results[key] = await evidenceAction(key, request, true); }
+      catch { results[key] = { ok: false, error: 'unavailable' }; }
+    }
+    return currentReview(results);
+  }
+  return invalid;
+}
+
+// A navigation recheck must not invoke dashboard synchronization, quest
+// migrations, valid-time rollover, or pruning of the live attention log.
+function readDecisionPreview(dash, snapshot) {
+  const settings = decisionSettings(STATE_DB, process.env);
+  if (settings.ok && !settings.previewEnabled) return undefined;
+  return decisionShadow('1', () => {
+    const nowMs = Date.now();
+    const attention = readAttentionPolicy(STATE_DB, nowMs);
+    if (!settings.ok || attention.unavailable) throw new Error('decision settings unavailable');
+    if (!dash) {
+      const optional = (file, fallback) => {
+        try { return JSON.parse(readFileSync(file, 'utf8')); }
+        catch (error) {
+          if (error.code === 'ENOENT') return fallback;
+          throw error;
+        }
+      };
+      const quests = snapshot || optional(path.join(DATA_DIR, 'quests.json'), { main: [] });
+      const profile = optional(path.join(DATA_DIR, 'profile.json'), {});
+      const valid = optional(VALID_PATH, null);
+      if (!Array.isArray(quests.main)) throw new Error('invalid quests snapshot');
+      if (valid?.restUntil > nowMs) return { nowMs, dash: {}, system: SYS, paused: true };
+      const seconds = valid && valid.day === todayStr(nowMs) ? valid.settledSec + valid.pendingSec : 0;
+      if (!Number.isFinite(seconds) || seconds < 0 || !profile) throw new Error('invalid preview context');
+      const switches = ATTENTION_LOG.filter(item => item.at >= nowMs - 30 * 60_000).length;
+      dash = {
+        quests: { main: quests.main }, activeSession: quests.activeSession, profile,
+        attentionCoherence: attentionSnapshot(nowMs, switches, Math.round(seconds)),
+      };
+    }
+    return {
+      nowMs, dash, system: SYS,
+      working: ({ working: true, off_work: false })[attention.workMode],
+      savedKey: STATE_DB.getJson('decision-preview-key-v1', null),
+      paused: readPauseUntil() > nowMs || !!cfg.developer?.quotaPaused,
+      focused: readFocusUntil() > nowMs,
+      project: PROJECTS.getActiveResumeContext(),
+      arbitrate: PROACTIVE.arbitrateIntervention,
+    };
+  });
+}
+
+// Private target resolution: never serialize the target into a queue response.
+function readTimerCandidate(snapshot) {
+  let q = snapshot;
+  if (!q) {
+    try { q = JSON.parse(readFileSync(path.join(DATA_DIR, 'quests.json'), 'utf8')); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      q = { main: [] };
+    }
+  }
+  if (!Array.isArray(q.main)) throw new Error('invalid quests snapshot');
+  if (q.activeSession) return { active: true };
+  const settings = decisionSettings(STATE_DB, process.env);
+  if (!settings.ok) return { reason: 'unavailable' };
+  if (!settings.startEnabled) return {};
+  const current = readDecisionPreview(undefined, q);
+  const task = q.main?.[current?.mainIndex];
+  if (current?.action !== 'preview_resume_main' || current.executable !== false ||
+      !task || task.resumeTarget || task.status !== 'active' || task.doneToday ||
+      q.main.filter(row => row?.id === task.id).length !== 1) return current || {};
+  return { ...current, startAllowed: true, target: task.id };
+}
+
+function startConfirmedTimer(target, previewId, decisionClaimId) {
+  const valid = VALIDT.summary();
+  if (!valid || valid.resting || !Number.isFinite(valid.validSec)) return null;
+  const result = GROWTH.startSession(target, {
+    validSec: valid.validSec, durationMin: 5, decisionClaimId,
+    decisionCheck: q => {
+      const fresh = readTimerCandidate(q);
+      return fresh.startAllowed && fresh.target === target && fresh.previewId === previewId &&
+        fresh.expiresAtMs > Date.now();
+    },
+  });
+  if (!result.ok || !result.session?.sessionId) return null;
+  const {activeSession: actual, sessionStarts} = JSON.parse(readFileSync(path.join(DATA_DIR, 'quests.json'), 'utf8'));
+  if (!actual?.decisionTimerOnly || actual.sessionId !== result.session.sessionId ||
+      actual.questId !== target || actual.estMin !== 5 ||
+      Date.parse(actual.endAt) - Date.parse(actual.startedAt) !== 300000) return null;
+  const at = verifiedTimerStart(decisionClaimId, sessionStarts, actual.sessionId);
+  return at === Date.parse(actual.startedAt) ? at : null;
+}
+
 function startUi(port) {
   ensureExtFiles(port);
   if (!process._sgUnhandledBound) {
@@ -5532,6 +6231,7 @@ function startUi(port) {
       url === '/api/devices/ingest' ||
       url === '/api/mobile/lan-sync' ||
       url === '/api/mobile/jitai-policy' ||
+      (req.method === 'POST' && ['/api/mobile/attention/claim', '/api/mobile/attention/ack'].includes(url)) ||
       url === '/api/ai/vision-note' ||
       url === '/api/ai/icebreaker'
     ) && tokenOk(req, AGENT.lanToken);
@@ -5550,6 +6250,9 @@ function startUi(port) {
       return res.end();
     }
 
+    if (url === '/api/growth-h1-lan') return await growthLan(req,res,{port,isLoopback,readBody});
+    if (url === '/api/growth-continuation') return await growthH1(req,res,{port,isLoopback,readBody});
+    if (url === '/api/shared-tasks') return await sharedTasksHttp(req,res,{port,isLoopback,readBody});
     if (url === '/api/snapshot') {
       const data = await uiSnapshot();
       res.writeHead(data ? 200 : 500, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -5584,6 +6287,77 @@ function startUi(port) {
       return res.end(JSON.stringify(r));
     }
 
+    if (url === '/api/ai/cloud-chat') {
+      const headers = {...cors,'Cache-Control':'no-store'};
+      if (!isLoopback || !originOk(req,port) || !['127.0.0.1:'+port,'localhost:'+port].includes(req.headers.host)) {
+        return sendJson(res,403,{ok:false,error:'只接受本机调用'},headers);
+      }
+      try {
+        if (req.method === 'GET') return sendJson(res,200,cloudChat.status(),headers);
+        if (req.method !== 'POST' || !req.headers.origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) {
+          return sendJson(res,403,{ok:false,error:'请从本机设置面板操作'},headers);
+        }
+        const result = await cloudChat.run(await readBody(req,96000));
+        return sendJson(res,200,result,headers);
+      } catch (err) {
+        const invalid = err instanceof CloudInputError;
+        const error = invalid ? err.message : err.name === 'TimeoutError' ? '云端请求超时' : '云端设置或连接失败，请检查服务和本机密钥存储';
+        return sendJson(res,invalid ? 400 : 502,{ok:false,error},headers);
+      }
+    }
+
+    if (url === '/api/ai/cli-agents' || url.startsWith('/api/ai/cli-agents?')) {
+      const headers = { ...cors, 'Cache-Control': 'no-store' };
+      if (!isLoopback || !originOk(req, port) || !['127.0.0.1:' + port, 'localhost:' + port].includes(req.headers.host)) {
+        return sendJson(res, 403, { ok: false, error: '只接受本机调用' }, headers);
+      }
+      try {
+        if (req.method === 'GET') {
+          const parsedUrl = new URL(req.url, 'http://127.0.0.1');
+          const refresh = parsedUrl.searchParams.get('refresh') === '1';
+          return sendJson(res, 200, CLI_AGENTS.status({ refresh }), headers);
+        }
+        if (req.method !== 'POST' || !req.headers.origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) {
+          return sendJson(res, 403, { ok: false, error: '请从本机设置面板操作' }, headers);
+        }
+        const result = await CLI_AGENTS.run(await readBody(req, 64000));
+        return sendJson(res, 200, result, headers);
+      } catch (err) {
+        const invalid = err instanceof CliAgentInputError;
+        return sendJson(res, invalid ? 400 : 502, { ok: false, error: err.message || '本机 Agent 操作失败' }, headers);
+      }
+    }
+
+    if (url === '/api/behavior') {
+      const headers = { ...cors, 'Cache-Control': 'no-store' };
+      if (!isLoopback || !originOk(req, port)) return sendJson(res, 403, { error: '只接受本机调用' }, headers);
+      if (req.method === 'POST') {
+        const body = await readBody(req, 4096);
+        if (!body || !['analyze','remember','pause','resume','clear','desktop-on','desktop-off'].includes(body.action))
+          return sendJson(res, 400, { error: '未知归档操作' }, headers);
+        if (body.action === 'desktop-on' || body.action === 'desktop-off') {
+          STATE_DB.setJson('desktop-experiments', body.action === 'desktop-on');
+          entertainmentSec = 0;
+        } else if (body.action === 'analyze') {
+          try {
+            await ARCHIVE.analyze(body.period, archiveModel());
+          } catch (error) {
+            return sendJson(res, 422, { error: error.message }, headers);
+          }
+        } else if (body.action === 'remember') {
+          if (typeof body.summary !== 'string' || !body.summary.trim() || body.summary.length > 320)
+            return sendJson(res, 400, { error: '请输入 1 至 320 字的行为规律' }, headers);
+          const result = ARCHIVE.remember(MEMORY_STORE, body.period, body.summary);
+          if (!result.ok) return sendJson(res, 400, { error: result.reason || result.error }, headers);
+        } else {
+          ARCHIVE.control(body.action);
+          if (body.action === 'clear') STATE_DB.deleteKey('desktop-experiments');
+        }
+      } else if (req.method !== 'GET') return sendJson(res, 405, { error: '方法错误' }, headers);
+      ARCHIVE.refresh();
+      return sendJson(res, 200, { ok: true, ...ARCHIVE.view(MEMORY_STORE),
+        desktopExperiments: STATE_DB.getJson('desktop-experiments', false) === true, guidance: todayGuidance(WATCH.status()) }, headers);
+    }
     if (url === '/api/quota/audit' && req.method === 'GET') {
       const u = new URL(req.url, 'http://127.0.0.1');
       const limit = Number(u.searchParams.get('limit')) || 60;
@@ -5755,24 +6529,264 @@ function startUi(port) {
       return res.end('asset not found');
     }
 
+    if ((url === '/api/growth/decision-review' && req.method === 'GET') ||
+        ((url === '/api/growth/decision-attention' || url.startsWith('/api/growth/decision-evidence/')) && req.method === 'POST')) {
+      const headers = { ...cors, 'Cache-Control': 'no-store' };
+      const host = req.headers.host;
+      const deny = () => sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
+      if (!isLoopback || !['127.0.0.1:' + port, 'localhost:' + port].includes(host) ||
+          !originOk(req, port) || ((req.method === 'POST' || req.headers.origin) && req.headers.origin !== 'http://' + host) ||
+          !decisionSettings(STATE_DB, process.env).previewEnabled) return deny();
+      const invalid = () => sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
+      const source = url.slice('/api/growth/decision-evidence/'.length);
+      // Revoking and re-enabling while an old tab streams a mutation does
+      // not authorize that request. Review can also contain a memory search.
+      const checkRevision = ['tutor','memory','review'].includes(source);
+      const initialRevision = checkRevision ? decisionSettings(STATE_DB, process.env).revision : null;
+      let body;
+      if (req.method === 'POST') {
+        if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return invalid();
+        const limit = ['receipts', 'recall-comparison'].includes(source) ? 128 : ['tutor', 'twin'].includes(source) ? 1024 :
+          source === 'memory' ? 16 * 1024 : source === 'multimodal' ? 512 : source === 'multimodal-image' ? 150 * 1024 : 512 * 1024;
+        if (Number(req.headers['content-length']) > limit) return invalid();
+        try { body = await readBody(req, limit); }
+        catch { return invalid(); }
+        const current = decisionSettings(STATE_DB, process.env);
+        if (!current.previewEnabled || (checkRevision && current.revision !== initialRevision)) return deny();
+      }
+      try {
+        let result;
+        if (req.method === 'GET') result = currentReview();
+        else if (url === '/api/growth/decision-attention') {
+          result = updateAttentionPolicy(body, STATE_DB);
+          if (result.ok && body.mobileOptIn === false) PROACTIVE.clearMobilePermit?.();
+          if (result.ok) result = currentReview();
+        } else result = await evidenceAction(source, body);
+        if (!decisionSettings(STATE_DB, process.env).previewEnabled) return deny();
+        if (result.ok) return sendJson(res, 200, result, headers);
+        if (result.error === 'conflict') return sendJson(res, 409, { ok: false, error: 'conflict' }, headers);
+        if (result.error === 'invalid') return invalid();
+        if (source === 'personal-state' && body?.mode === 'device') {
+          const availability = watchAvailability(result);
+          if (availability) return sendJson(res, 503, { ok: false, error: 'unavailable', availability }, headers);
+        }
+      } catch {
+        // Never echo a user note, sensor reading, or model/transport exception.
+      }
+      return sendJson(res, 503, { ok: false, error: 'unavailable' }, headers);
+    }
+
+    if (url === '/api/growth/decision-settings' && (req.method === 'GET' || req.method === 'POST')) {
+      const headers = { ...cors, 'Cache-Control': 'no-store' };
+      const host = req.headers.host;
+      if (!isLoopback || !['127.0.0.1:' + port, 'localhost:' + port].includes(host) ||
+          !originOk(req, port) ||
+          ((req.method === 'POST' || req.headers.origin) && req.headers.origin !== 'http://' + host)) {
+        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
+      }
+      if (req.method === 'GET') {
+        const settings = decisionSettings(STATE_DB, process.env);
+        return sendJson(res, settings.ok ? 200 : 503, settings, headers);
+      }
+      if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+        return sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
+      }
+      let body;
+      try { body = await readBody(req, 512); }
+      catch { return sendJson(res, 400, { ok: false, error: 'invalid' }, headers); }
+      const result = updateDecisionSettings(body, STATE_DB, process.env);
+      if (result.body.ok && !result.body.previewEnabled) {
+        PROACTIVE.clearDispatch?.();
+        TUTOR.clear();
+      }
+      return sendJson(res, result.status, result.body, headers);
+    }
+
+    if (url === '/api/growth/decision-preview' && req.method === 'GET') {
+      const preview = readDecisionPreview();
+      const unavailable = preview?.reason === 'unavailable';
+      res.writeHead(unavailable ? 503 : 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...cors });
+      return res.end(JSON.stringify(unavailable ? { ok: false, error: 'unavailable' } : { ok: true, decisionShadow: preview }));
+    }
+
+    if (url === '/api/growth/decision-feedback' && req.method === 'POST') {
+      const headers = { ...cors, 'Cache-Control': 'no-store' };
+      if (!isLoopback || !req.headers.origin || !originOk(req, port) ||
+          req.headers.origin !== 'http://' + req.headers.host) {
+        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
+      }
+      if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+        return sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
+      }
+      let feedback;
+      try { feedback = await readBody(req, 512); }
+      catch { return sendJson(res, 400, { ok: false, error: 'invalid' }, headers); }
+      const settings = decisionSettings(STATE_DB, process.env);
+      if (!settings.ok) return sendJson(res, 503, { ok: false, error: 'unavailable' }, headers);
+      if (!settings.previewEnabled) {
+        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
+      }
+      const result = saveDecisionFeedback(feedback, STATE_DB, readDecisionPreview);
+      return sendJson(res, result.status, result.body, headers);
+    }
+
+    if (url === '/api/growth/decision-queue' && (req.method === 'GET' || req.method === 'POST')) {
+      const headers = { ...cors, 'Cache-Control': 'no-store' };
+      const host = req.headers.host;
+      const writing = req.method === 'POST';
+      if (!isLoopback ||
+          !['127.0.0.1:' + port, 'localhost:' + port].includes(host) || !originOk(req, port) ||
+          ((writing || req.headers.origin) && req.headers.origin !== 'http://' + host)) {
+        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
+      }
+      let action = null;
+      if (writing) {
+        if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+          return sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
+        }
+        try { action = await readBody(req, 512); }
+        catch { return sendJson(res, 400, { ok: false, error: 'invalid' }, headers); }
+        if (!action) return sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
+      }
+      const { ok, previewEnabled, startEnabled } = decisionSettings(STATE_DB, process.env);
+      if (!ok) return sendJson(res, 503, { ok: false, error: 'unavailable' }, headers);
+      if (!previewEnabled) return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
+      const result = decisionQueue(action, STATE_DB, startEnabled ? readTimerCandidate : readDecisionPreview);
+      if (result.body.ok) result.body.startEnabled = startEnabled;
+      return sendJson(res, result.status, result.body, headers);
+    }
+
+    if (url === '/api/growth/decision-start' && req.method === 'POST') {
+      const headers = { ...cors, 'Cache-Control': 'no-store' };
+      if (!isLoopback || !req.headers.origin ||
+          !originOk(req, port) || req.headers.origin !== 'http://' + req.headers.host) {
+        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
+      }
+      if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+        return sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
+      }
+      let body;
+      try { body = await readBody(req, 512); }
+      catch { return sendJson(res, 400, { ok: false, error: 'invalid' }, headers); }
+      const settings = decisionSettings(STATE_DB, process.env);
+      if (!settings.ok) return sendJson(res, 503, { ok: false, error: 'unavailable' }, headers);
+      if (!settings.startEnabled) {
+        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
+      }
+      const result = startQueuedTimer(body, STATE_DB, readTimerCandidate, startConfirmedTimer);
+      return sendJson(res, result.status, result.body, headers);
+    }
+
     if (url === '/api/growth/dashboard' && req.method === 'GET') {
       const watchSt = WATCH.status();
       const coh = getAttentionCoherence();
       const dash = GROWTH.getDashboard({
+        studyPage: currentStudyPage(),
         vitalState: watchSt.hostVitalState,
         quotaSummary: QUOTA2.summary(),
         attentionCoherence: coh,
       });
       dash.attentionCoherence = coh;
+      dash.guidance = todayGuidance(watchSt);
+      const shadow = readDecisionPreview(dash);
+      if (shadow) dash.decisionShadow = shadow;
       dash.autopilot = getAutopilotProgress(dash);
+      const validSum = VALIDT.summary() || {};
+      const studyToday = readStudy();
+      const stateToday = readState();
+      const exNow = exchangeRatioNow();
+      const prNow = penaltyRatioNow();
+      const pendingSec = Math.round(Number(validSum.pendingSec) || 0);
+      const liveFresh = Date.now() - (lastStudyTelemetry.updatedAt || 0) <= Math.max(15000, INTERVAL * 3);
+      dash.studyLive = {
+        learning: liveFresh && lastStudyTelemetry.learning,
+        source: liveFresh ? lastStudyTelemetry.source : 'none',
+        fgApp: liveFresh ? lastStudyTelemetry.fgApp : '',
+        todayValidMin: Math.round((Number(validSum.validSec) || 0) / 60),
+        todayEarnedMin: Number(studyToday.earnedMin) || 0,
+        pendingSec,
+        nextSettleInSec: pendingSec >= 300 ? 0 : Math.max(0, 300 - pendingSec),
+        exchangeRatio: prNow.active ? prNow.dropTo : exNow.ratio,
+      };
+      const coinsNow = Number(dash.coins || 0);
+      const affordableItems = (dash.shop || [])
+        .filter((it) => it && Number(it.costCoins) > 0 && coinsNow >= Number(it.costCoins))
+        .sort((a, b) => Number(a.costCoins) - Number(b.costCoins));
+      dash.shopAffordable = affordableItems[0] || null;
+      const questsRaw = GROWTH.loadQuests();
+      const quickUsed = questsRaw.quickRechargeDate === todayStr() ? (Number(questsRaw.quickRechargeCount) || 0) : 0;
+      dash.quickRecharge = {
+        usedToday: quickUsed,
+        remainingToday: Math.max(0, 3 - quickUsed),
+        dailyLimit: 3,
+      };
+      dash.debtStatus = {
+        missDays: Number(studyToday.missDays) || 0,
+        todayTaskPenaltyMin: Number(stateToday.todayTaskPenaltyMin) || 0,
+        penaltyRatioActive: Boolean(prNow.active),
+        freshStartToday: studyToday.freshStartDate === todayStr(),
+        canFreshStart: studyToday.freshStartDate !== todayStr() && (
+          (Number(studyToday.missDays) || 0) >= 2
+          || (Number(stateToday.todayTaskPenaltyMin) || 0) > 0
+          || Boolean(prNow.active)
+          || ((QUOTA2.summary() || {}).remainMin || 0) <= 0
+        ),
+      };
       dash.cameraState = {
         ...CAMERA_STATE,
         fresh: CAMERA_STATE.enabled && (Date.now() - CAMERA_STATE.updatedAt < 30_000),
       };
       dash.deviceMesh = SENSOR_BUS.listDevices();
       dash.mijia = MIJIA.status();
+      dash.mobileFocus = activeMobileFocus(Date.now());
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(dash));
+    }
+
+    if (url === '/api/growth/fresh-start' && req.method === 'POST') {
+      if (!originOk(req, port)) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+        return res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' }));
+      }
+      const today = todayStr();
+      const study = readStudy();
+      if (study.freshStartDate === today) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+        return res.end(JSON.stringify({ ok: true, alreadyDone: true, creditedMin: 0, quota: QUOTA2.summary() }));
+      }
+      const prevMissDays = Number(study.missDays) || 0;
+      study.missDays = 0;
+      study.freshStartDate = today;
+      writeStudy(study);
+      const st = readState();
+      st.todayTaskPenaltyMin = 0;
+      writeState(st);
+      const sys = sysLoad();
+      if (sys.ratioPenalty) {
+        sys.ratioPenalty = null;
+        sysSave(sys);
+      }
+      let creditedMin = 0;
+      const curRemain = (QUOTA2.summary() || {}).remainMin || 0;
+      const seedMin = curRemain < 15 ? Math.max(0, Math.round(15 - curRemain)) : 0;
+      if (seedMin > 0) {
+        creditedMin = QUOTA2.addEarned(seedMin, {
+          eventId: `fresh_start:${today}`,
+          source: 'fresh_start',
+          meta: { prevMissDays },
+        });
+        if (creditedMin > 0) {
+          quotaAudit('fresh_start', creditedMin, `新周期清零起步（清零连续 ${prevMissDays} 天断档惩罚）`, { eventId: `fresh_start:${today}` });
+        }
+      }
+      MOBILE.publishQuota().catch((error) => HEALTH.recordError('mobile', error, '新周期额度发布'));
+      emitSystemPulse(
+        'fresh_start',
+        `🌱 新周期已开启：历史断档惩罚已清零${creditedMin > 0 ? `，赠送 +${creditedMin} 分钟起步自由额度` : ''}，今天轻装上阵！`,
+        { priority: 'high', creditedMin },
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+      return res.end(JSON.stringify({ ok: true, alreadyDone: false, prevMissDays, creditedMin, quota: QUOTA2.summary() }));
     }
 
     if (url === '/api/growth/reset/complete' && req.method === 'POST') {
@@ -5786,7 +6800,7 @@ function startUi(port) {
       ATTENTION_LOG.length = 0;
       lastDistractionAt = 0;
       if (r.ok && r.rewardExp > 0) {
-        MOBILE.publishQuota().catch(() => {});
+        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
         emitSystemPulse('neural_reset', `神经重置完成：注意力残留已清除 · +${r.rewardExp} EXP`);
       }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
@@ -5850,6 +6864,7 @@ function startUi(port) {
       url.startsWith('/api/mobile/lan-') ||
       url === '/api/mobile/complete-pair' ||
       url === '/api/mobile/jitai-policy' ||
+      url === '/api/mobile/attention/claim' || url === '/api/mobile/attention/ack' ||
       url === '/api/mobile/apk-info' ||
       url === '/download/mobile.apk' ||
       url === '/download/watch.apk' ||
@@ -5857,6 +6872,8 @@ function startUi(port) {
       url === '/api/growth/causal-insights'
     ) {
       const handled = await handleIntegrationRoutes(req, res, {
+        mobileAttention, currentStudyPage,
+        onMobileFocus: setMobileFocusLease,
         url,
         port,
         cors,
@@ -5877,6 +6894,7 @@ function startUi(port) {
         WATCH,
         SECRET_STORE,
         AI_AUTOPILOT,
+        LOCAL_AI_RUNTIME,
         EVOLUTION,
         PROACTIVE,
         MEMORY_STORE,
@@ -5884,9 +6902,13 @@ function startUi(port) {
         COMPANION,
         EVAL_ENGINE,
         LEARNING_PATH,
+        readPageDb: readCurrentPages,
         dataDir: DATA_DIR,
         projectRoot: path.resolve(DIR, '..'),
-        getAiModelCfg: () => resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {})),
+        ARCHIVE,
+        getAiModelCfg: archiveModel,
+        aiDispatch: AI_DISPATCH,
+        cloudChat,
         getLearningModels: () => ({
           local: resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {})),
           cloud: cfg && cfg.cloud && cfg.cloud.enabled !== false
@@ -5978,7 +7000,7 @@ function startUi(port) {
       }
       const body = await readBody(req);
       const r = GROWTH.importTemplate(body || {});
-      if (r.ok) MOBILE.publishQuota().catch(() => {});
+      if (r.ok) MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
       res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(r));
     }
@@ -6008,8 +7030,8 @@ function startUi(port) {
         pairUri,
       }));
     }
-    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url.startsWith('/api/memory/') || url.startsWith('/api/projects') || url.startsWith('/api/companion/') || url.startsWith('/api/eval/') || url.startsWith('/api/twin/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, STRENGTH_FRONTIER, MEMORY_STORE, PROJECTS, COMPANION, EVAL_ENGINE, embedText: embedMemoryText, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, log })) return;
-    if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH, MIJIA, MOBILE, LEARNING_PATH, EVOLUTION, SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext, isSubstantiveNote, log })) return;
+    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url.startsWith('/api/memory/') || url.startsWith('/api/projects') || url.startsWith('/api/companion/') || url.startsWith('/api/eval/') || url.startsWith('/api/twin/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, STRENGTH_FRONTIER, MEMORY_STORE, PROJECTS, COMPANION, EVAL_ENGINE, allowDirectionDraft: () => isLoopback && allowDirectionDraft(), embedText: embedMemoryText, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, aiDispatch: AI_DISPATCH, quotaAudit, flushValidStudy: settleValidStudy, log })) return;
+    if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { cloudChat, cliAgents: CLI_AGENTS, aiDispatch: AI_DISPATCH, journal: COPILOT_JOURNAL, pendingActions: COPILOT_PENDING_ACTIONS, MEMORY_STORE, embedText: embedMemoryText, CAMERA_STATE, OBSIDIAN, isLoopback, url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH, MIJIA, MOBILE, LEARNING_PATH, EVOLUTION, SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext, isSubstantiveNote, log })) return;
 
     if (url === '/api/ledger/adjust' && req.method === 'POST') {
       if (!originOk(req, port)) {
@@ -6248,34 +7270,16 @@ function startUi(port) {
       if (body && body.ext) noteExtPing(body.ext);
       const r = await handlePage(body);
       if (r && r.tier) recordAttentionTier(r.tier, body && body.url);
-      // 4.0 全自动神经反射：检测到娱乐分心切屏（15分钟冷却）自动用 Thompson Sampling 选策略并开启 10 分钟客观验收
-      if (r && r.tier === 'entertain' && (Date.now() - lastAutoEvoTriggerAt) > 15 * 60 * 1000) {
-        lastAutoEvoTriggerAt = Date.now();
-        try {
-          const wSt = WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {};
-          const vitalState = (wSt.hostVitalState && wSt.hostVitalState.state) || 'steady';
-          const pick = EVOLUTION.selectAction({ vitalState, recordEpisode: true });
-          if (pick && pick.ok && pick.selected && pick.selected.id !== 'silent_observe') {
-            const ice = AI_AUTOPILOT.getCache().icebreaker;
-            const tip = pick.selected.id === 'icebreaker_2m' && ice && ice.microStep
-              ? `${ice.nudge} ▶ ${ice.microStep}`
-              : `${pick.selected.name}：${pick.selected.desc}`;
-            emitSystemPulse('evolution_nudge', `🧬 自主策略触发 [${pick.contextKey}] · ${tip}`, { priority: 'low', episodeId: pick.episodeId });
-          }
-        } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-      }
+      // 页面可见不代表窗口在前台。由桌面采样确认浏览器与学习状态后再分配实验。
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(r));
     }
 
     if (url === '/api/page/current') {
       const pg = readPage();
-      const db = readPageDb();
-      const byApp = {};
-      for (const [k, v] of Object.entries(db.byApp)) byApp[k] = withFreshness(v);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       const staleFallbackMult = Number(CHARGE.default) || 1;
-      return res.end(JSON.stringify({ ok: true, page: pg, byApp, weights: PAGE.weights, staleFallbackMult, enabled: PAGE.enabled !== false }));
+      return res.end(JSON.stringify({ ok: true, page: pg, ...readCurrentPages(), weights: PAGE.weights, staleFallbackMult }));
     }
 
     if (url === '/api/page/vote' && req.method === 'POST') {
@@ -6722,6 +7726,16 @@ function startUi(port) {
     console.log(`界面已启动：${url}`);
     console.log('按 Ctrl+C 关闭。面板本身不计时（计时由守护循环负责），学习页面通过它的接口换额度。');
     console.log(`外部 agent 接口：GET ${url}api/agent/manifest（token 在 ${path.join(DATA_DIR, 'agent.json')}）`);
+    if (resolveListenHost(cfg) === '0.0.0.0' || (cfg && cfg.network && cfg.network.lanEnabled)) {
+      const mdns = createMdnsAdvertiser({
+        instanceName: `StudyGuard-${os.hostname().slice(0, 20)}`,
+        port,
+        getIpv4: detectBestLanIp,
+        onError: (err) => log('MDNS-WARN', '', (err && err.message) || String(err)),
+      });
+      mdns.start();
+      server.once('close', () => mdns.stop());
+    }
     // 小模型冷启动要十几秒，提前拉起来，别让第一次判定就超时
     if (PAGE.enabled !== false) {
       warmupT2(PAGE)
@@ -6968,6 +7982,7 @@ async function main() {
     const p = val('--ui', 39100);
     const lk = acquireGuardLock(p, 'ui');
     if (!lk.ok) { lk.holder ? reportLocked(lk) : reportLockError(lk); return; }
+    startArchive();
     return startUi(p);
   }
 
@@ -7139,6 +8154,7 @@ async function main() {
   taskDispatchActive = true;
   dispatchTick();
   setInterval(dispatchTick, 15000);
+  startArchive();
 
   if (MODE === 'quota') {
     const st = readState();

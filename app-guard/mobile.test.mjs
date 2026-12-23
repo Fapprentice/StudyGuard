@@ -1,17 +1,122 @@
 import test from 'node:test';
+import { deviceTask, deviceSession } from './growth.mjs';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
+import { tokenOk } from './agent.mjs';
+import { handleIntegrationRoutes, isAllowedLanRequest } from './routes-integration.mjs';
+import { createProactiveEngine } from './proactive-engine.mjs';
+import { openStateDb } from './state-db.mjs';
+import * as decisionTools from './decision-coordinator.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { createMobileSync } from './mobile.mjs';
 import { createQuota2 } from './quota2.mjs';
+
+test('paired mobile attention: policy polling is free, claim and ack are authenticated, scoped and expiring', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-mobile-lease-'));
+  const db = openStateDb(':memory:');
+  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  let now = Date.now();
+  const guard = readFileSync(new URL('./guard.mjs', import.meta.url), 'utf8');
+  const section = (a, b) => guard.slice(guard.indexOf(a), guard.indexOf(b, guard.indexOf(a)));
+  const helpers = section('function readJson(p, def,', 'const WATCH = createWatchSync(') +
+    section('function decisionContext(', 'function currentReview(');
+  const ctx = {
+    ...decisionTools, STATE_DB: db, process: { env: { STUDYGUARD_DECISION_SHADOW: '1' } },
+    SYS: { notify: { quietStart: 0, quietEnd: 0 } }, cfg: {}, path, DATA_DIR: dir,
+    Date: class extends Date { static now() { return now; } },
+    getAttentionCoherence: () => ({ status: 'steady' }), VALID_PATH: 'valid',
+    readPauseUntil: () => 0, readFocusUntil: () => 0,
+    readFileSync: name => name === 'valid' ? '{"restUntil":0}' : '{"main":[]}',
+  };
+  const engine = createProactiveEngine({ dataDir: dir, nowFn: () => new Date(now),
+    attentionGuard: runInNewContext(helpers + '\npulseAttentionGuard', ctx) });
+  const mobileAttention = runInNewContext(helpers + '\nmobileAttention', { ...ctx, PROACTIVE: engine });
+  const agent = { lanToken: 'paired-fixture' };
+  const pickCalls = [];
+  async function route(action, body, opts = {}) {
+    const polling = action === 'policy';
+    const url = '/api/mobile/' + (polling ? 'jitai-policy' : 'attention/' + action);
+    const req = { url, method: polling ? 'GET' : 'POST', headers: {
+      authorization: 'Bearer ' + (opts.token ?? agent.lanToken), host: 'fixture', 'content-type': 'application/json', ...opts.headers,
+    } };
+    let code, result;
+    const res = { writeHead(status, headers) {
+      code = status;
+      if (!polling) assert.equal(headers['Cache-Control'], 'no-store');
+    }, end(raw) { result = JSON.parse(raw); } };
+    assert.equal(isAllowedLanRequest({ url, req, method: req.method, lanToken: agent.lanToken, tokenOk }), !opts.token);
+    await handleIntegrationRoutes(req, res, { url, AGENT: agent, cors: {}, tokenOk, originOk: () => true,
+      mobileAttention, readBody: async (_, max) => { assert.equal(max, 512); return body; },
+      GROWTH: { loadQuests: () => ({}) }, QUOTA2: { summary: () => ({}) },
+      EVOLUTION: { selectAction: args => {
+        pickCalls.push(args); return { ok: true, selected: { id: 'icebreaker_2m' }, isControl: false };
+      } },
+    });
+    return { code, ...result };
+  }
+  const claim = () => ({ nudgeId: 'learning_tip', requestId: randomUUID() });
+  assert.equal((await route('policy')).attentionMode, 'legacy');
+  assert.equal((await route('claim', claim())).code, 403);
+  assert.equal(decisionTools.updateAttentionPolicy({
+    revision: 0, hourlyLimit: 2, cooldownMin: 0, workMode: 'off_work', mobileOptIn: true,
+  }, db).ok, true);
+  now = Date.now(); // The virtual permit clock must not precede the policy commit.
+  for (let i = 0; i < 3; i++) {
+    const policy = await route('policy');
+    assert.equal(policy.attentionMode, 'shared');
+    assert.equal(policy.interventionAllowed, true);
+    assert.equal(policy.claimId, undefined);
+  }
+  const base = claim();
+  assert.equal((await route('claim', base, { token: 'other' })).code, 403);
+  assert.equal((await route('claim', base, { headers: { origin: 'http://localhost' } })).code, 403);
+  assert.equal((await route('claim', base, { headers: { 'content-type': 'text/plain' } })).code, 400);
+  for (const bad of [null, [], { ...base, note: 'private' }, { ...base, nudgeId: 'other' }, { ...base, requestId: 'x' }]) {
+    assert.equal((await route('claim', bad)).code, 400);
+  }
+  assert.equal(engine.attentionUsage(now).reserved, 0);
+  const first = await route('claim', base);
+  assert.equal(first.code, 200);
+  assert.match(first.claimId, /^[a-f0-9]{32}$/);
+  assert.equal(first.ttlMs, 15000);
+  assert.equal((await route('claim', base)).code, 409);
+  assert.equal((await route('claim', claim())).code, 403);
+  assert.equal(engine.attentionUsage(now).used, 0);
+  assert.equal(engine.attentionUsage(now).reserved, 1);
+  const ack = { claimId: first.claimId, displayed: true };
+  assert.equal((await route('ack', ack, { token: 'wrong' })).code, 403);
+  assert.equal((await route('ack', { ...ack, displayed: 1 })).code, 400);
+  assert.equal((await route('ack', { ...ack, comment: 'private' })).code, 400);
+  assert.equal((await route('ack', { ...ack, claimId: '0'.repeat(32) })).code, 410);
+  agent.lanToken = 'rotated-fixture';
+  assert.equal((await route('ack', ack)).code, 410);
+  assert.equal(engine.attentionUsage(now).used, 0);
+  agent.lanToken = 'paired-fixture';
+  now += 15000;
+  assert.equal((await route('ack', ack)).code, 410);
+  const second = await route('claim', claim());
+  assert.equal((await route('ack', { claimId: second.claimId, displayed: false })).status, 'failed');
+  assert.equal(engine.attentionUsage(now).used, 0);
+  const third = await route('claim', claim());
+  const accepted = { claimId: third.claimId, displayed: true };
+  assert.deepEqual(await route('ack', accepted), { code: 200, ok: true, status: 'channel_accepted' });
+  assert.equal((await route('ack', accepted)).code, 410);
+  assert.equal(engine.attentionUsage(now).used, 1);
+  assert.equal(engine.attentionUsage(now).reserved, 0);
+  assert.equal(pickCalls.length, 4);
+  assert.ok(pickCalls.every(opts => opts.recordEpisode === false));
+  assert.doesNotMatch(JSON.stringify(engine.dispatchSnapshot()), /claimId|requestId|fixture|binding/);
+});
 
 function ymd(d = new Date()) {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' +
     String(d.getDate()).padStart(2, '0');
 }
 
-function setup({ onRemoteCommand = null, commands = [], receiptFailures = 0, malformedReceipts = 0 } = {}) {
+function setup({ command404 = false, onRemoteCommand = null, commands = [], receiptFailures = 0, malformedReceipts = 0 } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'studyguard-mobile-'));
   process.env.STUDYGUARD_MOBILE_PC_TOKEN = 'pc-token';
   const config = {
@@ -48,10 +153,19 @@ function setup({ onRemoteCommand = null, commands = [], receiptFailures = 0, mal
   let rows = [];
   let pendingCommands = [...commands];
   let commandPulls = 0;
+  let published = 0;
   const fetchImpl = async (input, options = {}) => {
     const url = new URL(input);
+    if (url.pathname === '/v1/quota') published++;
     if (url.pathname === '/v1/commands') {
+      if (command404) return { ok:false, status:404 };
       commandPulls++;
+      if (config.mobile.timeoutMs === 10 && commandPulls === 1) {
+        await new Promise((resolve,reject) => {
+          const timer = setTimeout(resolve, 500);
+          options.signal.addEventListener('abort', () => { clearTimeout(timer); reject(options.signal.reason); });
+        });
+      }
       const pulledCommands = pendingCommands;
       pendingCommands = [];
       return { ok: true, status: 200, json: async () => ({ ok: true, commands: pulledCommands }) };
@@ -81,6 +195,7 @@ function setup({ onRemoteCommand = null, commands = [], receiptFailures = 0, mal
   });
   return {
     dir, config, quotaState, audits, requests, mobile,
+    get published() { return published; },
     get commandPulls() { return commandPulls; },
     setRows(next) { rows = next; },
     reopen() {
@@ -336,4 +451,68 @@ test('mobile sync keeps receipts pending when relay returns malformed success JS
   } finally {
     t.close();
   }
+});
+
+test('跨端任务按有效计时、学习页、项目接续，拒绝过期和非法计时', () => {
+  const q = { main: [{ id: 'a', title: '已完成', doneToday: true }, { id: 'b', title: '数据库原理', resumeTarget: 'https://study/' }], daily: [] };
+  const project = { projectId: 'p', title: '项目', nextConcreteStep: '写报告' };
+  const page = { url: 'https://study/', title: '课程' };
+  const now = Date.now();
+  assert.equal(deviceTask(q, project, null, now).projectId, 'p');
+  const matched = deviceTask(q, project, page, now);
+  assert.equal(matched.title, '数据库原理');
+  assert.equal(matched.projectId, '');
+  assert.equal(matched.todayQuests[0].done, true);
+  q.activeSession = { questId: 'c', title: '计时', startedAt: new Date(now).toISOString(), endAt: new Date(now + 1000).toISOString(), startResumeTarget: 'private' };
+  const live = deviceTask(q, project, page, now);
+  assert.equal(live.nextConcreteStep, '计时');
+  assert.equal(live.activeSession.startResumeTarget, undefined);
+  assert.equal(deviceTask(q, project, page, now + 1000).title, matched.title);
+  assert.equal(deviceSession(q.activeSession, now - 1), null);
+  assert.equal(deviceSession({ ...q.activeSession, endAt: 'bad' }, now), null);
+  assert.throws(() => deviceSession(q.activeSession, NaN), /invalid session clock/);
+});
+
+test('daily first usage and offline pre-reset backlog', async t => {
+  const f = setup();
+  t.after(() => f.close());
+  const row = (date, foregroundSec, lastEventAt) => ({date, package:'fun', foregroundSec, lastEventAt});
+  f.setRows([row(ymd(new Date(Date.now()-86400000)), 100)]);
+  await f.mobile.sync();
+  f.setRows([row(ymd(),3600)]);
+  assert.equal((await f.mobile.sync()).deficitSec,3600);
+  f.quotaState.usedMobileSec = 0;
+  f.mobile.resetAccounting();
+  f.setRows([row(ymd(),3600,'2000-01-01T00:00:00Z')]);
+  await f.mobile.sync();
+  f.setRows([{...row(ymd(),3600), uploadedAt:'2000-01-01T00:00:00Z'}]);
+  assert.equal((await f.mobile.sync()).deficitSec,0);
+  f.setRows([row(ymd(),3800,new Date().toISOString())]);
+  assert.equal((await f.reopen().sync()).deficitSec,0);
+  f.setRows([row(ymd(),3810,new Date().toISOString())]);
+  assert.equal((await f.mobile.sync()).deficitSec,10);
+});
+test('legacy relay command 404 leaves usage and quota independent', async t => {
+  const f = setup({command404:true,onRemoteCommand:()=>assert.fail('no commands')});
+  t.after(()=>f.close());
+  const r = await f.mobile.sync();
+  assert.equal(r.ok,false);
+  assert.equal(r.usageSynced,true);
+  assert.equal(f.published,1);
+  const status = f.reopen().status();
+  assert.equal(status.commandError,'relay commands HTTP 404');
+  assert.equal(status.lastError,'');
+  assert.equal(status.quotaError,'');
+});
+
+test('command timeout releases sync lock', async t => {
+  const f = setup({onRemoteCommand:()=>({ok:true})});
+  t.after(() => f.close());
+  f.config.mobile.timeoutMs = -1;
+  assert.equal((await f.mobile.sync()).msg,'invalid mobile timeoutMs');
+  f.config.mobile.timeoutMs = 10;
+  assert.match((await f.mobile.sync()).msg,/timeout/i);
+  assert.equal(f.published,1);
+  assert.match(f.mobile.status().commandError,/timeout/i);
+  assert.equal((await f.mobile.sync()).ok,true);
 });

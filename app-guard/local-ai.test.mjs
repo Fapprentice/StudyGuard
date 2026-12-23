@@ -15,6 +15,7 @@ import {
   proposeAdaptiveTuning,
   suggestSemanticLinks,
   summarizeLocalChangeTrace,
+  transcribeLocalAudio,
 } from './local-ai.mjs';
 
 test('generateFeynmanQuiz parses structured question and checkpoints', async () => {
@@ -249,4 +250,33 @@ test('local-ai v3.1 phase-2 engines: diff-trace, explain-selection, semantic-lin
   });
   assert.equal(tune.ok, true);
   assert.equal(tune.recommendedFlowMin, 30);
+});
+
+test('transcribeLocalAudio posts multipart form data to local OpenAI-compatible ASR endpoint', async () => {
+  let seenUrl = '';
+  let seenMethod = '';
+  const audioB64 = `data:audio/webm;base64,${Buffer.from('fake-webm-audio').toString('base64')}`;
+  const res = await transcribeLocalAudio(
+    { asrBaseUrl: 'http://127.0.0.1:8000/v1', asrModel: 'sensevoice-small' },
+    { audioBase64: audioB64, language: 'zh', prompt: '费曼复述' },
+    {
+      fetchFn: async (url, opts) => {
+        seenUrl = url;
+        seenMethod = opts.method;
+        assert.ok(opts.body instanceof FormData);
+        assert.equal(opts.body.get('model'), 'sensevoice-small');
+        assert.equal(opts.body.get('language'), 'zh');
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ text: '  这周有点感冒，先开启温柔保护  ' }),
+        };
+      },
+    },
+  );
+  assert.equal(seenUrl, 'http://127.0.0.1:8000/v1/audio/transcriptions');
+  assert.equal(seenMethod, 'POST');
+  assert.equal(res.ok, true);
+  assert.equal(res.text, '这周有点感冒，先开启温柔保护');
+  assert.equal(res.model, 'sensevoice-small');
 });

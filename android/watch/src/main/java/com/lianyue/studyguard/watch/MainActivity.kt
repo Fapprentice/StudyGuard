@@ -27,6 +27,9 @@ import java.util.Locale
 import kotlin.math.abs
 
 // StudyGuard 3.0 手表端：三页可滑动圆屏卡片（额度页 / 下一步页 / 宿主状态页）
+internal fun watchTimerActive(start: Long, end: Long, now: Long): Boolean =
+    start > 0 && start <= now && now < end
+
 class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var ring: QuotaRingView
@@ -44,7 +47,6 @@ class MainActivity : Activity() {
     // 实时推进倒计时状态
     private data class ActiveSession(
         val title: String,
-        val estMin: Int,
         val startedAtMs: Long,
         val endAtMs: Long,
     )
@@ -60,7 +62,7 @@ class MainActivity : Activity() {
         override fun run() {
             if (activeSession != null) {
                 renderPrimaryDisplay()
-                handler.postDelayed(this, 1000)
+                if (activeSession != null) handler.postDelayed(this, 1000)
             }
         }
     }
@@ -159,6 +161,8 @@ class MainActivity : Activity() {
         if (!isDebuggable) return
         var changed = false
         intent.getStringExtra("relay")?.takeIf { it.startsWith("https://") }?.let { prefs.relayUrl = it; changed = true }
+        intent.getStringExtra("lanUrl")?.takeIf { it.startsWith("http://") || it.startsWith("https://") }?.let { prefs.lanUrl = it; changed = true }
+        intent.getStringExtra("lanToken")?.let { prefs.lanToken = it; changed = true }
         intent.getStringExtra("device")?.let { prefs.deviceId = it; changed = true }
         intent.getStringExtra("token")?.let { prefs.token = it; changed = true }
         if (intent.hasExtra("enabled")) {
@@ -173,7 +177,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildUi(): View {
-        val root = FrameLayout(this).apply { setBackgroundColor(BG) }
+        val root = FrameLayout(this).apply { background = auroraSky() }
         ring = QuotaRingView(this)
         root.addView(ring, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -305,7 +309,7 @@ class MainActivity : Activity() {
         }
         box.addView(vitalSecondaryText)
 
-        vitalTimeText = label("测量时间：—", 8f, DIM, mono()).apply {
+        vitalTimeText = label("暂无记录", 8f, MUTED, mono()).apply {
             setPadding(0, 0, 0, dp(8))
         }
         box.addView(vitalTimeText)
@@ -316,7 +320,16 @@ class MainActivity : Activity() {
     }
 
     private fun showPage(index: Int) {
+        val previous = flipper.displayedChild
         flipper.displayedChild = index
+        if (previous != index && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            flipper.currentView.apply {
+                animate().cancel()
+                alpha = 0.58f
+                translationX = if ((previous + 1) % flipper.childCount == index) dp(9).toFloat() else -dp(9).toFloat()
+                animate().alpha(1f).translationX(0f).setDuration(180L).start()
+            }
+        }
         dotsText.text = when (index) {
             0 -> "●  ○  ○"
             1 -> "○  ●  ○"
@@ -350,7 +363,7 @@ class MainActivity : Activity() {
                 if (primary) INK else HAIR,
                 1.2f
             )
-            stateListAnimator = null
+            enablePressFeedback()
             elevation = 0f
             setOnClickListener { onClick() }
         }
@@ -363,15 +376,17 @@ class MainActivity : Activity() {
                 applyQuota(JSONObject(prefs.lastQuotaJson))
                 hasQuota = true
             }
-        } catch (_: Exception) {
+        } catch (e: org.json.JSONException) {
+            android.util.Log.w("SGWatch", "Invalid quota cache", e)
         }
         try {
             if (prefs.lastHealthJson.isNotBlank()) {
                 val root = JSONObject(prefs.lastHealthJson)
-                applyHealth(root.optJSONObject("metrics"), root.optString("capturedAt", ""))
+                applyHealth(root.getJSONObject("metrics"), root.optJSONObject("metricTimes"))
                 hasHealth = true
             }
-        } catch (_: Exception) {
+        } catch (e: org.json.JSONException) {
+            android.util.Log.w("SGWatch", "Invalid health cache", e)
         }
         if (!hasQuota) {
             hasCachedQuota = false
@@ -382,7 +397,7 @@ class MainActivity : Activity() {
             vitalStateText.text = "状态 · 等待数据"
             vitalPrimaryText.text = "心率 —  ·  睡眠 —"
             vitalSecondaryText.text = "压力 —  ·  血氧 —"
-            vitalTimeText.text = "测量时间：—"
+            vitalTimeText.text = "暂无记录"
         }
         updateFooter()
     }
@@ -398,9 +413,8 @@ class MainActivity : Activity() {
         activeSession = if (sessObj != null && sessObj.optString("title", "").isNotBlank()) {
             val startMs = parseIsoMs(sessObj.optString("startedAt", ""))
             val endMs = parseIsoMs(sessObj.optString("endAt", ""))
-            val estMin = sessObj.optInt("estMin", 25).coerceAtLeast(1)
-            if (startMs > 0L && endMs > startMs) {
-                ActiveSession(sessObj.optString("title", ""), estMin, startMs, endMs)
+            if (watchTimerActive(startMs, endMs, System.currentTimeMillis())) {
+                ActiveSession(sessObj.optString("title", ""), startMs, endMs)
             } else null
         } else null
 
@@ -439,16 +453,16 @@ class MainActivity : Activity() {
                 ))
             }
         }
+        val flowRecMin = q.optInt("flowRecMin", 25)
         val nextTitle = q.optString("nextQuestTitle", "")
         if (nextTitle.isNotBlank()) {
-            list.add(WatchQuestItem(
-                kindLabel = "◈ 今日主线",
+            list.add(0, WatchQuestItem(
+                kindLabel = if (activeSession != null) "◈ 正在推进" else "◈ 建议接续",
                 title = nextTitle,
-                sub = "完成后同步结算预算"
+                sub = if (activeSession != null) "进度由电脑确认" else "建议 $flowRecMin 分钟"
             ))
         }
         val flowLabel = q.optString("flowLabel", "")
-        val flowRecMin = q.optInt("flowRecMin", 25)
         val ultradianAlert = q.optBoolean("ultradianAlert", false)
         val goldenSlot = q.optString("goldenSlotLabel", "")
         val readinessScore = q.optInt("readinessScore", -1)
@@ -478,6 +492,7 @@ class MainActivity : Activity() {
                 sub = "推荐 ${flowRecMin} 分$dopaPart${if (goldenSlot.isNotBlank()) " · $goldenSlot" else ""}"
             ))
         }
+        if (questItems.firstOrNull()?.title != list.firstOrNull()?.title) questIndex = 0
         questItems = list
         if (questIndex >= questItems.size) questIndex = 0
         renderWatchQuest()
@@ -487,7 +502,8 @@ class MainActivity : Activity() {
         if (iso.isBlank()) return 0L
         return try {
             java.time.Instant.parse(iso).toEpochMilli()
-        } catch (_: Exception) {
+        } catch (e: java.time.DateTimeException) {
+            android.util.Log.w("SGWatch", "Invalid timer timestamp", e)
             0L
         }
     }
@@ -497,25 +513,23 @@ class MainActivity : Activity() {
         if (sess != null) {
             val now = System.currentTimeMillis()
             val totalSec = ((sess.endAtMs - sess.startedAtMs) / 1000L).coerceAtLeast(1L)
-            val diffSec = (sess.endAtMs - now) / 1000L
+            val diffSec = (sess.endAtMs - now + 999L) / 1000L
             remainText.textSize = 38f
-            if (diffSec >= 0L) {
+            if (watchTimerActive(sess.startedAtMs, sess.endAtMs, now)) {
                 val m = diffSec / 60L
                 val s = diffSec % 60L
                 remainText.text = String.format(Locale.US, "%02d:%02d", m, s)
                 unitText.text = "推进倒计时"
                 ring.setValues(diffSec.toDouble(), totalSec.toDouble())
             } else {
-                if (vibratedEndAtMs != sess.endAtMs) {
+                activeSession = null
+                if (now - sess.endAtMs in 0L..3000L && vibratedEndAtMs != sess.endAtMs) {
                     vibratedEndAtMs = sess.endAtMs
                     vibrateGentle()
                 }
-                val over = -diffSec
-                val m = over / 60L
-                val s = over % 60L
-                remainText.text = String.format(Locale.US, "+%02d:%02d", m, s)
-                unitText.text = "已达标 · 继续冲刺"
-                ring.setValues(1.0, 1.0)
+                remainText.text = "00:00"
+                unitText.text = "计时结束 · 待电脑确认"
+                ring.setValues(0.0, 1.0)
             }
             monthText.text = sess.title
             syncButton.text = "刷新状态"
@@ -550,7 +564,7 @@ class MainActivity : Activity() {
         nextSubText.text = if (questItems.size > 1) "${cur.sub} · 点切换" else cur.sub
     }
 
-    private fun applyHealth(m: JSONObject?, capturedAt: String) {
+    private fun applyHealth(m: JSONObject?, times: JSONObject?) {
         if (m == null) return
         val hr = intOrNull(m, "hr")
         val spo2 = intOrNull(m, "spo2")
@@ -560,27 +574,23 @@ class MainActivity : Activity() {
             sleep.optDouble("hours")
         } else null
 
-        val hrStr = hr?.toString() ?: "—"
-        val sleepStr = sleepHours?.let { String.format(Locale.US, "%.1fh", it) } ?: "—"
-        val stressStr = if (stress != null && stress > 0) stress.toString() else "—"
-        val spo2Str = spo2?.let { "$it%" } ?: "—"
+        val visible = buildSet {
+            if (hr != null && hr > 0) add("hr")
+            if (stress != null && stress > 0) add("stress")
+            if (spo2 != null && spo2 > 0) add("spo2")
+            if (sleepHours != null) add("sleep")
+        }
+        val status = WatchDisplayTime.status(visible, visible.associateWith { times?.opt(it) }, System.currentTimeMillis())
+        val hrStr = status.show("hr", hr?.takeIf { it > 0 }?.toString())
+        val sleepStr = status.show("sleep", sleepHours?.let { String.format(Locale.US, "%.1fh", it) })
+        val stressStr = status.show("stress", stress?.takeIf { it > 0 }?.toString())
+        val spo2Str = status.show("spo2", spo2?.takeIf { it > 0 }?.let { "$it%" })
 
         vitalPrimaryText.text = "心率 $hrStr  ·  睡眠 $sleepStr"
         vitalSecondaryText.text = "压力 $stressStr  ·  血氧 $spo2Str"
-        vitalTimeText.text = if (capturedAt.length >= 16) {
-            "测量时间：${capturedAt.substring(11, 16)}（仅供参考）"
-        } else {
-            "测量时间：最近缓存（仅供参考）"
-        }
-
-        vitalStateText.text = when {
-            sleepHours != null && sleepHours < 6.0 -> "精力偏低 · 睡眠不足"
-            stress != null && stress >= 60 -> "压力偏高 · 建议休整"
-            hr != null && hr >= 100 -> "心率偏高 · 注意放松"
-            sleepHours != null && sleepHours >= 7.0 && (stress == null || stress < 45) -> "状态充沛 · 适合攻坚"
-            hr != null || spo2 != null || sleepHours != null -> "状态平稳"
-            else -> "状态 · 等待数据"
-        }
+        vitalTimeText.text = status.legend
+        // Cached or untimed observations cannot describe the wearer's current state.
+        vitalStateText.text = if (visible.isEmpty()) "状态 · 等待数据" else "手表记录 · 非实时"
     }
 
     private fun intOrNull(o: JSONObject, key: String): Int? =
@@ -592,12 +602,12 @@ class MainActivity : Activity() {
             statusText.text = "$network · 未配置（滑到第2页点设置）"
             return
         }
-        val time = if (prefs.lastSyncAt > 0) {
-            SimpleDateFormat("HH:mm", Locale.US).format(Date(prefs.lastSyncAt))
+        val time = if (prefs.lastUploadAt > 0) {
+            "上传 " + SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(prefs.lastUploadAt))
         } else {
             ""
         }
-        statusText.text = listOf(network, prefs.lastStatus, time)
+        statusText.text = listOf(prefs.scheduleError, network, prefs.lastStatus, time)
             .filter { it.isNotBlank() }
             .joinToString(" · ")
             .ifBlank { "未同步" }
@@ -661,7 +671,8 @@ class MainActivity : Activity() {
             val v = getSystemService(android.os.Vibrator::class.java) ?: return
             if (!v.hasVibrator()) return
             v.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 120, 100, 180), -1))
-        } catch (_: Exception) {
+        } catch (e: SecurityException) {
+            android.util.Log.w("SGWatch", "Vibration denied", e)
         }
     }
 

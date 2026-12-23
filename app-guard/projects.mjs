@@ -1,12 +1,36 @@
 // StudyGuard 4.4 · 现实世界项目制成长引擎
 // 串联跨周/跨月长期项目、阶段里程碑、卡点续接上下文与可展示作品集。
 
-import { randomUUID } from 'node:crypto';
+import { logicProjectPlan, DELIVERY_VERSION, deliverySample, compareDelivery } from './ui-modules/potential-trials.mjs';
+import { randomUUID, createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const PROJECT_STATUSES = Object.freeze(['active', 'paused', 'shipped', 'archived']);
 const STATUS_SET = new Set(PROJECT_STATUSES);
+
+
+// Only user-reported work, never an artifact or a capability proof. Keep the
+// private note out of project objects consumed by lists, exports and AI prompts.
+function reviewGuide(ref) {
+  if (ref === 'express-guide:v1:practice' || ref === 'express-guide:v1:transfer') return {
+    checks: [
+      ['说明了读者目前的状态', '先补一句现在发生了什么，不要把“待处理”写成“已成功”。'],
+      ['写清了下一步动作和必要条件', '补上操作条件和具体动作，例如“联网后点重试”。'],
+      ['按文字复走，核对了可见的成功标志', '在模拟场景中复走一遍，补上能看见的成功标志。']
+    ],
+    next: '换一个不熟悉该功能的读者视角，删掉一个术语，再按新版说明复走一次。'
+  };
+  if (ref === 'logic-bounds:v1:practice' || ref === 'logic-bounds:v1:transfer') return {
+    checks: [
+      ['写清了上下限和边界是否合格', '先写明上下限，以及等于边界时是否合格。'],
+      ['用上下限本身各试过一次', '用恰好等于上下限的两个数重测，看是否误报。'],
+      ['用范围内外的数据对照过预期结果', '自拟一个区间内和两个区间外的数，先手标，再与结果核对。']
+    ],
+    next: '改变上下限，用新的一组数据再做一轮，记下遇到的差异或确认一致的例子。'
+  };
+  return null;
+}
 
 function defaultState() {
   return {
@@ -32,6 +56,8 @@ export function createProjectStore({ dataDir, stateDb = null, nowFn = () => new 
       return {
         version: 1,
         projects: Array.isArray(parsed.projects) ? parsed.projects : [],
+        pilotReviews: Array.isArray(parsed.pilotReviews) ? parsed.pilotReviews : [],
+        deliveryReceipts: Array.isArray(parsed.deliveryReceipts) ? parsed.deliveryReceipts : [],
         updatedAt: String(parsed.updatedAt || ''),
       };
     }
@@ -49,7 +75,23 @@ export function createProjectStore({ dataDir, stateDb = null, nowFn = () => new 
     }
   }
 
-  function createProject({ title, directionId = '', strengthIds = [], milestones = [], resumeTarget = '' } = {}) {
+  function createProject({ title, directionId = '', strengthIds = [], milestones = [], resumeTarget = '', logicTrial } = {}) {
+    let source = null;
+    if (logicTrial !== undefined) {
+      source = logicProjectPlan(logicTrial?.track);
+      if (!source || logicTrial.confirmed !== true || logicTrial.ref !== source.ref) {
+        return { ok: false, error: 'invalid_logic_trial' };
+      }
+      // One project per fixed exercise version and path, even after a lost
+      // response or restart. Do not move, reopen or reset an existing project.
+      const existing = state.projects.find(p => p.logicTrialRef === source.ref);
+      if (existing) return { ok: true, reused: true, project: existing };
+      if (state.projects.length >= 80) return { ok: false, error: 'project_limit' };
+      title = source.title;
+      milestones = source.milestones;
+      directionId = resumeTarget = '';
+      strengthIds = [];
+    }
     const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 120) : '';
     if (!cleanTitle) throw new TypeError('project title must be a non-empty string');
     if (!Array.isArray(milestones)) throw new TypeError('milestones must be an array');
@@ -70,6 +112,7 @@ export function createProjectStore({ dataDir, stateDb = null, nowFn = () => new 
     const project = {
       id: 'proj_' + randomUUID().replace(/-/g, '').slice(0, 10),
       title: cleanTitle,
+      ...(source ? { logicTrialRef: source.ref } : {}),
       directionId: typeof directionId === 'string' ? directionId.trim() : '',
       strengthIds: Array.isArray(strengthIds) ? strengthIds.map((x) => String(x)).filter(Boolean).slice(0, 6) : [],
       status: 'active',
@@ -87,8 +130,99 @@ export function createProjectStore({ dataDir, stateDb = null, nowFn = () => new 
     };
     state.projects.unshift(project);
     state.projects = state.projects.slice(0, 80);
-    saveState();
+    for (const key of ['pilotReviews','deliveryReceipts']) {
+      if (state[key]?.length) {
+        const ids = new Set(state.projects.map(p => p.id));
+        state[key] = state[key].filter(r => ids.has(r.projectId));
+      }
+    }
+    try {
+      saveState();
+    } catch (err) {
+      // The file is authoritative. A rename error leaves the old project
+      // list; a mirror error can occur after the new project is on disk.
+      state = loadState();
+      if (directionId === 'direction-experiment-v1' && state.projects.some(p=>p.id===project.id)) {
+        return {ok:false,error:'partial'};
+      }
+      throw err;
+    }
     return { ok: true, project };
+  }
+
+  function reviewPilot(input = {}) {
+    const project = state.projects.find(p => p.id === input.projectId);
+    const guide = reviewGuide(project?.logicTrialRef);
+    if (!guide || input.ref !== project.logicTrialRef) return { ok: false, error: 'unknown_project' };
+    const milestone = project.milestones.find(m => m.status === 'active');
+    const writable = project.status === 'active' && Boolean(milestone);
+    const records = (state.pilotReviews || []).filter(r => r.projectId === project.id && r.ref === input.ref);
+    const latest = records[0];
+    const delivery = project.logicTrialRef === 'logic-bounds:v1:transfer';
+    const batches = delivery ? (state.deliveryReceipts || []).filter(r =>
+      r.projectId === project.id && r.milestoneId === milestone?.id && r.version === DELIVERY_VERSION) : [];
+    const view = () => ({
+      ok: true, writable, milestoneId: milestone?.id || '',
+      ...(delivery ? { batches: batches.slice(0, 2) } : {}),
+      criteria: guide.checks.map(([label]) => label),
+      reviews: records.slice(0, 2).map(r => {
+        const gap = guide.checks.find((_, i) => !r.checked[i]);
+        return { id: r.id, note: r.note, checked: r.checked, at: r.at, next: gap ? gap[1] : guide.next };
+      })
+    });
+    if (input.action === 'view') return view();
+    if (input.action === 'save-delivery') {
+      if (!delivery || input.confirmed !== true || input.version !== DELIVERY_VERSION ||
+          !Number.isInteger(input.seed) || input.seed < 0 || input.seed > 0xffffffff ||
+          typeof input.previousBatch !== 'string') return { ok: false, error: 'invalid_delivery' };
+      if (!writable || input.milestoneId !== milestone.id) return { ok: false, error: 'stage_changed' };
+      if (input.previousId !== (latest?.id || '')) return { ok: false, error: 'stale_review' };
+      // Never trust client counts or retain the transient seed, submitted IDs or CSV.
+      const check = compareDelivery(deliverySample(input.seed), input.output);
+      if (check.error) return { ok: false, error: 'invalid_delivery' };
+      const batch = createHash('sha256').update([project.id, DELIVERY_VERSION, input.seed].join(':')).digest('hex');
+      const missed = check.missed.length;
+      const extra = check.extra.length;
+      const previous = batches[0];
+      if (previous?.batch === batch && previous.missed === missed && previous.extra === extra) return view();
+      if (input.previousBatch !== (previous?.batch || '') || batches.some(b => b.batch === batch)) {
+        return { ok: false, error: 'stale_review' };
+      }
+      batches.unshift({ projectId: project.id, milestoneId: milestone.id, version: DELIVERY_VERSION,
+        batch, missed, extra, at: nowFn().toISOString() });
+      state.deliveryReceipts = [...batches.slice(0, 2),
+        ...(state.deliveryReceipts || []).filter(r => r.projectId !== project.id)];
+      return persist();
+    }
+    const { checked, previousId, milestoneId } = input;
+    const note = typeof input.note === 'string' ? input.note.trim() : '';
+    if (input.action !== 'save' || input.confirmed !== true || !note || note.length > 200 ||
+        typeof previousId !== 'string' || !Array.isArray(checked) || checked.length !== guide.checks.length ||
+        !checked.every(x => typeof x === 'boolean')) return { ok: false, error: 'invalid_review' };
+    if (!writable || milestoneId !== milestone.id) return { ok: false, error: 'stage_changed' };
+    if (previousId !== (latest?.id || '')) {
+      if (latest && latest.previousId === previousId && latest.milestoneId === milestoneId &&
+          latest.note === note && checked.every((v, i) => v === latest.checked[i])) return view();
+      return { ok: false, error: 'stale_review' };
+    }
+    const record = {
+      id: randomUUID(), projectId: project.id, ref: input.ref, previousId, milestoneId,
+      note, checked: [...checked], at: nowFn().toISOString()
+    };
+    records.unshift(record);
+    state.pilotReviews = [...records.slice(0, 2),
+      ...(state.pilotReviews || []).filter(r => r.projectId !== project.id)];
+    return persist();
+
+    function persist() {
+      try {
+        saveState();
+      } catch (err) {
+        state = loadState();
+        throw err;
+      }
+      return view();
+    }
   }
 
   function updateCheckpoint(projectId, { lastProgress, currentBlocker, nextConcreteStep, resumeTarget, status } = {}) {
@@ -232,7 +366,7 @@ export function createProjectStore({ dataDir, stateDb = null, nowFn = () => new 
     const activeMs = milestones.find((m) => m.status === 'active') || milestones.find((m) => m.status === 'pending') || null;
     const linkedIds = new Set(proj.artifactIds || []);
     const linkedArts = (Array.isArray(artifacts) ? artifacts : []).filter((a) => a && (linkedIds.has(a.id) || a.projectId === pid) && a.status === 'verified');
-    const independentCount = linkedArts.filter((a) => (a.capabilityProof && a.capabilityProof.independentVerified) || (a.assistanceLevel || 'independent') === 'independent').length;
+    const independentCount = linkedArts.filter((a) => (a.capabilityProof && a.capabilityProof.independentVerified) || a.assistanceLevel === 'independent').length;
     const aiAssistedCount = linkedArts.filter((a) => a.assistanceLevel === 'ai_collab' || a.assistanceLevel === 'ai_generated').length;
     const stuckNotes = (Array.isArray(frictionTags) ? frictionTags : [])
       .filter((f) => f && f.tag === 'stuck' && (linkedIds.has(f.artifactId) || f.projectId === pid))
@@ -277,6 +411,7 @@ export function createProjectStore({ dataDir, stateDb = null, nowFn = () => new 
 
   return {
     createProject,
+    reviewPilot,
     updateCheckpoint,
     completeMilestone,
     recordProjectArtifact,

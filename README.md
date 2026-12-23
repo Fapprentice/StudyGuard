@@ -1,4 +1,4 @@
-# StudyGuard 4.0（自主进化个人成长外挂系统）
+# StudyGuard 4.9.1（个人成长智能体与自主进化系统）
 
 面向自主成长者的**跨设备自主进化个人成长外挂系统**：生理环（手表 + 毫米波雷达）× 行为摩擦环（PC/手机账本 + JITAI）× 认知知识环（Obsidian + FSRS + 费曼）× 本地自主进化大脑（`LLM + Thompson Sampling` + `A-Mem` + `Voyager Skill Library`）。
 

@@ -1,4 +1,4 @@
-﻿    let STATE = null;
+    let STATE = null;
     let EVOLUTION_STATE = null;
     let activeQuestId = null;
     let editorMode = { id: null, kind: 'main' };
@@ -270,7 +270,7 @@
     }
     // 顶部通知单槽位管理器：无论何种通知，同一时间严格只显示 1 条
     let activeToastTimer = null;
-    function mountSingleToast(el, ms = 3600) {
+    function mountSingleToast(el, ms = 1800) {
       const host = document.getElementById('toastHost');
       if (!host) return null;
       if (activeToastTimer) {
@@ -286,10 +286,17 @@
         }, delay);
       };
       schedule(ms);
-      el.addEventListener('mouseenter', () => {
-        if (activeToastTimer) { clearTimeout(activeToastTimer); activeToastTimer = null; }
-      });
-      el.addEventListener('mouseleave', () => { schedule(Math.min(ms, 3000)); });
+      function pause() {
+        clearTimeout(activeToastTimer);
+        activeToastTimer = null;
+      }
+      function resume() {
+        if (el.parentNode === host && !el.matches(':hover,:focus-within')) schedule(Math.min(ms, 1500));
+      }
+      el.addEventListener('mouseenter', pause);
+      el.addEventListener('focusin', pause);
+      el.addEventListener('mouseleave', resume);
+      el.addEventListener('focusout', () => window.queueMicrotask(resume));
       return host;
     }
 
@@ -359,9 +366,11 @@
         el.textContent = fmt(targetNum);
         return;
       }
+      if (el.id === 'coinsBox' && targetNum > prev) motion(el,[{scale:1},{scale:1.15,color:'#cf911e'},{scale:1}],500);
       const start = performance.now();
-      const dur = 320;
+      const dur = 450;
       const step = (now) => {
+        if (Number(el.dataset.numVal) !== targetNum) return;
         const p = Math.min(1, (now - start) / dur);
         const eased = 1 - ((1 - p) ** 3);
         el.textContent = fmt(Math.round(prev + (targetNum - prev) * eased));
@@ -370,12 +379,20 @@
       requestAnimationFrame(step);
     }
 
-    // Global delegated pointer-aware sheen (1 passive listener + rAF throttle for all static & dynamic cards)
+    // Global delegated pointer-aware sheen & subtle 3D tilt (1 passive listener + rAF throttle for all static & dynamic cards)
+    const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
     (function initGlobalCardSheen() {
-      const SEL = '.card, .briefing, .resume-card, .quest-main, .realm-banner, .host-card-mini, .pro-metric';
+      const SEL = '.card, .briefing, .resume-card, .quest-main, .realm-banner, .host-card-mini, .pro-metric, .simple-card, .sg31-card, .desk-growth, .growth-week, .cli-agent-row, .cloud-usage-card, .library article, #deskAnswer';
       let rafId = 0;
       let pendingEv = null;
+      let activeCard = null;
+      function resetTilt(el) {
+        if (!el) return;
+        el.style.setProperty('--tilt-x', '0deg');
+        el.style.setProperty('--tilt-y', '0deg');
+      }
       document.addEventListener('pointermove', (ev) => {
+        if (reduceMotion.matches || ev.pointerType === 'touch') return;
         pendingEv = ev;
         if (rafId) return;
         rafId = requestAnimationFrame(() => {
@@ -383,12 +400,179 @@
           const e = pendingEv;
           if (!e || !e.target || typeof e.target.closest !== 'function') return;
           const card = e.target.closest(SEL);
+          if (activeCard && activeCard !== card) resetTilt(activeCard);
+          activeCard = card;
           if (!card) return;
           const rect = card.getBoundingClientRect();
-          card.style.setProperty('--mx', `${Math.round(e.clientX - rect.left)}px`);
-          card.style.setProperty('--my', `${Math.round(e.clientY - rect.top)}px`);
+          if (rect.width <= 0 || rect.height <= 0) return;
+          const x = e.clientX - rect.left;
+          const y = e.clientY - rect.top;
+          card.style.setProperty('--mx', `${Math.round(x)}px`);
+          card.style.setProperty('--my', `${Math.round(y)}px`);
+          const nx = Math.max(-1, Math.min(1, (x / rect.width) * 2 - 1));
+          const ny = Math.max(-1, Math.min(1, (y / rect.height) * 2 - 1));
+          card.style.setProperty('--tilt-x', `${(nx * 2.2).toFixed(2)}deg`);
+          card.style.setProperty('--tilt-y', `${(-ny * 2.2).toFixed(2)}deg`);
         });
       }, { passive: true });
+      document.addEventListener('pointerleave', () => {
+        resetTilt(activeCard);
+        activeCard = null;
+      });
+    })();
+
+    // Simey / Linxiang 风格 3D 弹簧全息镭射奖励卡片交互引擎（仅激活中卡片运行 rAF，静止零消耗）
+    (function initRewardHoloCards() {
+      const springInteract = { stiffness: 0.066, damping: 0.25 };
+      const springReturn = { stiffness: 0.01, damping: 0.06 };
+      const controllers = new WeakMap();
+
+      function createSpring(initial) {
+        const current = { ...initial };
+        const target = { ...initial };
+        const velocity = {};
+        for (const k of Object.keys(initial)) velocity[k] = 0;
+        return {
+          current,
+          target,
+          velocity,
+          set(next) {
+            for (const k of Object.keys(next)) target[k] = next[k];
+          },
+          step(cfg, dtScale) {
+            let moving = false;
+            const stepDt = Math.min(2.2, Math.max(0.35, dtScale));
+            for (const k of Object.keys(current)) {
+              const delta = target[k] - current[k];
+              velocity[k] = (velocity[k] + delta * cfg.stiffness * stepDt) * Math.pow(1 - cfg.damping, stepDt);
+              current[k] += velocity[k] * stepDt;
+              if (Math.abs(delta) > 0.01 || Math.abs(velocity[k]) > 0.01) {
+                moving = true;
+              } else {
+                current[k] = target[k];
+                velocity[k] = 0;
+              }
+            }
+            return moving;
+          },
+        };
+      }
+
+      function getController(card) {
+        let ctrl = controllers.get(card);
+        if (ctrl) return ctrl;
+        const rotator = card.querySelector('.reward-holo__rotator');
+        if (!rotator) return null;
+        const rotation = createSpring({ x: 0, y: 0 });
+        const background = createSpring({ x: 50, y: 50 });
+        const pointer = createSpring({ x: 50, y: 50, intensity: 0, scale: 1 });
+        let rafId = 0;
+        let lastTs = 0;
+        let cfg = springInteract;
+
+        function applyVisuals() {
+          const rx = rotation.current.x;
+          const ry = rotation.current.y;
+          const px = pointer.current.x;
+          const py = pointer.current.y;
+          const dist = Math.min(1, Math.hypot((px - 50) / 50, (py - 50) / 50));
+          rotator.style.setProperty('--tilt-lr', `${rx.toFixed(2)}deg`);
+          rotator.style.setProperty('--tilt-ud', `${ry.toFixed(2)}deg`);
+          rotator.style.setProperty('--tilt-lr-num', rx.toFixed(2));
+          rotator.style.setProperty('--tilt-ud-num', ry.toFixed(2));
+          rotator.style.setProperty('--bg-x', `${background.current.x.toFixed(2)}%`);
+          rotator.style.setProperty('--bg-y', `${background.current.y.toFixed(2)}%`);
+          rotator.style.setProperty('--pointer-x', `${px.toFixed(2)}%`);
+          rotator.style.setProperty('--pointer-y', `${py.toFixed(2)}%`);
+          rotator.style.setProperty('--pointer-from-center', dist.toFixed(3));
+          rotator.style.setProperty('--pointer-from-left', (px / 100).toFixed(3));
+          rotator.style.setProperty('--pointer-from-top', (py / 100).toFixed(3));
+          rotator.style.setProperty('--card-opacity', Math.max(0, Math.min(1, pointer.current.intensity)).toFixed(3));
+          rotator.style.setProperty('--holo-scale', pointer.current.scale.toFixed(4));
+        }
+
+        function tick(ts) {
+          if (!card.isConnected) {
+            rafId = 0;
+            return;
+          }
+          const dtScale = lastTs ? (ts - lastTs) / 16.667 : 1;
+          lastTs = ts;
+          const m1 = rotation.step(cfg, dtScale);
+          const m2 = background.step(cfg, dtScale);
+          const m3 = pointer.step(cfg, dtScale);
+          applyVisuals();
+          if (m1 || m2 || m3) {
+            rafId = requestAnimationFrame(tick);
+          } else {
+            rafId = 0;
+            lastTs = 0;
+            if (pointer.target.intensity === 0) card.removeAttribute('data-holo-active');
+          }
+        }
+
+        function ensureLoop() {
+          if (!rafId) {
+            lastTs = 0;
+            rafId = requestAnimationFrame(tick);
+          }
+        }
+
+        ctrl = {
+          interact(clientX, clientY) {
+            if (reduceMotion.matches) return;
+            const rect = card.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const px = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+            const py = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
+            const cx = px - 50;
+            const cy = py - 50;
+            cfg = springInteract;
+            card.setAttribute('data-holo-active', 'true');
+            rotation.set({ x: -(cx / 3.2), y: cy / 3.4 });
+            background.set({ x: 50 + cx * 0.48, y: 50 + cy * 0.48 });
+            pointer.set({ x: px, y: py, intensity: 1, scale: 1.032 });
+            ensureLoop();
+          },
+          leave() {
+            cfg = springReturn;
+            rotation.set({ x: 0, y: 0 });
+            background.set({ x: 50, y: 50 });
+            pointer.set({ x: 50, y: 50, intensity: 0, scale: 1 });
+            ensureLoop();
+          },
+        };
+        controllers.set(card, ctrl);
+        return ctrl;
+      }
+
+      let hoveredCard = null;
+      document.addEventListener('pointermove', (ev) => {
+        if (reduceMotion.matches || ev.pointerType === 'touch') return;
+        const card = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.reward-holo') : null;
+        if (hoveredCard && hoveredCard !== card) {
+          const prevCtrl = getController(hoveredCard);
+          if (prevCtrl) prevCtrl.leave();
+        }
+        hoveredCard = card;
+        if (!card) return;
+        const ctrl = getController(card);
+        if (ctrl) ctrl.interact(ev.clientX, ev.clientY);
+      }, { passive: true });
+      document.addEventListener('pointerleave', () => {
+        if (hoveredCard) {
+          const prevCtrl = getController(hoveredCard);
+          if (prevCtrl) prevCtrl.leave();
+          hoveredCard = null;
+        }
+      });
+      document.addEventListener('pointercancel', () => {
+        if (hoveredCard) {
+          const prevCtrl = getController(hoveredCard);
+          if (prevCtrl) prevCtrl.leave();
+          hoveredCard = null;
+        }
+      });
     })();
 
     // 独立封装的「星盘归位」精密星轨仪式动效桥接（纯矢量零依赖，支持重复触发与主动取消）
@@ -414,14 +598,150 @@
       ], { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
     }
 
-    function showToast(text, ms = 3600) {
+    function showToast(text, ms = 1800) {
       const el = document.createElement('div');
       el.className = 'toast-item';
       el.textContent = text;
+      inspect(el, () => panel('系统提示', [text],
+        /摄像头|视觉/.test(text) ? {视觉感知: () => document.getElementById('camSensorPill').click()} :
+        /托管/.test(text) ? {托管设置: () => deskEl('Status').click()} :
+        /成果|知识/.test(text) ? {成果库: () => window.switchView('kb')} :
+        /任务|主线|专注/.test(text) ? {今日任务: window.showTasks} :
+        {成长档案: () => window.switchView('growth')}));
       mountSingleToast(el, ms);
     }
 
-    // 交互式主动智能脉冲 Toast：支持一键反馈（采纳 / 稍后 / 少提醒），实时训练 Contextual Bandit
+    // 主动提醒「采纳」动作路由表：每种提醒均绑定明确执行动作，拒绝非法入参
+    function resolveProactivePulseAction(pulse, state) {
+      if (!pulse || typeof pulse !== 'object') throw new TypeError('pulse must be a non-null object');
+      const kind = typeof pulse.kind === 'string' ? pulse.kind.trim() : '';
+      const msg = typeof pulse.message === 'string' ? pulse.message : '';
+      const meta = pulse.meta && typeof pulse.meta === 'object' ? pulse.meta : {};
+      if (kind === 'relapse_warning' || kind === 'offdesk_phone_trap') {
+        const cm = meta.countermeasure || state?.relapseRadar?.countermeasure || null;
+        if (cm && cm.action === 'breathing_reset') return { type: 'breathing_reset', hint: '正在启动 60 秒生理叹息重置舱' };
+        if (cm) return { type: 'relapse_countermeasure', countermeasure: cm, hint: `正在执行防御措施：${cm.label || '防御结界'}` };
+        return { type: 'breathing_reset', hint: '正在启动 60 秒生理叹息重置舱' };
+      }
+      if (kind === 'ultradian_rest' || kind === 'cognitive_overload' || kind === 'camera_care' || kind === 'neural_reset') {
+        return { type: 'breathing_reset', hint: '正在打开 60 秒神经重置舱' };
+      }
+      if (kind === 'desk_return') {
+        return { type: 'desk_return', resumeCard: meta.resumeCard || null, hint: '已定位到任务断点并准备续接' };
+      }
+      if (kind === 'morning_awaken') {
+        return { type: 'next_best_action', hint: '正在执行今日首推行动' };
+      }
+      if (kind === 'auto_encounter' || kind === 'remote_encounter' || kind === 'hidden_quest') {
+        if (state?.hiddenQuest && !state.hiddenQuest.accepted) {
+          return { type: 'accept_hidden_quest', hint: '正在接取隐藏奇遇任务' };
+        }
+        return { type: 'tasks', hint: '已打开任务清单' };
+      }
+      if ([
+        'auto_focus', 'auto_quest', 'auto_daily', 'auto_rescue', 'deadline_warning',
+        'streak_guard', 'auto_adjudicate_pass', 'auto_adjudicate_fail', 'remote_quest',
+        'agent_trial', 'trial_step', 'trial_clear', 'session_settled', 'copilot_action',
+      ].includes(kind)) {
+        return { type: 'tasks', hint: '已定位到今日任务' };
+      }
+      if (kind === 'passive_study' || kind === 'obsidian_sync' || kind === 'epiphany') {
+        return { type: 'kb', hint: '已打开知识库' };
+      }
+      if (kind === 'ai_autodraft') {
+        return { type: 'hub', hint: '已打开进化中枢工具箱' };
+      }
+      if (kind === 'auto_chronicle' || kind === 'chronicle' || kind === 'git_commit') {
+        return { type: 'growth', section: 'history', hint: '已打开成长编年史' };
+      }
+      if (kind === 'system_evolve' || kind === 'evolution_auto' || kind === 'evolution_nudge') {
+        return { type: 'growth', section: 'lab', hint: '已打开系统进化推演' };
+      }
+      if (kind === 'learning_feedback') {
+        return { type: 'growth', section: 'plan', hint: '已打开学习方向计划' };
+      }
+      if (kind === 'auto_protocol' || kind === 'remote_protocol' || kind === 'agent_protocol' || kind === 'protocol_hit') {
+        return { type: 'growth', section: 'rhythm', hint: '已打开节律与行为契约' };
+      }
+      if (kind === 'remote_pause') {
+        return { type: 'autopilot', hint: '已打开托管控制面板' };
+      }
+      if (/生理叹息|深呼吸|神经重置|休整|护眼|离屏/.test(msg)) {
+        return { type: 'breathing_reset', hint: '正在打开 60 秒神经重置舱' };
+      }
+      if (/知识|笔记|星图|Obsidian|萃取|顿悟/.test(msg)) {
+        return { type: 'kb', hint: '已打开知识库' };
+      }
+      if (/编年史|进化|契约|成长|复盘/.test(msg)) {
+        return { type: 'growth', section: 'overview', hint: '已打开成长中心' };
+      }
+      if (/任务|主线|专注|奇遇|试炼|断签/.test(msg)) {
+        return { type: 'tasks', hint: '已打开任务清单' };
+      }
+      return { type: 'proactive_modal', hint: '已打开主动智能中枢' };
+    }
+
+    async function executeProactivePulseAction(pulse) {
+      const plan = resolveProactivePulseAction(pulse, STATE);
+      if (plan.type === 'breathing_reset') {
+        window.openBreathingReset();
+        return plan;
+      }
+      if (plan.type === 'relapse_countermeasure') {
+        if (plan.countermeasure && STATE && !STATE.relapseRadar?.countermeasure) {
+          STATE.relapseRadar = { ...(STATE.relapseRadar || {}), countermeasure: plan.countermeasure };
+        }
+        await window.triggerRelapseCountermeasure();
+        return plan;
+      }
+      if (plan.type === 'desk_return') {
+        if (plan.resumeCard && typeof window.renderResumeCard === 'function') {
+          window.renderResumeCard(plan.resumeCard);
+        }
+        window.showTasks();
+        return plan;
+      }
+      if (plan.type === 'next_best_action') {
+        const oracleBtn = document.getElementById('oracleCtaBtn');
+        if (STATE?.nextBestAction && oracleBtn && typeof oracleBtn.onclick === 'function') {
+          await oracleBtn.onclick();
+        } else {
+          window.showTasks();
+        }
+        return plan;
+      }
+      if (plan.type === 'accept_hidden_quest') {
+        await window.acceptHiddenQuestUi();
+        return plan;
+      }
+      if (plan.type === 'tasks') {
+        window.showTasks();
+        return plan;
+      }
+      if (plan.type === 'kb') {
+        window.switchView('kb');
+        if (typeof loadKbList === 'function') loadKbList();
+        return plan;
+      }
+      if (plan.type === 'hub') {
+        const hubBtn = document.getElementById('sg31-btn-hub');
+        if (hubBtn) hubBtn.click();
+        else window.switchView('kb');
+        return plan;
+      }
+      if (plan.type === 'growth') {
+        window.switchView('growth', plan.section || 'overview');
+        return plan;
+      }
+      if (plan.type === 'autopilot') {
+        deskEl('Status')?.click();
+        return plan;
+      }
+      await window.openProactiveModal();
+      return plan;
+    }
+
+    // 交互式主动智能脉冲 Toast：支持一键反馈（采纳并执行 / 稍后 / 少提醒），实时训练 Contextual Bandit
     function showProactiveToast(pulse) {
       if (!pulse || !pulse.message) return;
       const shownAt = Date.now();
@@ -436,33 +756,44 @@
       el.appendChild(msgRow);
 
       if (pulse.pulseId && pulse.kind) {
+        const planPreview = resolveProactivePulseAction(pulse, STATE);
         const actions = document.createElement('div');
         actions.className = 'toast-actions';
         const defs = [
-          { label: '采纳', action: 'engaged', cls: 'toast-btn accept' },
-          { label: '稍后', action: 'snoozed', cls: 'toast-btn' },
-          { label: '少提醒', action: 'dismissed', cls: 'toast-btn' },
+          { label: '采纳', action: 'engaged', cls: 'toast-btn accept', title: `采纳反馈并执行：${planPreview.hint}` },
+          { label: '稍后', action: 'snoozed', cls: 'toast-btn', title: '稍后提醒' },
+          { label: '少提醒', action: 'dismissed', cls: 'toast-btn', title: '降低此类提醒频率' },
         ];
         for (const d of defs) {
           const b = document.createElement('button');
           b.type = 'button';
           b.className = d.cls;
           b.textContent = d.label;
+          if (d.title) b.title = d.title;
           b.addEventListener('click', async () => {
             const latencyMs = Math.max(0, Date.now() - shownAt);
             el.remove();
-            try {
-              await api('/api/proactive/feedback', {
-                method: 'POST',
-                body: JSON.stringify({ pulseId: pulse.pulseId, kind: pulse.kind, action: d.action, latencyMs }),
-              });
-              if (d.action === 'dismissed') showToast('已记住偏好：后续将降低此类打扰频率', 2200);
-              else if (d.action === 'engaged') {
-                pulseElement(document.getElementById('proactivePill'));
-                showToast('已采纳，系统已记录正向反馈', 2000);
-              }
-            } catch (err) {
+            const feedbackPromise = api('/api/proactive/feedback', {
+              method: 'POST',
+              body: JSON.stringify({ pulseId: pulse.pulseId, kind: pulse.kind, action: d.action, latencyMs }),
+            }).catch((err) => {
               console.warn('[proactive-feedback]', err);
+            });
+            if (d.action === 'engaged') {
+              pulseElement(document.getElementById('proactivePill'));
+              try {
+                const executed = await executeProactivePulseAction(pulse);
+                if (executed.type !== 'breathing_reset' && executed.type !== 'proactive_modal' && executed.type !== 'hub' && executed.type !== 'autopilot') {
+                  showToast(`已采纳 · ${executed.hint}`, 1800);
+                }
+              } catch (err) {
+                console.warn('[proactive-action]', err);
+                showToast(`已采纳，但执行失败：${err.message}`, 2200);
+              }
+              await feedbackPromise;
+            } else {
+              await feedbackPromise;
+              if (d.action === 'dismissed') showToast('已记住偏好：后续将降低此类打扰频率', 1800);
             }
           });
           actions.appendChild(b);
@@ -528,25 +859,635 @@
     }
 
     // View Switching
-    const VIEW_TITLES = { today: '今日推进', growth: '成长星图与里程碑', kb: '成果知识库' };
-    window.switchView = (name) => {
+    const VIEW_TITLES = { today: '今日任务', growth: '成长', kb: '知识库' };
+    const desk = document.getElementById('aurora');
+    const workspaceControls = document.querySelector('.workspace-controls');
+    workspaceControls.onclick = () => {
+      workspaceControls.setAttribute('aria-expanded', String(workspaceControls.getAttribute('aria-expanded') !== 'true'));
+    };
+    const deskEl = key => document.getElementById('desk' + key);
+    window.deskHome = () => {
+      if (document.body.classList.contains('zen-mode')) window.toggleZenMode();
+      document.body.classList.add('at-desk');
+      markDeskTab(0);
+      window.scrollTo(0, 0);
+      deskEl('Today').focus({preventScroll:true});
+    };
+    // Project animated latitude curves of a rippling sphere.
+    function drawFilaments(ctx, time, tilt, hue) {
+      if (![time, tilt, hue].every(Number.isFinite)) throw new TypeError('光球动画参数必须是有限数值');
+      const { sin, cos, PI } = Math;
+      ctx.clearRect(-400, -400, 800, 800);
+      const angle = .52 + .34 * sin(time * .53) + tilt;
+      const ca = cos(angle), sa = sin(angle);
+      const samples = [];
+      for (let j = 0; j <= 120; j++) {
+        const a = 2 * PI * j / 120;
+        samples.push([cos(a), sin(a), sin(3*a + time), cos(3*a + time), sin(5*a - time*1.4)]);
+      }
+      for (let i = -132; i <= 132; i += 2) {
+        const b = i * PI / 266;
+        const r = cos(b), z = sin(b);
+        const fold = 4*b + .8*sin(2*b - time);
+        const u = sin(fold), v = cos(fold);
+        const light = .5 + .5*cos(12*b + time*2);
+        ctx.strokeStyle = `hsla(${229 + hue + 54*sin(3*b + time*.7)}, 98%, ${68+30*light}%, .64)`;
+        ctx.lineWidth = 1.4 + light;
+        ctx.beginPath();
+        for (const [x,y,s,c,w] of samples) {
+          const wave = s*v + c*u;
+          const radius = 334 * r * (1 + r*(.116*wave + .055*w));
+          const depth = 332*z + 77*r*wave;
+          ctx.lineTo(radius*x*ca - depth*sa, radius*y + 32*r*c);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+    }
+    let errorUntil = 0;
+    function orbError() { errorUntil = Date.now()+5000; }
+    function motion(el,frames,duration=260) {
+      if (!el || reduceMotion.matches || document.hidden || !el.getClientRects().length) return;
+      return el.animate(frames,{duration,easing:'cubic-bezier(.2,.78,.24,1)'});
+    }
+    function collectReward(origin) {
+      if (reduceMotion.matches || document.hidden) return;
+      const core = desk.querySelector('.desk-core');
+      const target = core.offsetWidth ? core : document.getElementById('coinsBox');
+      if (!target.offsetWidth) return;
+      const end = target.getBoundingClientRect();
+      const start = origin?.getBoundingClientRect();
+      const x = start?.width ? start.x+start.width/2 : window.innerWidth/2;
+      const y = start?.height ? start.y+start.height/2 : window.innerHeight*.64;
+      for (let i=0;i<10;i++) {
+        const dot = document.createElement('i');
+        dot.className = 'reward-mote';
+        dot.setAttribute('aria-hidden','true');
+        document.body.append(dot);
+        const dx = end.x+end.width/2, dy = end.y+end.height/2;
+        const flight = dot.animate([
+          {transform:'translate('+x+'px,'+y+'px) scale(.4)',opacity:0},
+          {transform:'translate('+(x+Math.sin(i*2)*74)+'px,'+(y-38-i*6)+'px)',opacity:1,offset:.32},
+          {transform:'translate('+dx+'px,'+dy+'px) scale(.25)',opacity:0}
+        ],{duration:640+i*29,easing:'ease-in-out'});
+        flight.oncancel = flight.onfinish = () => dot.remove();
+      }
+    }
+    function motionPaused() {
+      return document.hidden || reduceMotion.matches || Boolean(document.querySelector('dialog[open],.sg31-modal-mask.open,.simple-modal-backdrop'));
+    }
+    function initDeskOrb() {
+      window.addEventListener('sg:reward',()=>collectReward(document.activeElement));
+      const core = desk.querySelector('.desk-core');
+      core.onclick = () => deskEl('Input').focus();
+      const canvas = core.querySelector('canvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        console.warn('无法绘制副脑光球，使用静态图像');
+        return;
+      }
+      ctx.translate(400,400);
+      const miniCanvas = document.getElementById('deskMiniOrb');
+      const miniCtx = miniCanvas && typeof miniCanvas.getContext === 'function' ? miniCanvas.getContext('2d') : null;
+      const answerEl = document.getElementById('deskAnswer');
+      let visible = false, answerVisible = Boolean(answerEl && !answerEl.hidden), frame = 0, last = 0, phase = 0, pointer = 0, tilt = 0;
+      core.onpointermove = e => {
+        const box = core.getBoundingClientRect();
+        pointer = (e.clientX - box.left) / box.width - .5;
+      };
+      core.onpointerleave = () => { pointer = 0; };
+      function animate(now) {
+        if (now - last >= 1000/30) {
+          const thinking = document.getElementById('sideCopilot').classList.contains('thinking') || Boolean(copilotPending);
+          const state = desk.dataset.voice || (thinking ? 'thinking' : !STATE?.ok || Date.now() < errorUntil ? 'error'
+            : window.StudyGuardSimpleMode?.breakEnd() > Date.now() ? 'rest' : runningSession ? 'focus' : 'idle');
+          if (desk.dataset.orb !== state) desk.dataset.orb = state;
+          phase += (now-last) * ({thinking:.0025,listening:.002,focus:.0013,rest:.00055,error:.0008,idle:.00115})[state];
+          last = now;
+          tilt += (pointer-tilt)*.12;
+          drawFilaments(ctx, phase, tilt, thinking ? 50 : runningSession ? -22 : 0);
+          if (miniCtx && answerVisible) {
+            miniCtx.clearRect(0, 0, miniCanvas.width, miniCanvas.height);
+            miniCtx.drawImage(canvas, 0, 0, miniCanvas.width, miniCanvas.height);
+          }
+        }
+        frame = requestAnimationFrame(animate);
+      }
+      function syncAnimation() {
+        cancelAnimationFrame(frame);
+        answerVisible = Boolean(answerEl && !answerEl.hidden);
+        const play = (visible || answerVisible) && !motionPaused();
+        core.classList.toggle('live', play);
+        if (play) {
+          last = performance.now();
+          frame = requestAnimationFrame(animate);
+        }
+      }
+      new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting;
+        syncAnimation();
+      }).observe(core);
+      if (answerEl) {
+        new window.MutationObserver(() => syncAnimation()).observe(answerEl, { attributes: true, attributeFilter: ['hidden'] });
+      }
+      const overlays = new window.MutationObserver(() => {
+        syncAnimation();
+        window.dispatchEvent(new Event('sg:overlays'));
+      });
+      for (const dlg of document.querySelectorAll('dialog')) overlays.observe(dlg,{attributes:true,attributeFilter:['open']});
+      window.addEventListener('load', () => {
+        const simpleRoot = document.getElementById('simpleModeRoot');
+        if (simpleRoot) overlays.observe(simpleRoot,{childList:true});
+        const hub = document.getElementById('sg31-modal-mask');
+        if (hub) overlays.observe(hub,{attributes:true,attributeFilter:['class']});
+      });
+      reduceMotion.addEventListener('change', syncAnimation);
+      document.addEventListener('visibilitychange', syncAnimation);
+    }
+    initDeskOrb();
+    window.showTasks = () => {
+      desk.dispatchEvent(new Event('desk-tasks'));
+      window.switchView('today');
+    };
+    deskEl('More').onclick = window.showTasks;
+    deskEl('Settings').onclick = event => {
+      if (event.target.closest('button')) deskEl('Settings').hidePopover();
+    };
+    deskEl('Keys').onclick = () => document.getElementById('shortcutsDlg').showModal();
+    // Keep delegated actions intact, including buttons inserted by the renderers.
+    document.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || reduceMotion.matches) return;
+      const button = event.target.closest('button:enabled');
+      if (!button) return;
+      const rect = button.getBoundingClientRect();
+      button.style.setProperty('--press-x', (event.clientX - rect.left) + 'px');
+      button.style.setProperty('--press-y', (event.clientY - rect.top) + 'px');
+    }, { passive:true });
+    const deskTabs = desk.querySelectorAll('nav button');
+    function alignTabTrace(previous, next) {
+      if (reduceMotion.matches || previous === next || !previous || !previous.offsetWidth) return;
+      const start = previous.getBoundingClientRect();
+      const end = next.getBoundingClientRect();
+      const offset = start.left - end.left + (start.width - end.width) / 2;
+      next.style.setProperty('--trace-from', offset + 'px');
+    }
+    function markDeskTab(index) {
+      alignTabTrace(desk.querySelector('nav [aria-current="page"]'), deskTabs[index]);
+      deskTabs.forEach((button, i) => {
+        if (i === index) button.setAttribute('aria-current', 'page');
+        else button.removeAttribute('aria-current');
+      });
+    }
+    deskEl('Today').onclick = () => {
+      if (document.body.classList.contains('at-desk')) deskEl('Start').focus();
+      else window.deskHome();
+    };
+    function showDeskReply(open) {
+      deskEl('Answer').hidden = !open;
+      deskEl('Recall').hidden = open;
+      if (open) deskEl('Recall').classList.remove('unread');
+    }
+    deskEl('Dismiss').onclick = () => {
+      showDeskReply(false);
+      deskEl('Input').focus({ preventScroll: true });
+    };
+    deskEl('Recall').onclick = () => {
+      showDeskReply(true);
+      deskEl('Dismiss').focus({ preventScroll: true });
+    };
+    desk.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.isComposing || deskEl('Answer').hidden) return;
+      if (!event.target.closest('#deskAsk,#deskAnswer')) return;
+      event.preventDefault();
+      deskEl('Dismiss').click();
+    });
+    function clearDeskConfirmCards() {
+      const answerEl = deskEl('Answer');
+      if (answerEl && typeof answerEl.querySelectorAll === 'function') {
+        for (const old of answerEl.querySelectorAll('.copilot-confirm-card')) old.remove();
+      }
+    }
+    function createConfirmActionCard(pendingAction, onDone) {
+      const card = document.createElement('div');
+      card.className = 'copilot-confirm-card';
+      const title = document.createElement('strong');
+      title.textContent = '⚠️ 需确认执行：' + pendingAction.label;
+      const desc = document.createElement('p');
+      desc.textContent = pendingAction.impact || '';
+      const row = document.createElement('div');
+      row.className = 'copilot-confirm-actions';
+      const yesBtn = document.createElement('button');
+      yesBtn.type = 'button';
+      yesBtn.className = 'copilot-confirm-yes';
+      yesBtn.textContent = '确认执行';
+      const noBtn = document.createElement('button');
+      noBtn.type = 'button';
+      noBtn.className = 'copilot-confirm-no';
+      noBtn.textContent = '取消';
+      const status = document.createElement('small');
+      status.className = 'copilot-confirm-status';
+
+      async function handle(decision) {
+        yesBtn.disabled = noBtn.disabled = true;
+        status.textContent = decision === 'confirm' ? '正在执行操作…' : '正在取消…';
+        try {
+          const res = await api('/api/growth/copilot/confirm', {
+            method: 'POST',
+            body: JSON.stringify({ token: pendingAction.token, decision }),
+          });
+          if (!res || res.ok === false) throw Error(res?.error || '操作失败');
+          row.remove();
+          status.textContent = res.executed ? '✓ ' + (res.reply || '已执行') : (res.reply || '已取消，数据未变动');
+          if (res.executed) {
+            playSystemChime();
+            showToast(res.actionTaken?.label || '操作已执行');
+            await refresh();
+            if (res.actionTaken?.openOnboarding && typeof window.openAwaken === 'function') {
+              showDeskReply(false);
+              window.openAwaken();
+            }
+            if (res.actionTaken?.uiEffect && typeof runCopilotUiEffect === 'function') {
+              void runCopilotUiEffect(res.actionTaken.uiEffect);
+            }
+          }
+          if (typeof onDone === 'function') onDone(res);
+        } catch (err) {
+          status.textContent = '执行失败：' + err.message;
+        }
+      }
+      yesBtn.onclick = () => void handle('confirm');
+      noBtn.onclick = () => void handle('cancel');
+      row.append(yesBtn, noBtn);
+      card.append(title, desc, row, status);
+      return card;
+    }
+    let deskThinkingTimer = null;
+    let deskThinkingStartedAt = 0;
+    function stopDeskThinkingTimer() {
+      if (deskThinkingTimer && typeof clearInterval === 'function') clearInterval(deskThinkingTimer);
+      deskThinkingTimer = null;
+    }
+    function deskReply(text, pendingAction = null, meta = null) {
+      clearDeskConfirmCards();
+      deskEl('Reply').textContent = text;
+      const answerEl = deskEl('Answer');
+      const statusEl = deskEl('AnswerStatus');
+      const thinkingEl = deskEl('AnswerThinking');
+      const badgeEl = deskEl('ActionBadge');
+      const footEl = deskEl('AnswerFoot');
+      const chipTextEl = deskEl('AnswerChipText');
+      if (copilotPending) {
+        if (statusEl) statusEl.textContent = text;
+      } else {
+        if (thinkingEl) thinkingEl.hidden = true;
+        if (deskEl('Reply')) deskEl('Reply').hidden = false;
+        if (badgeEl) {
+          const actionLabel = meta && meta.actionLabel ? String(meta.actionLabel) : '';
+          badgeEl.hidden = !actionLabel;
+          badgeEl.textContent = actionLabel ? '✓ ' + actionLabel : '';
+        }
+        if (footEl) footEl.hidden = false;
+        if (chipTextEl) {
+          if (pendingAction && pendingAction.token) chipTextEl.textContent = '待确认执行';
+          else if (meta && meta.sourceLabel) chipTextEl.textContent = meta.sourceLabel;
+          else chipTextEl.textContent = '已回复';
+        }
+        if (answerEl && answerEl.dataset) {
+          answerEl.dataset.state = pendingAction && pendingAction.token ? 'confirm' : 'answered';
+        }
+      }
+      if (pendingAction && pendingAction.token) {
+        const host = (answerEl && typeof answerEl.querySelector === 'function' && answerEl.querySelector('.reply-body')) || answerEl;
+        host.append(createConfirmActionCard(pendingAction, (res) => {
+          if (sbHistory[0]?.pendingAction?.token === pendingAction.token) {
+            sbHistory[0].pendingAction = null;
+            if (res?.reply) sbHistory[0].body = res.reply;
+            renderSubBrainStream();
+          }
+        }));
+      }
+      deskEl('Answer').scrollTop = 0;
+      if (deskEl('Answer').hidden) deskEl('Recall').classList.add('unread');
+    }
+    function setCopilotPending(pending) {
+      copilotPending = pending;
+      deskEl('Send').disabled = pending;
+      deskEl('Send').setAttribute('aria-label', pending ? '正在等待副脑回复' : '发送');
+      deskEl('Ask').setAttribute('aria-busy', String(pending));
+      deskEl('Recall').textContent = pending ? '思考中' : '查看回复';
+      const answerEl = deskEl('Answer');
+      const thinkingEl = deskEl('AnswerThinking');
+      const replyEl = deskEl('Reply');
+      const badgeEl = deskEl('ActionBadge');
+      const footEl = deskEl('AnswerFoot');
+      const chipTextEl = deskEl('AnswerChipText');
+      const timerEl = deskEl('AnswerTimer');
+      stopDeskThinkingTimer();
+      if (pending) {
+        if (answerEl && answerEl.dataset) answerEl.dataset.state = 'thinking';
+        if (thinkingEl) thinkingEl.hidden = false;
+        if (replyEl) replyEl.hidden = true;
+        if (badgeEl) badgeEl.hidden = true;
+        if (footEl) footEl.hidden = true;
+        if (chipTextEl) {
+          const aiBadge = typeof document !== 'undefined' ? document.getElementById('deskAi') : null;
+          const aiTxt = aiBadge && aiBadge.textContent ? aiBadge.textContent.trim().split('·').slice(0, 2).join('·').trim() : '';
+          chipTextEl.textContent = aiTxt ? `${aiTxt} 思考中` : '思考中';
+        }
+        if (timerEl && typeof setInterval === 'function') {
+          deskThinkingStartedAt = Date.now();
+          timerEl.textContent = '0.0s';
+          deskThinkingTimer = setInterval(() => {
+            timerEl.textContent = ((Date.now() - deskThinkingStartedAt) / 1000).toFixed(1) + 's';
+          }, 100);
+        }
+      } else {
+        if (thinkingEl) thinkingEl.hidden = true;
+        if (replyEl) replyEl.hidden = false;
+        if (answerEl && answerEl.dataset && answerEl.dataset.state === 'thinking') {
+          answerEl.dataset.state = 'answered';
+        }
+      }
+    }
+    deskEl('Now').onclick = () => showToast('正在同步当前任务');
+    function showDeskChat() {
+      desk.dispatchEvent(new Event('desk-pro'));
+      if (document.body.classList.contains('sidebar-collapsed')) window.toggleSidebar();
+      if (window.innerWidth <= 860) setMobileCopilotOpen(true);
+      document.body.classList.remove('at-desk');
+      document.getElementById('copilotInput').focus();
+    }
+    const detail = document.getElementById('detailDlg');
+    function panel(title, lines, actions = {}) {
+      document.getElementById('detailTitle').textContent = title;
+      const body = document.getElementById('detailContent');
+      body.replaceChildren();
+      for (const line of lines) {
+        const row = document.createElement('p');
+        row.textContent = line;
+        body.append(row);
+      }
+      const bar = document.getElementById('detailActions');
+      bar.replaceChildren();
+      for (const [label, run] of Object.entries(actions)) {
+        const button = document.createElement('button');
+        button.textContent = label;
+        button.onclick = () => { detail.close(); run(); };
+        bar.append(button);
+      }
+      if (!detail.open) detail.showModal();
+      body.scrollTop = 0;
+      return body;
+    }
+    function inspect(el, run) {
+      el.setAttribute('role','button');
+      el.tabIndex = 0;
+      el.onclick = run;
+      el.onkeydown = e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
+      };
+    }
+    function recordLine(a) {
+      return [new Date(a.ts).toLocaleString(), a.questTitle, a.durationMin && a.durationMin + ' 分钟', a.note].filter(Boolean).join(' · ');
+    }
+    async function historyPanel(title, lines, actions, filter) {
+      const body = panel(title, lines, actions);
+      const history = document.createElement('div');
+      history.textContent = '正在读取成果…';
+      body.append(history);
+      let result;
+      try {
+        result = await api('/api/growth/artifacts?limit=200&' + new URLSearchParams(filter));
+      } catch (err) {
+        history.textContent = '读取失败 · ' + err.message;
+        return;
+      }
+      if (!result?.ok) { history.textContent = '读取失败，请重新打开'; return; }
+      history.textContent = '学习成果 · ' + result.total + (result.total > 200 ? ' 条（最近 200 条）' : ' 条');
+      for (const a of result.items) {
+        const row = document.createElement('p');
+        row.textContent = recordLine(a);
+        history.append(row);
+      }
+    }
+    function taskPanel(task) {
+      if (!task) return deskEl('Start').click();
+      const session = runningSession?.questId === task.id ? runningSession : null;
+      const lines = ['预计 ' + task.estMin + ' 分钟'];
+      if (task.lastReceipt?.input?.summary) lines.push('上次投入 · ' + task.lastReceipt.input.summary);
+      if (task.nextStep) lines.push(task.nextStep);
+      if (session) {
+        const elapsed = Math.floor((Date.now()-session.startedAt)/1000);
+        const left = session.targetMin*60-elapsed;
+        lines.push('本轮已投入 ' + fmtClock(elapsed) + (left > 0 ? ' · 剩余 ' + fmtClock(left) : ' · 已达目标'));
+      }
+      const action = session ? {查看本轮: () => {
+        if (session.sessionId !== runningSession?.sessionId) return showToast('本轮专注已结束或切换');
+        deskEl('Start').click();
+      }} : runningSession ? {} : {开始专注: () => window.startQuest(task.id)};
+      historyPanel(task.title, lines, {
+        ...action,
+        编辑任务: () => window.openQuestEditor('main',task.id),
+        全部任务: window.showTasks
+      }, {questId:task.id});
+    }
+    window.inspectQuest = id => {
+      const task = STATE.quests.main.find(m => m.id === id);
+      if (!task) return showToast('该任务已不在当前列表中');
+      taskPanel(task);
+    };
+    function profilePanel() {
+      if (!STATE?.ok) return openProfileDlg();
+      panel(STATE.profile.hostName || '成长档案', [
+        'Lv.' + STATE.hostLevel + ' · ' + (STATE.hostTitle?.name || '成长档案'),
+        '近七天活跃 ' + STATE.insights.activeDays7 + ' 天 · 成长币 ' + STATE.coins,
+        ...STATE.profile.attributes.map(a => a.name + ' · ' + a.exp + ' EXP')
+      ], {成长档案: () => window.switchView('growth'), 个人设置: openProfileDlg});
+    }
+    inspect(deskEl('Hello'), profilePanel);
+    inspect(deskEl('Time'), () => deskEl('Now').click());
+    inspect(deskEl('Title'), () => deskEl('Now').click());
+    inspect(desk.querySelector('.desk-meter'), () => deskEl('Now').click());
+    deskEl('Past').onclick = () => {
+      const a = STATE?.recentArtifacts?.find(item => item.status === 'verified');
+      if (!a) return window.switchView('kb');
+      panel(a.questTitle, [recordLine(a), [a.rewardExp && a.rewardExp+' EXP', a.rewardCoins && a.rewardCoins+' 币'].filter(Boolean).join(' · ')], {
+        在成果库查看: () => {
+          document.getElementById('kbQuery').value = '';
+          document.getElementById('kbAttr').value = '';
+          requestedNote = a.id;
+          window.switchView('kb');
+        }
+      });
+    };
+    for (const chart of [deskEl('Chart'),document.getElementById('weekTrend')]) {
+      const hint = document.createElement('div');
+      hint.className = 'day-hint';
+      hint.hidden = true;
+      document.body.append(hint);
+      chart.onpointerover = chart.onfocusin = e => {
+        const g = e.target.closest('[data-day]');
+        if (!g) return;
+        const rect = g.getBoundingClientRect();
+        hint.textContent = g.getAttribute('aria-label');
+        hint.hidden = false;
+        hint.style.left = (rect.left+rect.width/2)+'px';
+        hint.style.top = rect.top+'px';
+      };
+      chart.onfocusout = chart.onpointerleave = () => {hint.hidden=true;};
+      window.addEventListener('scroll',chart.onpointerleave,{passive:true});
+      chart.onclick = e => {
+        hint.hidden = true;
+        const point = e.target.closest('[data-day]');
+        if (!point) return;
+        e.stopPropagation();
+        const day = point.dataset.day;
+        historyPanel(day + ' · 学习记录', [], {成果库: () => window.switchView('kb')}, {day});
+      };
+      chart.onkeydown = e => {
+        if (e.target.dataset.day && ['Enter',' '].includes(e.key)) {
+          e.preventDefault();
+          e.target.dispatchEvent(new window.MouseEvent('click',{bubbles:true}));
+        }
+      };
+    }
+    document.getElementById('coinsBox').onclick = () => {
+      if (!STATE?.ok) return showToast('成长币尚未同步');
+      const earned = STATE.recentArtifacts.filter(a => a.rewardCoins > 0 && a.status === 'verified');
+      panel('成长币 · ' + STATE.coins, [
+        '学习成果与娱乐余量溢出可获得成长币',
+        ...earned.map(a => new Date(a.ts).toLocaleString() + ' · ' + a.questTitle + ' +' + a.rewardCoins),
+        '近期兑换 · ' + STATE.shopLog.length + ' 条',
+        ...STATE.shopLog.map(l => new Date(l.ts).toLocaleString() + ' · ' + l.title + ' −' + l.costCoins)
+      ], {奖励商店: () => window.switchView('growth','shop')});
+    };
+    const ledger = document.getElementById('ledgerDlg');
+    document.getElementById('exchangeTime').onclick = () => {
+      ledger.close();
+      document.getElementById('sg31-btn-feynman').click();
+    };
+    for (const minutes of [5,10]) {
+      document.getElementById('rest'+minutes).onclick = () => {
+        ledger.close();
+        window.showTasks();
+        window.StudyGuardSimpleMode.rest(minutes);
+      };
+    }
+    deskEl('Ask').onsubmit = ev => {
+      ev.preventDefault();
+      const input = deskEl('Input');
+      if (input.readOnly || (!input.value.trim() && !copilotImageDataUrl) || copilotPending) return;
+      showDeskReply(true);
+      deskReply(activeRemoteSelection() ? (agentSelection && !cloudSelection ? '等待本机 Agent 回复…' : '等待云端回复…') : '正在思考…');
+      sendCopilot(input.value, true, cloudSelection, agentSelection);
+      input.value = '';
+    };
+    function renderDeskTrend(days) {
+      if (days.length !== 7 || days.some(d => !Number.isSafeInteger(d.count) || d.count < 0)) {
+        document.getElementById('weekTrend').replaceChildren();
+        document.getElementById('weekTotal').textContent = '成果数据异常';
+        deskEl('Chart').replaceChildren();
+        deskEl('Total').textContent = '成果数据异常';
+        return;
+      }
+      const peak = Math.max(...days.map(d => d.count));
+      const marker = (i,x,width) => `<g tabindex="0" role="button" data-day="${esc(days[i].date)}" aria-label="${esc(days[i].label)} · ${days[i].count} 条"><title>${esc(days[i].label)} · ${days[i].count} 条</title><rect x="${x-width/2}" width="${width}" height="140" fill="transparent" stroke="none"/></g>`;
+      const points = days.map((d,i) => [12+i*32, peak ? 112-80*d.count/peak : 112]);
+      deskEl('Chart').innerHTML = '<polyline points="' + points.join(' ') + '"/>' +
+        points.map(([x,y],i) => `<circle cx="${x}" cy="${y}" r="4"><title>${esc(days[i].label)} · ${days[i].count} 条</title></circle>` +
+          (i%3 ? '' : `<text x="${x}" y="${y-12}">${esc(days[i].label)}</text>`) + marker(i,x,32)).join('');
+      const weekPoints = points.map(([x,y]) => [24 + (x-12)*2.875, y]);
+      document.getElementById('weekTrend').innerHTML =
+        '<polyline fill="none" stroke="currentColor" stroke-width="2" points="' + weekPoints.join(' ') + '"/>' +
+        weekPoints.map(([x,y], i) => `<circle fill="currentColor" stroke="var(--surface)" stroke-width="3" cx="${x}" cy="${y}" r="6"/>
+          <text x="${x}" y="${y-14}">${days[i].count}</text><text x="${x}" y="151">${esc(days[i].label)}</text>` + marker(i,x,80)).join('');
+      deskEl('Total').textContent = days.reduce((sum,d) => sum+d.count,0) + ' 条 · ' + STATE.insights.activeDays7 + ' 天';
+      document.getElementById('weekTotal').textContent = deskEl('Total').textContent;
+    }
+    let chosenMain;
+    function renderDesk() {
+      const hour = new Date().getHours();
+      const greeting = hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好';
+      const sunEl = deskEl('Sun');
+      if (sunEl) sunEl.dataset.period = hour < 6 || hour >= 18 ? 'night' : 'day';
+      deskEl('Hello').textContent = greeting + (STATE.profile?.hostName ? '，' + STATE.profile.hostName : '');
+      const mains = STATE.quests.main;
+      const next = STATE.nextBestAction;
+      const selected = mains.find(m => m.id === chosenMain);
+      if (!selected || runningSession) chosenMain = undefined;
+      const task = runningSession ? mains.find(m => m.id === runningSession.questId)
+        : selected || (next?.action === 'start_main' && mains.find(m => m.id === next.targetId)) || mains[0];
+      const title = runningSession?.title || task?.title || '添加第一条主线';
+      if (deskEl('Title').textContent !== title) {
+        motion(deskEl('Title'),[{translate:'0 9px',opacity:.1},{translate:'0 0',opacity:1}]);
+      }
+      deskEl('Title').textContent = deskEl('Title').title = title;
+      deskEl('Now').textContent = title;
+      deskEl('Now').onclick = () => taskPanel(task);
+      deskEl('Past').textContent = STATE.recentArtifacts?.find(a => a.status === 'verified')?.questTitle || '近期成果';
+      const upcoming = mains.length > 1 ? mains[(mains.indexOf(task)+1) % mains.length] : null;
+      deskEl('Next').textContent = upcoming?.title || '今日安排';
+      deskEl('Next').title = upcoming && !runningSession ? '切换主线 · ' + upcoming.title : '查看今日任务';
+      deskEl('Next').onclick = upcoming && !runningSession ? () => {
+        chosenMain = upcoming.id;
+        renderDesk();
+      } : window.showTasks;
+      deskEl('Advice').textContent = deskEl('Advice').title = task?.nextStep || (runningSession ? '专注进行中，按自己的节奏继续。' : '从今天最重要的一件事开始。');
+      const auto = STATE.autopilot;
+      renderPilot();
+      if (runningSession && !desk.classList.contains('focusing')) {
+        motion(desk.querySelector('.desk-core'),[{scale:1},{scale:.89},{scale:1.06},{scale:1}],760);
+      }
+      desk.classList.toggle('focusing', Boolean(runningSession));
+      const start = deskEl('Start');
+      start.disabled = false;
+      start.textContent = runningSession ? '查看本轮' : task ? '▶　开始专注' : '＋　新主线';
+      start.onclick = () => {
+        if (runningSession) {
+          window.switchView('today');
+          desk.dispatchEvent(new Event('desk-pro'));
+          document.getElementById('activeSessionBar').scrollIntoView({block:'center'});
+        } else if (task) window.startQuest(task.id);
+        else document.getElementById('newMainBtn').click();
+      };
+      if (!runningSession) {
+        deskEl('Time').textContent = task ? '◷　' + task.estMin + ' 分钟' : '';
+        deskEl('Progress').value = auto?.enabled ? auto.progressPct : 0;
+        deskEl('Value').textContent = auto?.enabled ? '托管 ' + auto.progressPct + '%' : task ? '手动专注' : '待开始';
+        deskEl('Progress').hidden = !auto?.enabled;
+      } else {
+        deskEl('Progress').hidden = false;
+      }
+      renderDeskTrend(STATE.insights.last7Days);
+    }
+    window.growthPage = key => {
+      const tabs = [...document.querySelectorAll('.growth-links button')];
+      if (!tabs.some(tab => tab.dataset.a0 === key)) throw new RangeError('未知成长分区');
+      alignTabTrace(tabs.find(tab => tab.getAttribute('aria-pressed') === 'true'), tabs.find(tab => tab.dataset.a0 === key));
+      for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.a0 === key));
+      for (const panel of document.querySelectorAll('[data-growth]')) panel.hidden = panel.dataset.growth !== key;
+    };
+    window.growthPage('overview');
+    window.switchView = (name, section) => {
+      if (!Object.hasOwn(VIEW_TITLES, name)) throw new RangeError('未知工作区视图');
+      markDeskTab(Object.keys(VIEW_TITLES).indexOf(name) + 1);
+      const fromDesk = document.body.classList.contains('at-desk');
+      if (name === 'growth') window.growthPage(section === undefined ? 'overview' : section);
+      if (name !== 'today') desk.dispatchEvent(new Event('desk-pro'));
       const focusedView = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.view') : null;
       const changed = document.querySelector('.view.active')?.id !== `view-${name}`;
-      const apply = () => {
-        if (changed) window.scrollTo(0, 0);
-        document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-        document.querySelectorAll('.nav-btn[data-view]').forEach((b) => {
-          const isCurrent = b.dataset.view === name;
-          b.classList.toggle('active', isCurrent);
-          if (isCurrent) b.setAttribute('aria-current', 'page');
-          else b.removeAttribute('aria-current');
-        });
-        const heading = document.getElementById('viewHeading');
-        heading.textContent = VIEW_TITLES[name] || '今日推进';
-        if (focusedView && focusedView.id !== `view-${name}`) heading.focus({ preventScroll: true });
-      };
-      if (changed) runViewTransition(apply);
-      else apply();
+      document.body.classList.remove('at-desk');
+      if (changed || fromDesk || section) window.scrollTo(0, 0);
+      document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
+      document.querySelectorAll('.nav-btn[data-view]').forEach((b) => {
+        const isCurrent = b.dataset.view === name;
+        b.classList.toggle('active', isCurrent);
+        if (isCurrent) b.setAttribute('aria-current', 'page');
+        else b.removeAttribute('aria-current');
+      });
+      const heading = document.getElementById('viewHeading');
+      heading.textContent = VIEW_TITLES[name];
+      if (focusedView && focusedView.id !== `view-${name}`) heading.focus({ preventScroll: true });
       if (name === 'kb') loadKbList();
     };
 
@@ -572,6 +1513,7 @@
       renderSessionBar();
     }
     function renderSessionBar() {
+      if (STATE?.ok) renderDesk();
       const bar = document.getElementById('activeSessionBar');
       if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
       if (!runningSession) {
@@ -599,6 +1541,9 @@
         const overtime = elapsedSec >= targetSec;
         const clock = overtime ? `+${fmtClock(elapsedSec - targetSec)}` : fmtClock(elapsedSec);
         document.getElementById('sessTimer').textContent = clock;
+        deskEl('Time').textContent = '◷　' + clock;
+        deskEl('Progress').value = 100 * elapsedSec / targetSec;
+        deskEl('Value').textContent = Math.floor(elapsedSec / 60) + ' / ' + targetSec / 60 + ' 分钟';
         bar.classList.toggle('overtime', overtime);
         const stLbl = document.getElementById('sessStateLabel');
         if (stLbl) stLbl.textContent = overtime ? '已达标 · 破壁冲刺中' : '正在推进主线';
@@ -771,19 +1716,37 @@
         api('/api/growth/dashboard'),
         api('/api/evolution/state'),
       ]);
-      STATE = dashboard;
       EVOLUTION_STATE = evolutionState;
-      if (!STATE || !STATE.ok) return;
+      syncSession(dashboard);
+      if (STATE?.ok) renderDashboard();
+    }
+    window.syncDesk = dashboard => {
+      syncSession(dashboard);
+      renderSessionBar();
+    };
+    function syncSession(dashboard) {
+      STATE = dashboard;
+      if (!STATE?.ok) {
+        orbError();
+        deskEl('Start').disabled = true;
+        renderPilot();
+        deskEl('Advice').textContent = '暂时无法获取主线，请检查连接。';
+        return;
+      }
       if (STATE.activeSession && STATE.activeSession.questId && STATE.activeSession.startedAt) {
         runningSession = {
+          sessionId: STATE.activeSession.sessionId || '',
           questId: STATE.activeSession.questId,
           title: STATE.activeSession.title,
+          targetMin: Number(STATE.activeSession.estMin) || 25,
           startedAt: Date.parse(STATE.activeSession.startedAt) || Date.now(),
         };
       } else {
         runningSession = null;
       }
 
+    }
+    function renderDashboard() {
       const p = STATE.profile || {};
       const v = STATE.vitalState || {};
       const q = STATE.quota || {};
@@ -936,6 +1899,8 @@
       // 现实奖励商店与成长币面板渲染
       const shopCoinPill = document.getElementById('shopCoinPill');
       if (shopCoinPill) shopCoinPill.textContent = `◈ ${coinsVal} 币`;
+      // 30 秒唯一极速下一步激励卡片（债务清零 / 2分钟速充 / 成长币可兑 / 实时充电）
+      renderQuickLoopCard(STATE);
       const shopCapHint = document.getElementById('shopCapHint');
       if (shopCapHint) {
         const cap = STATE.budgetSoftCapMin || 180;
@@ -953,20 +1918,78 @@
       const shopListEl = document.getElementById('shopList');
       if (shopListEl) {
         const items = STATE.shop || [];
-        shopListEl.innerHTML = items.map((it) => {
-          const canAfford = coinsVal >= (Number(it.costCoins) || 0);
+        const pickRewardMeta = (it) => {
+          const cost = Math.max(1, Number(it.costCoins) || 0);
+          const grant = Math.max(0, Number(it.grantMinutes) || 0);
+          const text = `${it.title || ''} ${it.note || ''}`;
+          const tier = cost >= 200
+            ? { code: 'LR', name: '幻彩秘藏', cls: 'tier-lr' }
+            : cost >= 120
+              ? { code: 'UR', name: '星穹珍藏', cls: 'tier-ur' }
+              : cost >= 60
+                ? { code: 'SSR', name: '鎏金犒赏', cls: 'tier-ssr' }
+                : { code: 'SR', name: grant > 0 ? '极光通行' : '流光礼券', cls: 'tier-sr' };
+          let iconSvg = '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 6l4.6 11.4L40 22l-11.4 4.6L24 38l-4.6-11.4L8 22l11.4-4.6z"/><circle cx="24" cy="22" r="3.4" class="emblem-core"/></svg>';
+          if (/游戏|开玩|额度|免责|通行|电竞|主机/.test(text) || grant > 0) {
+            iconSvg = '<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="7" y="15" width="34" height="20" rx="10"/><path d="M16 21v8M12 25h8"/><circle cx="31" cy="23" r="1.8" class="emblem-core"/><circle cx="35" cy="27" r="1.8" class="emblem-core"/><path d="M24 8v5" opacity=".65"/></svg>';
+          } else if (/咖啡|手冲|奶茶|甜品|喝|吃|大餐|茶/.test(text)) {
+            iconSvg = '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M11 21h20v9a9 9 0 0 1-9 9h-2a9 9 0 0 1-9-9z"/><path d="M31 23h4a4 4 0 0 1 0 8h-4"/><path d="M16 15c0-2.5 2-2.5 2-5M22 15c0-2.5 2-2.5 2-5M28 15c0-2.5 2-2.5 2-5" opacity=".8"/></svg>';
+          } else if (/书|课程|知识|学习|买|装备|硬件/.test(text)) {
+            iconSvg = '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M10 13c5 0 10 1.4 14 4.2 4-2.8 9-4.2 14-4.2v22c-5 0-10 1.4-14 4.2-4-2.8-9-4.2-14-4.2z"/><path d="M24 17.2v22"/><circle cx="24" cy="10" r="2.2" class="emblem-core"/></svg>';
+          } else if (/放空|周末|休假|充电|电影|睡|旅行|散步/.test(text)) {
+            iconSvg = '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M31.5 29.8A13 13 0 0 1 18.2 16.5a13 13 0 0 1 3.6-8.9A14.5 14.5 0 1 0 38.4 28.2a13 13 0 0 1-6.9 1.6z"/><path d="M33 11l1.2 3 3 1.2-3 1.2-1.2 3-1.2-3-3-1.2 3-1.2z" class="emblem-core"/></svg>';
+          }
+          return { cost, grant, tier, iconSvg };
+        };
+        shopListEl.innerHTML = items.map((it, idx) => {
+          const { cost, grant, tier, iconSvg } = pickRewardMeta(it);
+          const canAfford = coinsVal >= cost;
+          const pct = Math.max(0, Math.min(100, Math.round((coinsVal / cost) * 100)));
+          const missing = Math.max(1, cost - coinsVal);
+          const serial = String(idx + 1).padStart(3, '0') + '/' + String(Math.max(items.length, 4)).padStart(3, '0');
           return `
-            <div style="padding:11px 12px; border:1px solid var(--line); border-radius:10px; background:var(--surface-2); display:flex; flex-direction:column; justify-content:space-between; gap:8px;">
-              <div>
-                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
-                  <strong style="font-size:13.5px; color:var(--ink);">${esc(it.title)}</strong>
-                  <button class="ghost" style="padding:1px 6px; font-size:11px; color:var(--muted);" data-click="deleteShopItemUi" data-a0="${esc(it.id)}" data-a1="${esc(it.title)}" title="移除此奖励">×</button>
+            <div class="reward-holo ${tier.cls}${canAfford ? ' is-affordable' : ''}">
+              <div class="reward-holo__rotator">
+                <div class="reward-holo__front">
+                  <div class="reward-holo__vortex" aria-hidden="true"></div>
+                  <div class="reward-holo__pattern" aria-hidden="true"></div>
+                  <div class="reward-holo__sparkles" aria-hidden="true"></div>
+                  <div class="reward-holo__top">
+                    <div class="reward-holo__head-left">
+                      <span class="reward-holo__rarity">${tier.code}</span>
+                      <h3 class="reward-holo__title">${esc(it.title)}</h3>
+                    </div>
+                    <div class="reward-holo__top-right">
+                      <span class="reward-holo__cost"><small>◈</small><b>${cost}</b><i class="reward-holo__orb" aria-hidden="true"></i></span>
+                      <button type="button" class="reward-holo__del" data-click="deleteShopItemUi" data-a0="${esc(it.id)}" data-a1="${esc(it.title)}" title="移除此奖励" aria-label="移除奖励 ${esc(it.title)}">×</button>
+                    </div>
+                  </div>
+                  <div class="reward-holo__stage">
+                    <div class="reward-holo__halo" aria-hidden="true"></div>
+                    <div class="reward-holo__ring" aria-hidden="true"></div>
+                    <div class="reward-holo__ring ring-2" aria-hidden="true"></div>
+                    <div class="reward-holo__emblem">${iconSvg}</div>
+                  </div>
+                  <div class="reward-holo__bottom">
+                    <div class="reward-holo__move">
+                      <span class="reward-holo__move-tag">${grant > 0 ? `⚡ +${grant} 分钟自由额度` : `✦ ${tier.name}`}</span>
+                      <span class="reward-holo__move-val">${canAfford ? 'READY' : `${pct}%`}</span>
+                    </div>
+                    <p class="reward-holo__note">${esc(it.note || '无罪恶感犒劳自己的真实成长奖励')}</p>
+                    <div class="reward-holo__meter">
+                      <div class="reward-holo__track"><i style="width:${pct}%"></i></div>
+                    </div>
+                    <button type="button" class="reward-holo__btn ${canAfford ? 'primary' : 'ghost'}" ${canAfford ? '' : 'disabled'} data-click="redeemShopItemUi" data-a0="${esc(it.id)}" data-a1="${esc(it.title)}" data-n2="${cost}">
+                      ${canAfford ? '✦ 立即兑换奖励' : `差 ${missing} 成长币解锁`}
+                    </button>
+                    <div class="reward-holo__foot">
+                      <span class="reward-holo__serial">SG · ${serial} ★</span>
+                      <span class="reward-holo__rule">${canAfford ? '可立即触发' : `◈ ${Math.min(coinsVal, cost)}/${cost}`}</span>
+                    </div>
+                  </div>
+                  <div class="reward-holo__shine" aria-hidden="true"></div>
+                  <div class="reward-holo__glare" aria-hidden="true"></div>
                 </div>
-                ${it.note ? `<div class="muted" style="font-size:11.5px; margin-top:3px;">${esc(it.note)}</div>` : ''}
-              </div>
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                <span style="font-family:var(--mono); font-size:12.5px; font-weight:600; color:var(--ink);">◈ ${it.costCoins} 币</span>
-                <button class="${canAfford ? 'primary' : 'ghost'}" style="padding:4px 10px; font-size:12px;" ${canAfford ? '' : 'disabled'} data-click="redeemShopItemUi" data-a0="${esc(it.id)}" data-a1="${esc(it.title)}" data-n2="${Number(it.costCoins) || 0}">${canAfford ? '立即兑换' : `差 ${Math.max(1, (Number(it.costCoins) || 0) - coinsVal)} 币`}</button>
               </div>
             </div>
           `;
@@ -1152,8 +2175,8 @@
         if (ap.enabled) {
           apEl.className = 'pill ok';
           apEl.textContent = ap.progressPct > 0
-            ? `✦ 无感托管 · 距自动结算 ${ap.remainingMin} 分 (${ap.progressPct}%)`
-            : `✦ 无感托管中（每 ${ap.blockMin} 分自动结算）`;
+            ? `✦ 托管中 · ${ap.remainingMin} 分后结算`
+            : `✦ 托管中 · 每 ${ap.blockMin} 分结算`;
           if (apArc) {
             apArc.setAttribute('stroke-dashoffset', String((201.1 * (1 - (ap.progressPct || 0) / 100)).toFixed(1)));
             const ringColor = (ch && ch.ultradianAlert) ? 'var(--warn)' : ((coh && coh.status === 'deep') ? 'var(--ok)' : 'var(--gold)');
@@ -1187,12 +2210,13 @@
             astroWrap.classList.remove('mode-auto', 'in-flow');
             astroWrap.classList.add('mode-manual');
           }
-          if (modeLabel) modeLabel.textContent = '定盘';
+          const resumeAt = STATE.profile.rules?.autopilotResumeAt;
+          if (modeLabel) modeLabel.textContent = resumeAt ? '暂停' : '定盘';
           apEl.className = 'pill';
-          apEl.textContent = '手动托管模式（点击开启无感托管）';
+          apEl.textContent = resumeAt ? '托管已暂停 · ' + pilotTime(resumeAt) + ' 恢复' : '手动模式 · 管理托管';
           if (apArc) apArc.setAttribute('stroke-dashoffset', '201.1');
-          if (apPct) apPct.textContent = '手动';
-          if (apSub) apSub.textContent = '当前为手动定盘模式';
+          if (apPct) apPct.textContent = resumeAt ? '暂停' : '手动';
+          if (apSub) apSub.textContent = resumeAt ? pilotTime(resumeAt) + ' 自动恢复' : '当前为手动定盘模式';
         }
       }
       const cp = document.getElementById('chronoPill');
@@ -1283,52 +2307,91 @@
         }
       }
 
-      // 个人知识星图 SVG（概念共现图谱，点击节点自动筛选知识库）
+      // 个人知识星图 SVG（发光星云星轨概念图谱，点击节点自动筛选知识库）
       const kg = STATE.knowledgeGraph;
       const kgWrap = document.getElementById('kgWrap');
       if (kg && kgWrap) {
         const nodes = kg.nodes || [];
         const edges = kg.edges || [];
         const km = document.getElementById('kgMeta');
-        if (km) km.textContent = nodes.length ? `已萃取 ${nodes.length} 个核心概念 · 点击节点筛选` : '留下更多带笔记的成果后自动织网';
+        if (km) km.textContent = nodes.length ? `已萃取 ${nodes.length} 个核心概念 · 悬停高亮关联，点击筛选笔记` : '留下更多带笔记的成果后自动织网';
         if (!nodes.length) {
           kgWrap.innerHTML = '<div class="muted" style="padding:10px 0;">暂无足够概念节点，完成带笔记的主线后将自动生成你的知识星图。</div>';
         } else {
-          const W = 720, H = 220, cx = W / 2, cy = H / 2;
+          const W = 760, H = 330, cx = W / 2, cy = H / 2;
           const pos = {};
           const maxW = Math.max(1, ...nodes.map((n) => n.weight || 1));
+          const ring1Count = Math.min(6, Math.max(0, nodes.length - 1));
+          const ring2Count = Math.max(0, nodes.length - 7);
           nodes.forEach((n, idx) => {
             if (idx === 0) {
-              pos[n.id] = { x: cx, y: cy };
+              pos[n.id] = { x: cx, y: cy, ring: 0 };
             } else {
               const ring = idx <= 6 ? 1 : 2;
-              const ringCount = ring === 1 ? Math.min(6, nodes.length - 1) : Math.max(1, nodes.length - 7);
+              const ringCount = ring === 1 ? ring1Count : Math.max(1, ring2Count);
               const localIdx = ring === 1 ? (idx - 1) : (idx - 7);
-              const angle = (Math.PI * 2 * localIdx) / ringCount - Math.PI / 2 + (ring === 2 ? 0.35 : 0);
-              const rx = ring === 1 ? 148 : 275;
-              const ry = ring === 1 ? 66 : 86;
-              pos[n.id] = { x: Math.round(cx + Math.cos(angle) * rx), y: Math.round(cy + Math.sin(angle) * ry) };
+              const angle = (Math.PI * 2 * localIdx) / ringCount - Math.PI / 2 + (ring === 2 ? Math.PI / Math.max(4, ringCount) : 0.14);
+              const rx = ring === 1 ? 168 : 302;
+              const ry = ring === 1 ? 82 : 122;
+              pos[n.id] = {
+                x: Math.round(cx + Math.cos(angle) * rx),
+                y: Math.round(cy + Math.sin(angle) * ry),
+                ring,
+              };
             }
           });
-          const edgeSvg = edges.map((e) => {
+          const dustSeeds = [
+            [64, 48, 1.4], [142, 26, 1.1], [238, 44, 1.2], [534, 34, 1.5], [648, 52, 1.2], [708, 96, 1.3],
+            [52, 246, 1.2], [116, 294, 1.4], [254, 304, 1.1], [506, 298, 1.3], [656, 278, 1.5], [718, 224, 1.1],
+            [184, 152, 1.0], [588, 168, 1.1],
+          ];
+          const dustSvg = dustSeeds.map(([dx, dy, dr], i) => `<circle class="sg-kg-dust" cx="${dx}" cy="${dy}" r="${dr}" style="animation-delay:${(i * 0.35).toFixed(2)}s" />`).join('');
+          const orbitSvg = `
+            <ellipse class="sg-kg-orbit" cx="${cx}" cy="${cy}" rx="168" ry="82" />
+            <ellipse class="sg-kg-orbit outer" cx="${cx}" cy="${cy}" rx="302" ry="122" />
+          `;
+          const edgeSvg = edges.map((e, idx) => {
             const a = pos[e.source], b = pos[e.target];
             if (!a || !b) return '';
-            return `<line class="sg-kg-edge" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="var(--hairline-strong)" stroke-width="${Math.min(2.5, 0.8 + e.weight * 0.5)}" />`;
+            const mx = (a.x + b.x) / 2;
+            const my = (a.y + b.y) / 2;
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const len = Math.hypot(dx, dy) || 1;
+            const bend = (idx % 2 === 0 ? 1 : -1) * Math.min(22, len * 0.09);
+            const qx = (mx - (dy / len) * bend).toFixed(1);
+            const qy = (my + (dx / len) * bend).toFixed(1);
+            const sw = Math.min(2.4, 0.9 + (e.weight || 1) * 0.38).toFixed(2);
+            return `<path class="sg-kg-edge" data-source="${esc(e.source)}" data-target="${esc(e.target)}" d="M${a.x} ${a.y} Q${qx} ${qy} ${b.x} ${b.y}" stroke-width="${sw}" />`;
           }).join('');
+          const measureLabelWidth = (text) => {
+            let units = 0;
+            for (const ch of text) units += ch.charCodeAt(0) > 127 ? 11.4 : 6.8;
+            return Math.max(46, Math.round(units + 18));
+          };
           const nodeSvg = nodes.map((n, idx) => {
             const p = pos[n.id];
-            const r = Math.round(13 + (n.weight / maxW) * 10);
-            const fill = idx === 0 ? 'var(--ink)' : 'var(--surface)';
-            const stroke = idx === 0 ? 'var(--gold)' : 'var(--hairline-strong)';
-            const textColor = idx === 0 ? 'var(--bg)' : 'var(--ink)';
+            const ratio = (n.weight || 1) / maxW;
+            const r = idx === 0 ? 17 : (p.ring === 1 ? Math.round(8.5 + ratio * 4) : Math.round(6.5 + ratio * 3.5));
+            const tier = idx === 0 ? 'core' : (p.ring === 1 ? 'inner' : 'outer');
+            const fullLabel = String(n.label || '');
+            const displayLabel = fullLabel.length > 10 ? `${fullLabel.slice(0, 9)}…` : fullLabel;
+            const pillW = measureLabelWidth(displayLabel);
+            const pillH = idx === 0 ? 24 : 21;
+            const labelY = p.y + r + (idx === 0 ? 18 : 15);
             return `
-              <g class="sg-kg-node" style="animation-delay:${Math.min(240, idx * 32)}ms;" data-click="filterKbByConcept" data-a0="${esc(n.label)}">
-                <circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="1.5" />
-                <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="${textColor}">${esc(n.label.slice(0, 6))}</text>
+              <g class="sg-kg-node tier-${tier}" data-node="${esc(n.id)}" role="button" tabindex="0" style="animation-delay:${Math.min(300, idx * 28)}ms;" data-click="filterKbByConcept" data-a0="${esc(fullLabel)}">
+                <title>${esc(fullLabel)} · 关联度 ${n.weight || 1}（点击筛选笔记）</title>
+                <circle class="kg-halo" cx="${p.x}" cy="${p.y}" r="${r + (idx === 0 ? 13 : 8)}" />
+                ${idx === 0 ? `<circle class="kg-ring" cx="${p.x}" cy="${p.y}" r="${r + 6}" />` : ''}
+                <circle class="kg-star" cx="${p.x}" cy="${p.y}" r="${r}" fill="url(#sgKgGrad-${tier})" />
+                <circle class="kg-glint" cx="${(p.x - r * 0.28).toFixed(1)}" cy="${(p.y - r * 0.28).toFixed(1)}" r="${Math.max(1.8, r * 0.24).toFixed(1)}" />
+                <rect class="kg-pill" x="${Math.round(p.x - pillW / 2)}" y="${Math.round(labelY - pillH / 2)}" width="${pillW}" height="${pillH}" rx="${Math.round(pillH / 2)}" />
+                <text class="kg-label" x="${p.x}" y="${labelY + 4}" text-anchor="middle">${esc(displayLabel)}</text>
               </g>
             `;
           }).join('');
-          kgWrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; max-height:220px; display:block;">${edgeSvg}${nodeSvg}</svg>`;
+          kgWrap.innerHTML = `<div class="kg-stage"><svg class="kg-svg" viewBox="0 0 ${W} ${H}" aria-label="个人知识星图"><defs><radialGradient id="sgKgNebula" cx="50%" cy="50%" r="54%"><stop offset="0%" stop-color="#6b85ff" stop-opacity=".22"/><stop offset="52%" stop-color="#9e7bff" stop-opacity=".08"/><stop offset="100%" stop-color="#6b85ff" stop-opacity="0"/></radialGradient><radialGradient id="sgKgGrad-core" cx="35%" cy="32%" r="70%"><stop offset="0%" stop-color="#ffffff"/><stop offset="46%" stop-color="#a8c3ff"/><stop offset="100%" stop-color="#5d76ff"/></radialGradient><radialGradient id="sgKgGrad-inner" cx="35%" cy="32%" r="70%"><stop offset="0%" stop-color="#f0f5ff"/><stop offset="52%" stop-color="#8daeff"/><stop offset="100%" stop-color="#7c63f6"/></radialGradient><radialGradient id="sgKgGrad-outer" cx="35%" cy="32%" r="70%"><stop offset="0%" stop-color="#eef7ff"/><stop offset="55%" stop-color="#7dd3fc"/><stop offset="100%" stop-color="#6b7ff5"/></radialGradient></defs><ellipse cx="${cx}" cy="${cy}" rx="310" ry="135" fill="url(#sgKgNebula)" />${dustSvg}${orbitSvg}<g class="sg-kg-edges">${edgeSvg}</g><g class="sg-kg-nodes">${nodeSvg}</g></svg></div>`;
         }
       }
 
@@ -1346,6 +2409,7 @@
       const todayYmd = (STATE.quests && STATE.quests.date) || '';
       document.getElementById('dayStrip').innerHTML = (ins.last7Days || []).map((d) => `
         <div class="day-cell ${d.met ? 'met' : ''} ${d.date === todayYmd ? 'today' : ''}" title="${esc(d.date)}：${d.count} 条成果">
+          <div class="day-week">${d.date === todayYmd ? '今天' : '周' + '日一二三四五六'[new Date(d.date + 'T12:00:00').getDay()]}</div>
           <div>${esc(d.label)}</div>
           <span class="day-seal-dot" aria-hidden="true"></span>
         </div>
@@ -1369,6 +2433,7 @@
       }
 
       // Main Quests
+      const expandedReceipts = new Set(Array.from(document.querySelectorAll('#mainList details[open]'), el => el.dataset.quest));
       const attrMap = Object.fromEntries((p.attributes || []).map((a) => [a.id, a]));
       document.getElementById('mainList').innerHTML = (STATE.quests.main || []).map((m) => {
         const isRun = runningSession && runningSession.questId === m.id;
@@ -1377,28 +2442,36 @@
         const attrTag = attr ? attr.name : m.attrId;
         const resumeHtml = /^https?:\/\//i.test(m.resumeTarget || '')
           ? `<a href="${esc(m.resumeTarget)}" target="_blank" style="color:var(--ink);">${esc(m.resumeTarget)}</a>`
-          : esc(m.resumeTarget || '未设置入口');
+          : esc(m.resumeTarget || '');
         return `
-        <div class="quest-main ${isRun ? 'running' : ''}">
+        <div data-task="${esc(m.id)}" class="quest-main ${isRun ? 'running' : ''}">
           <div class="quest-head">
             <div>
-              <div class="quest-title">${esc(m.title)}</div>
+              <div class="quest-title"><button class="task-grip" draggable="true" data-move="${esc(m.id)}" data-click="moveMain" data-a0="${esc(m.id)}" aria-label="调整主线顺序" title="拖动排序，或点击调整顺序">⠿</button> ${esc(m.title)}</div>
               ${m.nextStep ? `<div style="font-size:12.5px; color:var(--ink); margin-top:3px;"><strong>下次先做：</strong>${esc(m.nextStep)}</div>` : ''}
-              <div class="muted">${resumeHtml} · ${esc(m.lastNote || '准备就绪')}</div>
-              ${m.lastReceipt ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">最近回执｜投入：${esc(m.lastReceipt.input?.summary || '')} · 产出：${esc(m.lastReceipt.output?.summary || '')} · 掌握：${esc(m.lastReceipt.mastery?.summary || '')}</div>` : ''}
+              ${resumeHtml || m.lastNote ? `<div class="quest-note">${[resumeHtml, esc(m.lastNote || '')].filter(Boolean).join(' · ')}</div>` : ''}
             </div>
             <div style="display:flex; gap:5px; flex-shrink:0;">
               <button class="icon-btn" aria-label="编辑主线：${esc(m.title)}" data-click="openQuestEditor" data-a0="main" data-a1="${esc(m.id)}">编辑</button>
               <button class="icon-btn danger" aria-label="删除主线：${esc(m.title)}" data-click="removeQuest" data-a0="${esc(m.id)}">删除</button>
             </div>
           </div>
+          <div class="quest-meta">
+            <span>${esc(attrTag)} +${m.rewardExp} EXP</span>
+            ${m.rewardMin > 0 ? `<span>+${m.rewardMin} 分钟自由时间</span>` : ''}
+            <button class="icon-btn" data-click="inspectQuest" data-a0="${esc(m.id)}">已推进 ${m.progressCount || 0} 轮 · 查看记录</button>
+          </div>
+          ${m.lastReceipt ? `<details class="quest-receipt" data-quest="${esc(m.id)}" ${expandedReceipts.has(String(m.id)) ? 'open' : ''}>
+            <summary>最近回执</summary>
+            <div>投入 · ${esc(m.lastReceipt.input?.summary || '暂无记录')}</div>
+            <div>产出 · ${esc(m.lastReceipt.output?.summary || '暂无记录')}</div>
+            <div>掌握 · ${esc(m.lastReceipt.mastery?.summary || '待验证')}</div>
+          </details>` : ''}
           <div class="row">
             ${isRun
               ? `<button class="primary" aria-label="结束并结算主线：${esc(m.title)}" data-click="finishRunning">结束并结算</button>`
-              : `<button class="${isRecommended ? 'ghost' : 'primary'}" aria-label="开始推进主线：${esc(m.title)}，任务计时预估 ${m.estMin || 25} 分钟" title="按该主线的预估时长开启计时" data-click="startQuest" data-a0="${esc(m.id)}">开始推进 · 任务预估 ${m.estMin || 25} 分</button>
+              : `<button class="${isRecommended ? 'ghost' : 'primary'}" aria-label="开始推进主线：${esc(m.title)}，任务计时预估 ${m.estMin || 25} 分钟" title="按该主线的预估时长开启计时" data-click="startQuest" data-a0="${esc(m.id)}">开始推进 · ${m.estMin || 25} 分钟</button>
                  <button class="ghost" aria-label="直接结算主线：${esc(m.title)}" data-click="openComplete" data-a0="${esc(m.id)}">直接结算</button>`}
-            <span class="pill">${esc(attrTag)} +${m.rewardExp} EXP / +${m.rewardMin} 分</span>
-            <span class="muted">累计推进 ${m.progressCount || 0} 轮</span>
           </div>
         </div>`;
       }).join('') || '<div class="muted">暂无主线，点击右上角新建或让 AI 帮你拆解第一步。</div>';
@@ -1448,12 +2521,13 @@
 
       // Radar & Attributes
       renderAttrRadar(p.attributes || []);
+      const oldExp = new Map([...document.querySelectorAll('#attrList [data-exp]')].map(el=>[el.dataset.exp,el.dataset.numVal]));
       document.getElementById('attrList').innerHTML = (p.attributes || []).map((a) => `
         <div class="attr-row">
           <div class="attr-head">
             <span><strong>${esc(a.name)}</strong> <span class="kbd" style="margin-left:4px;">Lv.${a.level}</span>${a.dreyfusStage ? `<span class="muted" style="font-size:11px; margin-left:6px;">${esc(a.dreyfusStage.name)}</span>` : ''}${a.rusty ? `<span class="pill warn" style="margin-left:6px; padding:1px 6px; font-size:10.5px;">需温习 · ${a.daysSincePractice}天</span>` : ''}</span>
             <span style="display:flex; align-items:center; gap:6px;">
-              <span class="muted" style="font-family:var(--mono);">${a.into}/${a.need}</span>
+              <span class="muted" data-exp="${esc(a.id)}" style="font-family:var(--mono);">${a.into}/${a.need}</span>
               <button class="icon-btn" style="padding:2px 7px; font-size:11px;" aria-label="重命名成长属性：${esc(a.name)}" data-click="renameAttr" data-a0="${esc(a.id)}">改名</button>
               ${(p.attributes || []).length > 1 ? `<button class="icon-btn danger" style="padding:2px 7px; font-size:11px;" aria-label="删除成长属性：${esc(a.name)}" data-click="removeAttr" data-a0="${esc(a.id)}">×</button>` : ''}
             </span>
@@ -1461,6 +2535,11 @@
           <div class="bar"><i style="width:${a.pct || 0}%"></i></div>
         </div>
       `).join('');
+      document.querySelectorAll('#attrList [data-exp]').forEach((el,i)=>{
+        const attr = p.attributes[i];
+        if (oldExp.has(attr.id)) el.dataset.numVal = oldExp.get(attr.id);
+        tweenNumberText(el,attr.into,value=>value+'/'+attr.need);
+      });
 
       // Milestones
       const ms = STATE.milestones || [];
@@ -1753,9 +2832,22 @@
     window.startQuest = async (id, durationMin) => {
       const m = (STATE.quests.main || []).find((x) => x.id === id);
       if (!m) return;
-      await api('/api/growth/session/start', { method: 'POST', body: JSON.stringify({ id: m.id, durationMin }) });
+      const started = await api('/api/growth/session/start', { method: 'POST', body: JSON.stringify({ id: m.id, durationMin }) });
+      if (!started.ok) {
+        showToast(started.error === 'active_session' ? '已有专注在进行，请先结束本轮。' : '启动失败：' + started.error);
+        return refresh();
+      }
+      if (started && started.ok && started.session && started.session.sessionId) {
+        const nba = STATE && STATE.nextBestAction;
+        if (nba && (nba.questId === m.id || nba.id === m.id)) {
+          api('/api/eval/recommendation', {
+            method: 'POST',
+            body: JSON.stringify({ kind: 'hero', event: 'accepted', itemId: m.id, sessionId: started.session.sessionId }),
+          }).catch((err) => console.warn('[host3] eval recommendation accept failed:', err && err.message));
+        }
+      }
       if (/^https?:\/\//i.test(m.resumeTarget || '')) window.open(m.resumeTarget, '_blank');
-      showToast('已开始推进，手表与手机同步倒计时');
+      showToast('已开始专注');
       await refresh();
     };
     window.finishRunning = () => {
@@ -1765,8 +2857,10 @@
     };
     document.getElementById('sessFinishBtn').onclick = () => window.finishRunning();
     document.getElementById('sessCancelBtn').onclick = async () => {
-      toggleFocusNoise(true);
-      await api('/api/growth/session/stop', { method: 'POST', body: '{}' });
+      if (!runningSession?.sessionId) return refresh();
+      const stopped = await api('/api/growth/session/stop', { method: 'POST', body: JSON.stringify({ sessionId: runningSession.sessionId }) });
+      if (stopped.ok) toggleFocusNoise(true);
+      else showToast('专注状态已变化，未停止其他任务。');
       await refresh();
     };
 
@@ -1856,41 +2950,57 @@
     document.getElementById('cmpSubmit').onclick = async () => {
       if (!activeQuestId) return;
       const dur = Number(document.getElementById('completeDlg').dataset.durationMin) || 0;
-      const res = await api('/api/growth/quests/complete', {
+      const settlingRunning = Boolean(runningSession && runningSession.questId === activeQuestId && runningSession.sessionId);
+      const endpoint = settlingRunning ? '/api/growth/session/settle' : '/api/growth/quests/complete';
+      const payload = {
+        id: activeQuestId,
+        questId: activeQuestId,
+        ...(settlingRunning ? { sessionId: runningSession.sessionId } : {}),
+        evidenceType: document.getElementById('cmpEvidence').value,
+        note: document.getElementById('cmpNote').value,
+        nextStep: document.getElementById('cmpNextStep').value,
+        resumeTarget: document.getElementById('cmpResume').value,
+        durationMin: dur,
+        feynmanPassed: !!feynmanState.passed,
+        feynmanToken: feynmanState.passed ? (feynmanState.token || '') : '',
+      };
+      const res = await api(endpoint, {
         method: 'POST',
-        body: JSON.stringify({
-          id: activeQuestId,
-          evidenceType: document.getElementById('cmpEvidence').value,
-          note: document.getElementById('cmpNote').value,
-          nextStep: document.getElementById('cmpNextStep').value,
-          resumeTarget: document.getElementById('cmpResume').value,
-          durationMin: dur,
-          feynmanPassed: !!feynmanState.passed,
-          feynmanToken: feynmanState.passed ? (feynmanState.token || '') : '',
-        }),
+        body: JSON.stringify(payload),
       });
+      if (!res.ok) {
+        showToast('结算失败，已保留填写内容。请核对当前专注状态后重试。');
+        return;
+      }
       if (runningSession && runningSession.questId === activeQuestId) {
         toggleFocusNoise(true);
         saveSession(null);
       }
       document.getElementById('completeDlg').close();
+      if (!res.alreadyDone && !res.alreadySettled && !res.pendingReview) {
+        collectReward([...mainList.querySelectorAll('[data-task]')].find(el=>el.dataset.task===activeQuestId));
+      }
       await refresh();
-      if (res && res.receipt) {
-        showToast(`进展回执｜投入：${res.receipt.input.summary}；产出：${res.receipt.output.summary}；掌握：${res.receipt.mastery.summary}`, 6000);
-      } else if (res && res.trustTier === 'self_report') {
+      if (res.alreadyDone || res.alreadySettled) {
+        showToast('本轮已结算，未重复发放。');
+      } else if (res.pendingReview) {
+        showToast('已提交，等待核对。');
+      } else if (res.trustTier === 'self_report') {
         showToast('口头勾选已记录（无实测/成果，娱乐预算 +0 分）', 5000);
+      } else if (res.receipt) {
+        showToast(`进展回执｜投入：${res.receipt.input.summary}；产出：${res.receipt.output.summary}；掌握：${res.receipt.mastery.summary} · 自由时间到账 ${res.creditedMin} 分钟`, 6000);
       } else if (res && res.ok) {
         const coinTxt = res.rewardCoins ? ` · +${res.rewardCoins} 成长币` : '';
         const ovTxt = res.overflowMin > 0 ? `（${res.overflowMin}分满额已转币）` : '';
         if (res.crit) {
-          showCeremony('FLOW CRIT · 灵感暴击 ×1.5', `心流暴击触发！`, `+${res.rewardExp} EXP · +${res.rewardMin} 分预算${coinTxt}${ovTxt}`);
+          showCeremony('FLOW CRIT · 灵感暴击 ×1.5', `心流暴击触发！`, `+${res.rewardExp} EXP · +${res.creditedMin} 分预算${coinTxt}${ovTxt}`);
         } else if (res.attrResult && res.attrResult.leveledUp) {
           const a = res.attrResult.attr;
-          showCeremony('ATTRIBUTE LEVEL UP', `${a.name} 突破至 Lv.${a.level}`, `本次结算 +${res.rewardExp} EXP · +${res.rewardMin} 分预算${coinTxt}${ovTxt}`);
+          showCeremony('ATTRIBUTE LEVEL UP', `${a.name} 突破至 Lv.${a.level}`, `本次结算 +${res.rewardExp} EXP · +${res.creditedMin} 分预算${coinTxt}${ovTxt}`);
         } else if (res.trustTier === 'mastery') {
-          showCeremony('MASTERY VERIFIED · 120%', `高成色成果结算`, `+${res.rewardExp} EXP · +${res.rewardMin} 分预算${coinTxt}${ovTxt}`);
+          showCeremony('MASTERY VERIFIED · 120%', `高成色成果结算`, `+${res.rewardExp} EXP · +${res.creditedMin} 分预算${coinTxt}${ovTxt}`);
         } else {
-          showToast(`${res.trustLabel || '已结算'}：+${res.rewardExp || 0} EXP · +${res.rewardMin || 0} 分${coinTxt}${ovTxt}`);
+          showToast(`${res.trustLabel || '已结算'}：+${res.rewardExp || 0} EXP · +${res.creditedMin} 分${coinTxt}${ovTxt}`);
         }
       }
     };
@@ -1921,9 +3031,166 @@
       });
       if (res && res.ok) {
         await refresh();
-        showCeremony('REWARD REDEEMED', `已兑换：${title}`, `消耗 ${costCoins} 成长币 · 当前余额 ${res.coins} 币`);
+        const quotaTxt = res.creditedMin > 0 ? ` · +${res.creditedMin} 分自由额度已到账` : '';
+        showCeremony('REWARD REDEEMED', `已兑换：${title}`, `消耗 ${costCoins} 成长币${quotaTxt} · 当前余额 ${res.coins} 币`);
       } else {
         showToast((res && res.error) || '兑换失败');
+      }
+    };
+
+    function renderQuickLoopCard(st) {
+      const box = document.getElementById('quickLoopBanner');
+      if (!box || !st) return;
+      const tagEl = document.getElementById('quickLoopTag');
+      const titleEl = document.getElementById('quickLoopTitle');
+      const descEl = document.getElementById('quickLoopDesc');
+      const priBtn = document.getElementById('quickLoopPrimaryBtn');
+      const secBtn = document.getElementById('quickLoopSecondaryBtn');
+      const debt = st.debtStatus || {};
+      const live = st.studyLive || {};
+      const qr = st.quickRecharge || { remainingToday: 0 };
+      const aff = st.shopAffordable || null;
+      const rc = st.recallCard || null;
+      const remMin = st.quota && st.quota.remainMin != null ? Math.round(st.quota.remainMin) : 0;
+
+      secBtn.style.display = 'none';
+      secBtn.onclick = null;
+
+      if (debt.canFreshStart) {
+        box.style.display = 'flex';
+        tagEl.textContent = '🌱 新周期重启';
+        titleEl.textContent = debt.missDays >= 2
+          ? `历史断档 ${debt.missDays} 天已翻篇，一键清零旧惩罚`
+          : '今日从 0 负罪感重新起步';
+        descEl.textContent = '清零历史断档连坐扣分与兑换降权，并赠送起步自由额度至 15 分钟，今天轻装上阵。';
+        priBtn.textContent = '一键清零并领 +15 分';
+        priBtn.onclick = () => window.triggerFreshStartUi();
+        return;
+      }
+
+      if (live.learning) {
+        box.style.display = 'flex';
+        tagEl.textContent = '⚡ 实时充电中';
+        const srcMap = { study_page: '学习网页', focus_session: '专注会话', study_app: live.fgApp || '学习应用', physical_desk: '书桌在座' };
+        titleEl.textContent = `已识别你在「${srcMap[live.source] || '学习场景'}」持续学习`;
+        descEl.textContent = `今日有效学习 ${live.todayValidMin || 0} 分钟 · 已赚 +${live.todayEarnedMin || 0} 分自由额度 · 当前 1:${Number(live.exchangeRatio || 2).toFixed(1).replace(/\.0$/, '')} 实时兑换中。`;
+        priBtn.textContent = aff ? `兑换「${String(aff.title || '').slice(0, 10)}」` : '查看成长商城';
+        priBtn.onclick = () => {
+          if (aff) window.redeemShopItemUi(aff.id, aff.title, aff.costCoins);
+          else window.switchView('growth', 'shop');
+        };
+        return;
+      }
+
+      if (rc && qr.remainingToday > 0) {
+        box.style.display = 'flex';
+        tagEl.textContent = '⚡ 2 分钟速充';
+        titleEl.textContent = `刷 1 张到期复习卡「${String(rc.questTitle || '').slice(0, 22)}」，立刻领 +10 分自由额度`;
+        descEl.textContent = `无需开长专注，30 秒巩固旧知识即可当场到账自由时间（今日还可速充 ${qr.remainingToday} 次）。`;
+        priBtn.textContent = '去刷卡领 +10 分';
+        priBtn.onclick = () => {
+          const sec = document.getElementById('recallSection');
+          if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          window.revealRecall(rc.artifactId);
+        };
+        secBtn.style.display = 'inline-flex';
+        secBtn.textContent = '费曼速充 +12 分';
+        secBtn.onclick = () => window.openQuickFeynmanDlg();
+        return;
+      }
+
+      if (remMin <= 15 && qr.remainingToday > 0) {
+        box.style.display = 'flex';
+        tagEl.textContent = '⚡ 2 分钟速充';
+        titleEl.textContent = '娱乐余量偏低：用 1 句大白话复述，立刻领 +12 分自由额度';
+        descEl.textContent = `写 1 句你最近学到的核心要点或代码理解，无需等长计时，通过即刻到账（今日剩余 ${qr.remainingToday} 次）。`;
+        priBtn.textContent = '1 句话速充 +12 分';
+        priBtn.onclick = () => window.openQuickFeynmanDlg();
+        if (aff) {
+          secBtn.style.display = 'inline-flex';
+          secBtn.textContent = `花 ${aff.costCoins} 币兑「${String(aff.title || '').slice(0, 8)}」`;
+          secBtn.onclick = () => window.redeemShopItemUi(aff.id, aff.title, aff.costCoins);
+        }
+        return;
+      }
+
+      if (aff) {
+        box.style.display = 'flex';
+        tagEl.textContent = '🎁 成长币可兑换';
+        titleEl.textContent = `你有 ${Number(st.coins || 0)} 成长币，已够兑换「${aff.title}」`;
+        descEl.textContent = aff.grantMinutes > 0
+          ? `消耗 ${aff.costCoins} 币即可当场到账 +${aff.grantMinutes} 分钟无罪恶感自由额度。`
+          : `消耗 ${aff.costCoins} 币兑换真实犒劳，别让努力攒下的币一直躺在账上。`;
+        priBtn.textContent = `立即兑换 (${aff.costCoins} 币)`;
+        priBtn.onclick = () => window.redeemShopItemUi(aff.id, aff.title, aff.costCoins);
+        if (qr.remainingToday > 0) {
+          secBtn.style.display = 'inline-flex';
+          secBtn.textContent = '⚡ 费曼速充 +12 分';
+          secBtn.onclick = () => window.openQuickFeynmanDlg();
+        }
+        return;
+      }
+
+      const topMain = (st.quests && st.quests.main && st.quests.main[0]) || null;
+      if (topMain && !st.activeSession) {
+        box.style.display = 'flex';
+        tagEl.textContent = '30 秒极速步';
+        titleEl.textContent = `先推进 10 分钟「${String(topMain.title || '').slice(0, 24)}」`;
+        descEl.textContent = '不用一开始就憋大招，点一下开始，满 1 分钟即自动累计有效学习并按 1:2 兑换自由额度。';
+        priBtn.textContent = '▶ 10 分钟微推进';
+        priBtn.onclick = () => window.startQuest(topMain.id, 10);
+        return;
+      }
+
+      box.style.display = 'none';
+    }
+
+    window.triggerFreshStartUi = async () => {
+      const res = await api('/api/growth/fresh-start', { method: 'POST', body: '{}' });
+      if (res && res.ok) {
+        await refresh();
+        if (res.alreadyDone) showToast('今天已经开启过新周期啦');
+        else showCeremony('FRESH START', '新周期已开启', `历史断档惩罚已清零${res.creditedMin > 0 ? ` · +${res.creditedMin} 分自由额度已到账` : ''}`);
+      } else {
+        showToast((res && res.error) || '新周期重置失败');
+      }
+    };
+
+    window.openQuickFeynmanDlg = () => {
+      const dlg = document.getElementById('quickRechargeDlg');
+      if (!dlg) return;
+      const topMain = STATE && STATE.quests && STATE.quests.main && STATE.quests.main[0];
+      document.getElementById('qrTitleInput').value = (topMain && topMain.title) || '';
+      document.getElementById('qrAnswerInput').value = '';
+      document.getElementById('qrStatusText').textContent = '';
+      dlg.showModal();
+    };
+
+    window.submitQuickFeynmanRecharge = async () => {
+      const btn = document.getElementById('qrSubmitBtn');
+      const stEl = document.getElementById('qrStatusText');
+      const title = document.getElementById('qrTitleInput').value.trim() || '今日关键收获';
+      const answer = document.getElementById('qrAnswerInput').value.trim();
+      btn.disabled = true;
+      stEl.textContent = '正在核验…';
+      try {
+        const res = await api('/api/growth/quick-recharge', {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'feynman', title, answer }),
+        });
+        if (res && res.ok) {
+          document.getElementById('quickRechargeDlg').close();
+          await refresh();
+          showCeremony('QUICK RECHARGE', `+${res.creditedMin} 分钟自由额度已到账`, `${res.feedback || '费曼速充通过'} · +${res.rewardCoins || 10} 成长币`);
+        } else {
+          stEl.textContent = (res && res.error) || '未通过，请再具体写一句';
+          stEl.style.color = 'var(--warn)';
+        }
+      } catch (err) {
+        stEl.textContent = err.message || '提交失败';
+        stEl.style.color = 'var(--warn)';
+      } finally {
+        btn.disabled = false;
       }
     };
 
@@ -2185,11 +3452,90 @@
       await api('/api/growth/quests/complete', { method: 'POST', body: JSON.stringify({ id, evidenceType: 'process' }) });
       await refresh();
     };
-    window.removeQuest = async (id) => {
-      if (!(await sysConfirm('确认删除这条任务吗？', '删除任务'))) return;
-      if (runningSession && runningSession.questId === id) { toggleFocusNoise(true); saveSession(null); }
-      await api('/api/growth/quests/delete', { method: 'POST', body: JSON.stringify({ id }) });
+    const mainList = document.getElementById('mainList');
+    let dragging;
+    function clearDrop() {
+      mainList.querySelectorAll('.drop-before,.drop-after').forEach(el => el.classList.remove('drop-before','drop-after'));
+    }
+    mainList.ondragstart = e => {
+      const grip = e.target.closest('[data-move]');
+      if (!grip) return;
+      dragging = grip.dataset.move;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain',dragging);
+    };
+    mainList.ondragend = () => { dragging = null; clearDrop(); };
+    mainList.ondragover = e => {
+      const card = e.target.closest('[data-task]');
+      if (!card || !dragging) return;
+      e.preventDefault();
+      clearDrop();
+      const rect = card.getBoundingClientRect();
+      card.classList.add(e.clientY < rect.top+rect.height/2 ? 'drop-before' : 'drop-after');
+    };
+    mainList.ondrop = e => {
+      const card = e.target.closest('[data-task]');
+      if (!card || !dragging) return;
+      e.preventDefault();
+      if (card.dataset.task !== dragging) {
+        const ids = STATE.quests.main.map(m => m.id).filter(id => id !== dragging);
+        const pos = ids.indexOf(card.dataset.task);
+        if (pos !== -1) {
+          ids.splice(pos + Number(card.classList.contains('drop-after')),0,dragging);
+          void saveOrder(ids);
+        }
+      }
+      mainList.ondragend();
+    };
+    async function saveOrder(ids) {
+      const r = await api('/api/growth/quests/reorder',{method:'POST',body:JSON.stringify({ids})}).catch(err=>({ok:false,error:err.message}));
+      if (!r.ok) showToast(r.error);
       await refresh();
+    }
+    window.moveMain = id => {
+      const ids = STATE.quests.main.map(m => m.id);
+      const i = ids.indexOf(id);
+      if (i < 0) return;
+      function move(to) {
+        ids.splice(i,1);
+        ids.splice(to,0,id);
+        return saveOrder(ids);
+      }
+      panel('调整主线顺序',[STATE.quests.main[i].title],{
+        ...(i > 0 ? {上移:()=>move(i-1)} : {}),
+        ...(i < ids.length-1 ? {下移:()=>move(i+1)} : {})
+      });
+    };
+    window.removeQuest = async id => {
+      const active = runningSession?.questId === id;
+      if (!(await sysConfirm(active ? '删除会结束本轮专注，撤销只恢复任务。继续吗？' : '确认删除这条任务吗？','删除任务'))) return;
+      const result = await api('/api/growth/quests/delete',{method:'POST',body:JSON.stringify({id,allowUndo:true})}).catch(err=>({ok:false,error:err.message}));
+      if (!result.ok) return showToast(result.error);
+      if (active) { toggleFocusNoise(true); saveSession(null); }
+      const card = [...document.querySelectorAll('[data-click=removeQuest]')].find(b=>b.dataset.a0===id)?.closest('[data-task],.item-row');
+      const otherCards = [...mainList.querySelectorAll('[data-task]')];
+      const positions = new Map(otherCards.map(c=>[c.dataset.task,c.getBoundingClientRect().top]));
+      await motion(card,[{opacity:1},{opacity:0,translate:'-16px 0'}],180)?.finished;
+      await refresh();
+      for (const c of mainList.querySelectorAll('[data-task]')) {
+        if (!positions.has(c.dataset.task)) continue;
+        const dy = positions.get(c.dataset.task)-c.getBoundingClientRect().top;
+        if (dy) motion(c,[{translate:'0 '+dy+'px'},{translate:'0 0'}]);
+      }
+      if (!result.undoToken) return showToast('任务已删除，当前服务版本不支持撤销');
+      const toast = document.createElement('div');
+      toast.className = 'toast-item';
+      toast.textContent = '已删除任务　';
+      const undo = document.createElement('button');
+      undo.textContent = '撤销';
+      undo.onclick = async () => {
+        undo.disabled = true;
+        const restored = await api('/api/growth/quests/restore',{method:'POST',body:JSON.stringify({token:result.undoToken})}).catch(err=>({ok:false,error:err.message}));
+        showToast(restored.ok ? '已恢复任务' : restored.error);
+        await refresh();
+      };
+      toast.append(undo);
+      mountSingleToast(toast,10000);
     };
     window.revokeArt = async (artifactId) => {
       if (!(await sysConfirm('确认撤回这条未实际完成的结算？将精确扣回本次发放的预算与 EXP。', '诚实撤回'))) return;
@@ -2221,8 +3567,8 @@
     };
     document.getElementById('qeSave').onclick = async () => {
       const title = document.getElementById('qeTitle').value.trim();
-      if (!title) return;
-      await api(editorMode.id ? '/api/growth/quests/update' : '/api/growth/quests', {
+      if (!title) { document.getElementById('qeTitle').focus(); return; }
+      const saved = await api(editorMode.id ? '/api/growth/quests/update' : '/api/growth/quests', {
         method: 'POST',
         body: JSON.stringify({
           id: editorMode.id, kind: editorMode.kind, title,
@@ -2233,34 +3579,114 @@
           resumeTarget: document.getElementById('qeResume').value.trim(),
         }),
       });
+      if (!saved.ok) return panel('任务保存失败',[saved.error || '请检查任务信息']);
       document.getElementById('questEditorDlg').close();
       await refresh();
+      if (saved.item) {
+        const card = [...document.querySelectorAll('[data-click=removeQuest]')].find(b=>b.dataset.a0===saved.item.id)?.closest('[data-task],.item-row');
+        motion(card,[{opacity:.15,translate:'0 -12px',clipPath:'inset(0 0 90% 0)'},{opacity:1,translate:'0 0',clipPath:'inset(0)'}]);
+      }
     };
     document.getElementById('newMainBtn').onclick = () => window.openQuestEditor('main');
     document.getElementById('newDailyBtn').onclick = () => window.openQuestEditor('daily');
 
     // Profile, Awaken, Pause, Emergency, Ledger
     function openProfileDlg() {
+      if (!STATE?.ok) return showToast('个人配置尚未同步');
       const p = STATE.profile || {};
       document.getElementById('pfName').value = p.hostName || '宿主';
       document.getElementById('pfPersona').value = (p.persona && p.persona.style) || 'calm-copilot';
       document.getElementById('pfConstraint').value = (p.rules && p.rules.constraintLevel) || 'balanced';
       document.getElementById('pfWatchRepo').value = (p.sensors && p.sensors.watchRepo) || '';
+      profileBaseline = profileValues();
+      profileTabs[0].click();
       document.getElementById('profileDlg').showModal();
     }
-    document.getElementById('sidebarHostCard').onclick = () => openProfileDlg();
+    const profileDialog = document.getElementById('profileDlg');
+    const profileFields = ['pfName','pfPersona','pfConstraint','pfWatchRepo'];
+    const profileValues = () => JSON.stringify(profileFields.map(id=>document.getElementById(id).value));
+    let profileBaseline;
+    async function requestProfileClose(e) {
+      if (profileValues() === profileBaseline) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (await sysConfirm('放弃未保存的修改并关闭？','配置尚未保存')) profileDialog.close();
+    }
+    profileDialog.addEventListener('cancel',requestProfileClose);
+    profileDialog.querySelector('[data-a0="profileDlg"]').addEventListener('click',requestProfileClose);
+    const profileTabs = document.querySelectorAll('#profileDlg .settings-index button');
+    function updateProfilePreview() {
+      const describe = id => {
+        const [option] = document.getElementById(id).selectedOptions;
+        return option ? option.textContent.split('（')[0] : '未选择';
+      };
+      document.getElementById('personaPreview').textContent = describe('pfPersona');
+      document.getElementById('constraintPreview').textContent = describe('pfConstraint');
+      document.getElementById('repoPreview').textContent = document.getElementById('pfWatchRepo').value.trim() ? '已配置' : '未配置';
+    }
+    for (const link of document.querySelectorAll('#profileDlg .profile-links button')) {
+      link.onclick = () => {
+        const panel = document.getElementById(link.getAttribute('aria-controls'));
+        document.querySelector('#profileDlg .settings-index [aria-controls="' + panel.id + '"]').click();
+        panel.querySelector('select,input').focus();
+      };
+    }
+    profileTabs.forEach(tab => {
+      tab.onclick = () => {
+        if (tab === profileTabs[0]) updateProfilePreview();
+        alignTabTrace([...profileTabs].find(option=>option.getAttribute('aria-pressed')==='true'),tab);
+        for (const option of profileTabs) {
+          option.setAttribute('aria-pressed', String(option === tab));
+          document.getElementById(option.getAttribute('aria-controls')).hidden = option !== tab;
+        }
+      };
+    });
+    for (const group of document.querySelectorAll('.settings-index,.growth-links,#aurora header nav,#deskSettings')) {
+      group.addEventListener('keydown', event => {
+        if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        const buttons = [...group.querySelectorAll('button:enabled')];
+        const current = buttons.indexOf(event.target);
+        if (current < 0) return;
+        const vertical = group.matches('#deskSettings,.settings-index');
+        const previous = vertical ? 'ArrowUp' : 'ArrowLeft';
+        const next = vertical ? 'ArrowDown' : 'ArrowRight';
+        let index;
+        if (event.key === previous) index = (current + buttons.length - 1) % buttons.length;
+        else if (event.key === next) index = (current + 1) % buttons.length;
+        else if (event.key === 'Home') index = 0;
+        else if (event.key === 'End') index = buttons.length - 1;
+        else return;
+        event.preventDefault();
+        buttons[index].focus();
+      });
+    }
+    inspect(document.getElementById('sidebarHostCard'), profilePanel);
+    window.customizeHost = openProfileDlg;
     document.getElementById('pfSave').onclick = async () => {
-      await api('/api/growth/profile', {
+      const submitted = profileValues();
+      const saveBtn = document.getElementById('pfSave');
+      saveBtn.disabled = true;
+      const saved = await api('/api/growth/profile', {
         method: 'POST',
         body: JSON.stringify({
           hostName: document.getElementById('pfName').value,
           persona: { style: document.getElementById('pfPersona').value },
-          rules: { ...(STATE && STATE.profile && STATE.profile.rules || {}), constraintLevel: document.getElementById('pfConstraint').value },
+          rules: { constraintLevel: document.getElementById('pfConstraint').value },
           sensors: { ...(STATE && STATE.profile && STATE.profile.sensors || {}), watchRepo: document.getElementById('pfWatchRepo').value.trim() },
         }),
-      });
-      document.getElementById('profileDlg').close();
-      showToast('系统配置已更新');
+      }).catch(err=>({ok:false,error:err.message}));
+      saveBtn.disabled = false;
+      if (!saved.ok) return panel('未能保存',[saved.error || '请检查配置']);
+      profileBaseline = submitted;
+      if (submitted === profileValues() && profileDialog.open) {
+        saveBtn.textContent = '✓ 已保存';
+        saveBtn.disabled = true;
+        await motion(saveBtn,[{scale:.94},{scale:1}],280)?.finished;
+        saveBtn.textContent = '保存配置';
+        saveBtn.disabled = false;
+        if (submitted === profileValues() && profileDialog.open) profileDialog.close();
+      }
+      showToast('✓ 系统配置已更新');
       await refresh();
     };
     document.getElementById('adjBtn').onclick = async () => {
@@ -2288,8 +3714,14 @@
     };
 
     document.getElementById('budgetBox').onclick = async () => {
-      const r = await api('/api/ledger/events?limit=30');
-      const q = (r && r.quota) || {};
+      const r = await api('/api/ledger/events?limit=30').catch(err => ({ok:false,error:err.message}));
+      if (!r?.quota) {
+        document.getElementById('ledgerMeta').textContent = r?.error || '账本暂时无法读取';
+        document.getElementById('ledgerEvents').replaceChildren();
+        ledger.showModal();
+        return;
+      }
+      const q = r.quota;
       document.getElementById('ledgerMeta').textContent =
         `${q.monthKey || '--'} · epoch ${q.epoch || 1} · 基础 ${q.baseMin || 0} + 兑换 ${q.earnedMin || 0} + 加时 ${q.bonusMin || 0} + 补偿 ${q.adjustmentMin || 0} − 已用 ${q.usedMin || 0}（手机 ${q.usedMobileMin || 0}）＝ 剩余 ${q.remainMin ?? '--'} 分`;
       const typeMap = {
@@ -2387,17 +3819,27 @@
       const rating = typeof ratingOrBool === 'number'
         ? ratingOrBool
         : (ratingOrBool ? 3 : 2);
-      const r = await api('/api/growth/recall', {
-        method: 'POST',
-        body: JSON.stringify({ artifactId, rating, remembered: rating >= 3 }),
-      });
+      const canQuick = Boolean(STATE && STATE.quickRecharge && STATE.quickRecharge.remainingToday > 0);
+      const r = canQuick
+        ? await api('/api/growth/quick-recharge', {
+            method: 'POST',
+            body: JSON.stringify({ kind: 'recall', artifactId, rating, remembered: rating >= 3 }),
+          })
+        : await api('/api/growth/recall', {
+            method: 'POST',
+            body: JSON.stringify({ artifactId, rating, remembered: rating >= 3 }),
+          });
       if (r && r.ok) {
-        const stab = Number(r.memoryStability);
+        const recallObj = r.recall || r;
+        const stab = Number(recallObj.memoryStability);
         const stabText = Number.isFinite(stab) && stab > 0 ? ` · 记忆稳定性 ${stab.toFixed(1)} 天` : '';
+        const quotaText = r.creditedMin > 0 ? ` · ⚡ +${r.creditedMin} 分自由额度` : '';
         pulseElement(document.getElementById('coinsBox'));
         pulseElement(document.getElementById('budgetBox'));
         showSealStampOverlay(rating >= 4 ? '破壁' : '已证', rating >= 4);
-        showToast(`✦ FSRS-6 已巩固：+${r.rewardExp || 0} EXP${stabText}`);
+        showToast(`✦ FSRS-6 已巩固：+${r.rewardExp || 0} EXP${quotaText}${stabText}`);
+      } else if (r && r.error) {
+        showToast(r.error);
       }
       await refresh();
     };
@@ -2424,6 +3866,7 @@
       box.innerHTML = '<div class="muted">正在读取运行中应用…</div>';
       const st = await api('/api/state');
       const apps = (st && st.apps) || [];
+      const q = STATE?.quota;
       box.innerHTML = apps.map((a) => `
         <div class="item-row">
           <div>
@@ -2435,6 +3878,9 @@
             : `<button class="icon-btn" data-click="toggleWhitelist" data-a0="${esc(a.key)}" data-b1="${a.state !== 'whitelist'}">${a.state === 'whitelist' ? '移出白名单' : '加入白名单'}</button>`}
         </div>
       `).join('') || '<div class="muted">未检测到窗口应用</div>';
+      const summary = document.createElement('p');
+      summary.textContent = Number.isFinite(q?.usedPcSec) ? (q.paused ? '计费暂停' : '守护计费中') + ' · 本月电脑扣时 ' + Math.round(q.usedPcSec/60) + ' 分钟' : '额度状态未同步';
+      box.prepend(summary);
     }
     window.toggleWhitelist = async (key, allow) => {
       await api('/api/action', { method: 'POST', body: JSON.stringify({ type: allow ? 'allow' : 'deny', key }) });
@@ -2464,7 +3910,10 @@
           </div>
           <button data-click="syncWatchNow">立即同步</button>
         </div>
-        ${latest ? `<div class="muted" style="font-size:11px;padding:3px 0 7px;">快照来源设备 ${esc(latest.device || '未知')} · 收到于 ${esc(latest.receivedAt ? fmtTime(latest.receivedAt) : '未知时间')}；各指标按自己的测量时间展示，历史回退保留原测量时间。</div>` : ''}
+        <p>${esc(w.lastError || (w.sourceConfigured ? '已配置同步' : '尚未连接'))} · 上次同步 ${w.lastSyncAt ? esc(new Date(w.lastSyncAt).toLocaleString()) : '暂无'}</p>
+        <p>近期心率（bpm）</p>
+        <div class="heartSamples">${w.heartTrend?.map(([ts,hr]) => `<span title="${esc(new Date(ts).toLocaleString())}">${esc(hr)}</span>`).join(' → ') || '暂无带测量时间的样本'}</div>
+        ${latest ? `<div class="muted" style="font-size:11px;padding:3px 0 7px;">快照来源设备 ${esc(latest.device || '未知')} · 收到于 ${esc(latest.receivedAt ? new Date(latest.receivedAt).toLocaleString() : '未知时间')}；各指标按自己的测量时间展示，历史回退保留原测量时间。</div>` : ''}
         ${items.map(([name, val, mt]) => {
           const t = mt && mt.measuredAt ? fmtTime(mt.measuredAt) : '无记录';
           const tag = !mt ? '' : (mt.quality === 'unsupported' ? '不支持' : (mt.stale ? '已过期' : (mt.fromFallback ? '历史回退' : '新鲜')));
@@ -2472,11 +3921,42 @@
         }).join('')}
       `;
     }
-    window.syncWatchNow = async () => { await api('/api/watch/sync', { method: 'POST', body: '{}' }); await loadWatchTab(); await refresh(); };
+    async function syncDevice(button,device,reload) {
+      button.disabled = true;
+      button.textContent = '同步中…';
+      button.setAttribute('aria-busy','true');
+      try {
+        const result = await api('/api/'+device+'/sync',{method:'POST',body:'{}'});
+        if (!result.ok) throw Error(result.error || result.msg || '同步未完成，请检查连接');
+        const parent = button.closest('[id^=devTab]');
+        await reload();
+        const info = document.createElement('p');
+        info.setAttribute('role','status');
+        info.textContent = '✓ 已同步 · ' + new Date().toLocaleTimeString();
+        parent.prepend(info);
+        await refresh();
+      } catch (err) {
+        button.title = err.message;
+        button.textContent = '同步失败 · 重试';
+        button.disabled = false;
+        motion(button,[{translate:'-4px'},{translate:'4px'},{translate:'0'}],190);
+      } finally {
+        button.removeAttribute('aria-busy');
+      }
+    }
+    window.syncWatchNow = function() { return syncDevice(this,'watch',loadWatchTab); };
+    window.openPhoneTasks = () => {
+      document.getElementById('devicesDlg').close();
+      window.StudyGuardSimpleMode.openSharedTasks();
+    };
     async function loadMobileTab() {
       const box = document.getElementById('devTabMobile');
       box.innerHTML = '<div class="muted">加载手机同步状态…</div>';
-      const [ms, pair] = await Promise.all([api('/api/mobile/status'), api('/api/growth/pairing')]);
+      const [ms, pair, report] = await Promise.all([
+        api('/api/mobile/status'), api('/api/growth/pairing'),
+        api('/api/mobile/lan-report').catch(err => ({ok:false,error:err.message}))
+      ]);
+      const phone = report.entry?.data;
       const apps = (ms && ms.today && ms.today.apps) || [];
       box.innerHTML = `
         <div class="item-row">
@@ -2484,11 +3964,15 @@
             <strong>设备：${esc((ms && ms.device) || '未配置')}</strong>
             <div class="muted">今日前台 ${Math.round(((ms && ms.today && ms.today.totalSec) || 0) / 60)} 分钟 · 本月手机扣减 ${(ms && ms.month && ms.month.usedMobileMin) || 0} 分钟</div>
           </div>
-          <div style="display:flex; gap:6px;">
+          <div style="display:flex; gap:6px;flex-wrap:wrap">
+            <button data-click="openPhoneTasks">跨端任务</button>
+            <button data-click="openLanHub">局域网管理</button>
             <button data-click="syncMobileNow">立即同步</button>
             ${pair && pair.configured ? `<button class="ghost" data-click="copyPairUri" data-a0="${esc(pair.pairUri)}">复制配对码</button>` : ''}
           </div>
         </div>
+        <p>${esc(ms.lastError || ms.commandError || '实时在线状态未知')} · 上次同步 ${ms.lastSyncAt ? esc(new Date(ms.lastSyncAt).toLocaleString()) : '暂无'}</p>
+        <p>局域网快照 · ${phone?.device?.battery != null ? '<meter min="0" max="100" value="' + Number(phone.device.battery) + '"></meter> ' + Number(phone.device.battery) + '% · ' + esc(new Date(phone.at).toLocaleString()) : esc(report.error || '暂无电量数据')}</p>
         ${apps.slice(0, 8).map((a) => `
           <div class="item-row">
             <div><strong>${esc(a.label || a.package)}</strong> <span class="pill">${esc(a.category)} ×${a.mult}</span></div>
@@ -2497,7 +3981,7 @@
         `).join('') || '<div class="muted">暂无手机今日用量</div>'}
       `;
     }
-    window.syncMobileNow = async () => { await api('/api/mobile/sync', { method: 'POST', body: '{}' }); await loadMobileTab(); await refresh(); };
+    window.syncMobileNow = function() { return syncDevice(this,'mobile',loadMobileTab); };
     window.copyPairUri = async (uri) => {
       try { await navigator.clipboard.writeText(uri); showToast('已复制配对码，在手机设置里粘贴即可'); }
       catch { await sysPrompt('请复制配对码：', uri, '终端配对码'); }
@@ -2565,12 +4049,30 @@
 
     // Knowledge Base View
     async function refreshHealthPill() {
-      const h = await api('/api/system/health');
       const pill = document.getElementById('healthPill');
-      if (!h || !h.ok || !pill) return h;
-      if (h.overall === 'error') {
+      let h;
+      try {
+        h = await api('/api/system/health');
+        if (!h?.ok) throw new Error(h?.error || '未返回健康数据');
+      } catch (error) {
+        pill.className = 'pill warn';
+        pill.textContent = '检测失败';
+        document.getElementById('healthSecurityMeta').textContent = '检测失败，请刷新重试。' + error.message;
+        document.getElementById('healthNodeList').replaceChildren();
+        document.getElementById('healthErrWrap').style.display = 'none';
+        return null;
+      }
+      const errors = h.modules?.filter((m) => m.status === 'error').length;
+      const warnings = h.modules?.filter((m) => m.status === 'warn').length;
+      if (errors) {
+        pill.className = 'pill warn';
+        pill.textContent = `⚠ 功能异常 (${errors})`;
+      } else if (h.overall === 'error') {
         pill.className = 'pill warn';
         pill.textContent = `⚠ 链路异常 (${h.errorNodes})`;
+      } else if (warnings) {
+        pill.className = 'pill';
+        pill.textContent = `⚠ 功能提醒 (${warnings})`;
       } else if (h.overall === 'warn') {
         pill.className = 'pill';
         pill.textContent = `⚠ 链路提醒 (${h.warnNodes})`;
@@ -2591,16 +4093,44 @@
         ? 'Windows DPAPI + AES-256-GCM 密文保护'
         : '本机绑定加密存储';
       meta.textContent = `凭据加密：${encTxt} · 局域网零信任隔离已启用 · 检测时间 ${new Date(h.checkedAt).toLocaleTimeString('zh-CN', { hour12: false })}`;
-      const badgeMap = { ok: '<span class="pill ok">正常</span>', warn: '<span class="pill">提醒</span>', error: '<span class="pill warn">异常</span>', idle: '<span class="pill">待心跳</span>' };
-      list.innerHTML = (h.nodes || []).map((n) => {
-        const ts = n.lastOkAt ? new Date(n.lastOkAt).toLocaleTimeString('zh-CN', { hour12: false }) : '暂无';
+      const fmtTs = (iso) => {
+        if (!iso) return '暂无';
+        const d = new Date(iso);
+        if (!Number.isFinite(d.getTime())) return '暂无';
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mi = String(d.getMinutes()).padStart(2, '0');
+        const ss = String(d.getSeconds()).padStart(2, '0');
+        return `${mm}-${dd} ${hh}:${mi}:${ss}`;
+      };
+      const badgeMap = { ok: '<span class="pill ok">正常</span>', warn: '<span class="pill">提醒</span>', error: '<span class="pill warn">异常</span>', idle: '<span class="pill">待激活</span>' };
+      const rows = Array.isArray(h.modules) && h.modules.length
+        ? h.modules
+        : (h.nodes || []).map((n) => ({
+          name: n.label || n.name,
+          status: n.status,
+          lastSuccessAt: n.lastOkAt || '',
+          lastErrorAt: n.lastErrorAt || '',
+          errorReason: n.lastError || '',
+          detail: n.detail || '等待首次心跳',
+        }));
+      const priority = { error: 0, warn: 1, ok: 2, idle: 3 };
+      rows.sort((a, b) => priority[a.status] - priority[b.status]);
+      list.innerHTML = rows.map((m) => {
+        const okTs = fmtTs(m.lastSuccessAt);
+        const errTs = m.lastErrorAt ? `（${fmtTs(m.lastErrorAt)}）` : '';
+        const errHtml = m.errorReason
+          ? `<div style="font-size:11.5px; margin-top:3px; color:var(--warn);">异常原因：${esc(m.errorReason)}${esc(errTs)}</div>`
+          : '';
         return `
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--surface-2);">
-            <div style="min-width:0;">
-              <div style="font-size:13px; font-weight:600;">${esc(n.label || n.name)} ${badgeMap[n.status] || ''}</div>
-              <div class="muted" style="font-size:11.5px; margin-top:2px;">${esc(n.lastError ? `错误：${n.lastError}` : (n.detail || '等待首次心跳'))}</div>
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; padding:9px 11px; border:1px solid var(--line); border-radius:8px; background:var(--surface-2);">
+            <div style="min-width:0; flex:1;">
+              <div style="font-size:13px; font-weight:600;">${esc(m.name)} ${badgeMap[m.status] || ''}</div>
+              <div class="muted" style="font-size:11.5px; margin-top:2px;">${esc(m.detail || '')}</div>
+              ${errHtml}
             </div>
-            <div class="muted" style="font-size:11px; white-space:nowrap;">心跳 ${esc(ts)}</div>
+            <div class="muted" style="font-size:11px; white-space:nowrap; text-align:right;">最后成功<br>${esc(okTs)}</div>
           </div>
         `;
       }).join('');
@@ -2618,7 +4148,9 @@
       await window.refreshHealthModal();
     };
     const refreshHealthWhenVisible = () => {
-      if (!document.hidden) void refreshHealthPill();
+      if (document.hidden) return;
+      if (document.getElementById('healthDlg').open) void window.refreshHealthModal();
+      else void refreshHealthPill();
     };
     setTimeout(refreshHealthWhenVisible, 1800);
     setInterval(refreshHealthWhenVisible, 45_000);
@@ -2647,14 +4179,14 @@
     }
     window.syncObsidianNow = async () => {
       showToast('正在执行 Obsidian 双向同步…');
-      const r = await api('/api/obsidian/sync', { method: 'POST', body: '{}' });
+      const r = await api('/api/obsidian/sync', { method: 'POST', body: '{}' }).catch(err=>({ok:false,error:err.message}));
       if (r && r.ok) {
         showToast(`Obsidian 同步完成：吸收 ${r.pulled || 0} 篇 / 推送 ${r.pushed || 0} 篇（共 ${r.totalLinked || 0} 篇）`);
         await loadObsidianStatus();
         await loadKbList();
         await refresh();
       } else {
-        showToast((r && r.error) || 'Obsidian 同步失败');
+        panel('Obsidian 同步失败',[r.error || '请检查仓库连接'],{重试:window.syncObsidianNow});
       }
     };
     window.openObsidianConfig = async () => {
@@ -2700,16 +4232,30 @@
       if (!r?.ok) showToast(r?.error || '无法拉起 Obsidian，请确认仓库路径有效');
     };
 
+    let kbRequest = 0;
+    let requestedNote;
+    const library = document.getElementById('kbList');
+    function selectArtifact(id) {
+      const entries = [...library.querySelectorAll('[data-note]')];
+      if (!entries.some(entry => entry.dataset.note === id)) throw new RangeError('成果不在筛选结果中');
+      for (const entry of entries) entry.setAttribute('aria-current', String(entry.dataset.note === id));
+      for (const article of library.querySelectorAll('[data-reader]')) article.hidden = article.dataset.reader !== id;
+    }
     async function loadKbList() {
+      const request = ++kbRequest;
       loadObsidianStatus();
       // 若用户正在选中复制知识库文字，暂缓重绘避免打断交互
       const selTxt = window.getSelection ? String(window.getSelection() || '').trim() : '';
       if (selTxt && document.getElementById('kbList')?.contains(window.getSelection().anchorNode)) return;
+      const oldReader = library.querySelector('article:not([hidden])');
+      const oldScroll = oldReader?.scrollTop;
+      const oldNav = library.querySelector('nav')?.scrollTop;
       const q = document.getElementById('kbQuery').value.trim();
       const attrId = document.getElementById('kbAttr').value;
       const clrBtn = document.getElementById('kbClearBtn');
       if (clrBtn) clrBtn.style.display = (q || attrId) ? 'inline-flex' : 'none';
       const r = await api(`/api/growth/artifacts?q=${encodeURIComponent(q)}&attrId=${encodeURIComponent(attrId)}&limit=80`);
+      if (request !== kbRequest) return;
       const items = (r && r.items) || [];
       const metaEl = document.getElementById('kbMeta');
       if (metaEl) {
@@ -2717,9 +4263,30 @@
           ? `筛选命中 ${items.length} 条成果`
           : `共沉淀 ${items.length} 条真实成长成果`;
       }
-      const kbEl = document.getElementById('kbList');
-      kbEl.innerHTML = items.map((a) => `
-        <div class="feed-item">
+      const requested = requestedNote;
+      requestedNote = undefined;
+      const previous = requested || library.querySelector('[data-note][aria-current=true]')?.dataset.note;
+      if (!items.length) {
+        library.textContent = '没有找到匹配的成果记录。';
+        if (q || attrId) {
+          const clear = document.createElement('button');
+          clear.textContent = '清空筛选';
+          clear.onclick = window.clearKbQuery;
+          library.append(clear);
+        }
+        library.classList.remove('reading');
+        return;
+      }
+      const keep = items.some(a => a.id === previous);
+      if (!keep) library.classList.remove('reading');
+      library.innerHTML = '<nav aria-label="成果索引">' + items.map(a => `
+        <button data-note="${esc(a.id)}">
+          <small>${esc((a.ts || '').slice(0,10))}</small>
+          <strong>${esc(a.questTitle)}</strong>
+          <span>${esc((a.note || '').slice(0,80))}</span>
+        </button>`).join('') + '</nav>' + items.map((a) => `
+        <article data-reader="${esc(a.id)}" tabindex="-1" hidden>
+          <button class="library-back">← 返回列表</button>
           <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
             <div>
               <span class="ts">${esc((a.ts || '').slice(0, 10))} ${fmtTime(a.ts)}</span>
@@ -2732,9 +4299,35 @@
               ${a.obsidianRelPath ? `<button class="ghost obs-open-btn" style="padding:2px 8px; font-size:11.5px;" data-obs-rel="${esc(a.obsidianRelPath)}">Obsidian ↗</button>` : ''}
             </div>
           </div>
-          <div class="muted" style="margin-top:4px; white-space:pre-line;">${esc(a.note || '')}</div>
-        </div>
-      `).join('') || '<div class="muted">没有找到匹配的成果记录。</div>';
+          <div class="note-body">${esc(a.note || '')}</div>
+        </article>
+      `).join('');
+      selectArtifact(keep ? previous : items[0].id);
+      if (keep && !requested && oldReader) {
+        library.querySelector('article:not([hidden])').scrollTop = oldScroll;
+        library.querySelector('nav').scrollTop = oldNav;
+      }
+      if (q) {
+        const needle = q.toLowerCase();
+        for (const el of library.querySelectorAll('[data-note] strong,[data-note] span,.note-body')) {
+          const text = el.textContent;
+          const lower = text.toLowerCase();
+          let start = 0;
+          let at = lower.indexOf(needle);
+          if (at === -1) continue;
+          el.replaceChildren();
+          while (at !== -1) {
+            const mark = document.createElement('mark');
+            mark.textContent = text.slice(at,at+q.length);
+            el.append(text.slice(start,at),mark);
+            start = at+q.length;
+            at = lower.indexOf(needle,start);
+          }
+          el.append(text.slice(start));
+        }
+      }
+      if (requested && keep) library.classList.add('reading');
+      if (requested && !keep) showToast('这条成果已不在当前列表中');
     }
     window.clearKbQuery = () => {
       const inp = document.getElementById('kbQuery');
@@ -2751,7 +4344,28 @@
     });
     document.getElementById('kbAttr')?.addEventListener('change', loadKbList);
 
-    document.getElementById('kbList').addEventListener('click', (e) => {
+    library.addEventListener('click', (e) => {
+      const note = e.target.closest('[data-note]');
+      if (note) {
+        selectArtifact(note.dataset.note);
+        library.classList.add('reading');
+        const reader = library.querySelector('article:not([hidden])');
+        const nav = library.querySelector('nav');
+        const last = nav.querySelector('.reading-line');
+        const line = last || document.createElement('i');
+        line.className = 'reading-line';
+        if (!last) nav.append(line);
+        line.style.translate = '0 '+note.offsetTop+'px';
+        line.style.height = note.offsetHeight+'px';
+        reader.focus({preventScroll:true});
+        if (library.querySelector('nav').offsetWidth === 0) library.scrollIntoView({block:'start'});
+        return;
+      }
+      if (e.target.closest('.library-back')) {
+        library.classList.remove('reading');
+        library.querySelector('[aria-current=true]').focus();
+        return;
+      }
       const obsBtn = e.target && e.target.closest ? e.target.closest('.obs-open-btn') : null;
       if (obsBtn && obsBtn.dataset && obsBtn.dataset.obsRel) {
         window.openInObsidian(obsBtn.dataset.obsRel);
@@ -2895,20 +4509,288 @@
         gBox.textContent = (r && r.error) || '批改失败';
       }
     };
-    document.getElementById('kbQuery').oninput = () => loadKbList();
-    document.getElementById('kbAttr').onchange = () => loadKbList();
 
     // Ambient Sub-Brain（无对话框感：主动意识流 + 隐形指令线 + 语音直连）
     const sbHistory = [];
     let copilotPending = false;
-    function renderSubBrainStream({ meta = 'SUB-BRAIN · 回应', body = '', actionTaken = false, mems = [] } = {}) {
+    let requestController;
+    const sideButton = key => document.getElementById('side'+key);
+    for (const get of [deskEl,sideButton]) {
+      get('Stop').onclick = () => requestController.abort();
+      get('Copy').onclick = async () => {
+        const button = get('Copy');
+        try {
+          await navigator.clipboard.writeText(button.dataset.reply);
+          button.textContent = '✓ 已复制';
+          setTimeout(()=>{button.textContent='复制';},1400);
+        } catch (err) { showToast('无法复制 · '+err.message); }
+      };
+      get('Retry').onclick = async () => {
+        const msg = get('Retry').dataset.question;
+        if (!msg || copilotPending) return;
+        const revision = get('Retry').dataset.cloudRevision;
+        const aRev = get('Retry').dataset.agentRevision || '';
+        if (!await sysConfirm((revision || aRev) ? '重试可能重复执行指令或消耗调用额度，确定继续？' : '重新发送可能重复执行指令。确认再次发送？',msg.slice(0,80))) return;
+        if (get === deskEl) deskReply('正在思考…');
+        await sendCopilot(msg,get === deskEl,revision,aRev);
+      };
+    }
+    let copilotImageDataUrl = '';
+    function setCopilotImage(dataUrl) {
+      copilotImageDataUrl = typeof dataUrl === 'string' && dataUrl.startsWith('data:image/') ? dataUrl : '';
+      const preview = document.getElementById('deskImagePreview');
+      const thumb = document.getElementById('deskImageThumb');
+      if (preview && thumb) {
+        if (copilotImageDataUrl) {
+          thumb.src = copilotImageDataUrl;
+          preview.hidden = false;
+        } else {
+          thumb.removeAttribute('src');
+          preview.hidden = true;
+        }
+      }
+      updateSend();
+    }
+    async function compressCopilotImage(fileOrBlob) {
+      if (!fileOrBlob || !String(fileOrBlob.type || '').startsWith('image/')) {
+        throw new Error('仅支持 PNG / JPEG / WebP 图片');
+      }
+      const rawUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error || new Error('图片读取失败'));
+        reader.readAsDataURL(fileOrBlob);
+      });
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('图片解码失败'));
+        el.src = rawUrl;
+      });
+      const maxEdge = 1024;
+      const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+      const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0, w, h);
+      const out = c.toDataURL('image/jpeg', 0.84);
+      if (out.length > 5 * 1024 * 1024) throw new Error('图片体积过大，请选择更小的图片');
+      return out;
+    }
+    async function handleCopilotPasteImage(ev) {
+      const items = ev.clipboardData && ev.clipboardData.items ? Array.from(ev.clipboardData.items) : [];
+      const imgItem = items.find((it) => it && it.kind === 'file' && String(it.type || '').startsWith('image/'));
+      if (!imgItem) return;
+      const file = imgItem.getAsFile();
+      if (!file) return;
+      ev.preventDefault();
+      try {
+        const url = await compressCopilotImage(file);
+        setCopilotImage(url);
+        showToast('已粘贴截图，输入问题或直接发送给副脑');
+      } catch (err) {
+        showToast('图片处理失败：' + err.message);
+      }
+    }
+    const deskImageBtn = document.getElementById('deskImageBtn');
+    const deskImageFile = document.getElementById('deskImageFile');
+    const deskImageClear = document.getElementById('deskImageClear');
+    const deskCamSnapBtn = document.getElementById('deskCamSnapBtn');
+    if (deskImageBtn && deskImageFile) {
+      deskImageBtn.onclick = () => { if (!copilotPending) deskImageFile.click(); };
+      deskImageFile.onchange = async () => {
+        const file = deskImageFile.files && deskImageFile.files[0];
+        deskImageFile.value = '';
+        if (!file) return;
+        try {
+          const url = await compressCopilotImage(file);
+          setCopilotImage(url);
+          deskEl('Input').focus({ preventScroll: true });
+        } catch (err) {
+          showToast('图片读取失败：' + err.message);
+        }
+      };
+    }
+    if (deskImageClear) {
+      deskImageClear.onclick = () => setCopilotImage('');
+    }
+    if (deskCamSnapBtn) {
+      deskCamSnapBtn.onclick = () => {
+        if (copilotPending) return;
+        const frame = typeof window.__captureVisionFrame === 'function' ? window.__captureVisionFrame() : null;
+        if (!frame) {
+          document.getElementById('camSensorPill')?.click();
+          showToast('请先开启视觉感知，再点击抓拍单帧给副脑');
+          return;
+        }
+        setCopilotImage(frame);
+        showToast('已抓拍当前单帧画面，输入问题或直接发送');
+        deskEl('Input').focus({ preventScroll: true });
+      };
+    }
+    deskEl('Input').addEventListener('paste', handleCopilotPasteImage);
+    document.getElementById('copilotInput').addEventListener('paste', handleCopilotPasteImage);
+
+    function updateSend() {
+      deskEl('Send').disabled = copilotPending || deskEl('Input').readOnly || (!deskEl('Input').value.trim() && !copilotImageDataUrl);
+      deskEl('Cloud').disabled = sideButton('Cloud').disabled = copilotPending || deskEl('Input').readOnly;
+      const side = document.getElementById('copilotInput');
+      document.getElementById('copilotSendBtn').disabled = copilotPending || (!side.value.trim() && !copilotImageDataUrl);
+    }
+    let cloudSelection = '';
+    let agentSelection = '';
+    let cloudSettings;
+    let cliAgentSettings;
+    function activeRemoteSelection() {
+      return Boolean(cloudSelection || agentSelection);
+    }
+
+    const modeNames = {local:'本地',cloud:'云端',hybrid:'混合',agent:'Agent'};
+    const shortAgentNames = {codex:'Codex',claude:'Claude',gemini:'Gemini',agy:'Agy',dsh:'DSH',opencode:'OpenCode',qwen:'Qwen',copilot:'Copilot'};
+    function currentModeInfo() {
+      if (cliAgentSettings?.ready && cliAgentSettings.routeMode === 'agent') {
+        const short = shortAgentNames[cliAgentSettings.activeAgent] || (cliAgentSettings.activeName || cliAgentSettings.activeAgent || '').slice(0, 10);
+        return { mode: 'agent', label: cliAgentSettings.activeName || cliAgentSettings.activeAgent, shortLabel: short, hub: 'openCliAgentHub' };
+      }
+      if (cloudSelection && cloudSettings) {
+        return { mode: cloudSettings.mode, label: cloudSettings.model, shortLabel: String(cloudSettings.model || '').slice(0, 10), hub: 'openCloudHub' };
+      }
+      if (cliAgentSettings?.ready && cliAgentSettings.routeMode === 'hybrid') {
+        const short = shortAgentNames[cliAgentSettings.activeAgent] || (cliAgentSettings.activeName || cliAgentSettings.activeAgent || '').slice(0, 10);
+        return { mode: 'hybrid', label: cliAgentSettings.activeName || cliAgentSettings.activeAgent, shortLabel: short, hub: 'openCliAgentHub' };
+      }
+      return { mode: 'local', label: '', shortLabel: '', hub: 'openLocalAiHub' };
+    }
+    function syncSelections() {
+      const cliAgentActive = Boolean(cliAgentSettings?.ready && cliAgentSettings.routeMode === 'agent');
+      const cliHybridActive = Boolean(cliAgentSettings?.ready && cliAgentSettings.routeMode === 'hybrid');
+      agentSelection = (cliAgentActive || cliHybridActive) ? cliAgentSettings.revision : '';
+      cloudSelection = (!cliAgentActive && cloudSettings?.enabled && cloudSettings.mode !== 'local') ? cloudSettings.revision : '';
+    }
+    function paintMode(status='待命',state='unknown') {
+      const info = currentModeInfo();
+      const mode = info.mode;
+      const badge = deskEl('Ai');
+      if (mode !== 'local') {
+        badge.dataset.remote = mode;
+        badge.dataset.click = info.hub;
+        badge.title = modeNames[mode]+' · '+info.label+' · '+status;
+        const showStatus = status && status !== '待命' && status !== '已回复';
+        badge.textContent = modeNames[mode]+' · '+info.shortLabel+(showStatus ? ' · '+status : '');
+        badge.dataset.state = state;
+      } else if (badge.dataset.remote) {
+        delete badge.dataset.remote;
+        badge.dataset.click = 'openLocalAiHub';
+        badge.textContent = '检测本地 AI…';
+        window.dispatchEvent(new window.Event('sg:ai-refresh'));
+      }
+      for (const button of [deskEl('Cloud'),sideButton('Cloud')]) {
+        button.textContent = modeNames[mode]+' ⇄';
+        button.setAttribute('aria-pressed',String(mode !== 'local'));
+        button.title = mode !== 'local'
+          ? '切换 AI 模式 · 当前：'+modeNames[mode]+'（'+info.label+'）'
+          : (cloudSettings?.enabled || cliAgentSettings?.ready ? '选择副脑模式' : '配置本机 Agent 或云端 AI');
+      }
+      updateSend();
+    }
+    window.addEventListener('sg:cloud-change', e => {
+      cloudSettings = e.detail;
+      syncSelections();
+      paintMode();
+    });
+    window.addEventListener('sg:cli-agents-change', e => {
+      cliAgentSettings = e.detail;
+      syncSelections();
+      paintMode();
+    });
+    async function selectMode(mode) {
+      try {
+        if (mode === 'agent') {
+          const r = await api('/api/ai/cli-agents', { method: 'POST', body: JSON.stringify({ action: 'mode', routeMode: 'agent', revision: cliAgentSettings.revision }) });
+          if (!r.ok) throw Error(r.error);
+          window.dispatchEvent(new window.CustomEvent('sg:cli-agents-change', { detail: r }));
+          showToast('已切换至本机 Agent：' + r.activeName);
+          return;
+        }
+        if (cloudSettings?.enabled) {
+          const result = await api('/api/ai/cloud-chat', { method: 'POST', body: JSON.stringify({ action: 'mode', mode, revision: cloudSettings.revision }) });
+          if (!result.ok) throw Error(result.error);
+          window.dispatchEvent(new window.CustomEvent('sg:cloud-change', { detail: result }));
+        }
+        if (cliAgentSettings?.ready) {
+          const nextCliMode = mode === 'hybrid' ? 'hybrid' : 'local';
+          if (cliAgentSettings.routeMode !== nextCliMode) {
+            const r = await api('/api/ai/cli-agents', { method: 'POST', body: JSON.stringify({ action: 'mode', routeMode: nextCliMode, revision: cliAgentSettings.revision }) });
+            if (r.ok) window.dispatchEvent(new window.CustomEvent('sg:cli-agents-change', { detail: r }));
+          }
+        }
+        showToast('已切换至' + modeNames[mode] + '模式');
+      } catch (error) { showToast(error.message); }
+    }
+    async function switchActiveCliAgent(agentId) {
+      try {
+        const r = await api('/api/ai/cli-agents', { method: 'POST', body: JSON.stringify({ action: 'select', activeAgent: agentId, revision: cliAgentSettings.revision }) });
+        if (!r.ok) throw Error(r.error);
+        window.dispatchEvent(new window.CustomEvent('sg:cli-agents-change', { detail: r }));
+        showToast('本机 Agent 已切换为：' + r.activeName);
+      } catch (error) { showToast(error.message); }
+    }
+    deskEl('Cloud').onclick = sideButton('Cloud').onclick = () => {
+      if (!cloudSettings?.enabled && !cliAgentSettings?.ready) {
+        return panel('选择 AI 引擎', [
+          cliAgentSettings?.installedCount > 0
+            ? `已在本机探测到 ${cliAgentSettings.installedCount} 个已安装 CLI Agent，可直接复用登录态（无需 API Key）。`
+            : '尚未启用云端 API 或本机 CLI Agent。',
+          '也可接入任意 OpenAI 兼容的云端接口。'
+        ], {
+          '复用本机 Agent': () => window.openCliAgentHub(),
+          '配置云端 AI': () => window.openCloudHub(),
+        });
+      }
+      const info = currentModeInfo();
+      const lines = [];
+      if (cliAgentSettings?.ready) {
+        const aUsage = cliAgentSettings.usage || { requests: 0 };
+        const aCap = cliAgentSettings.dailyLimit > 0 ? '/' + cliAgentSettings.dailyLimit : '（不限）';
+        lines.push('本机 Agent · ' + cliAgentSettings.activeName + '（已启用 ' + cliAgentSettings.enabledAgents.length + ' 个 · 今日 ' + aUsage.requests + aCap + ' 次）');
+      }
+      if (cloudSettings?.enabled) {
+        const usage = cloudSettings.usage || { requests: 0, tokens: 0 };
+        const reqCap = cloudSettings.dailyLimit > 0 ? '/' + cloudSettings.dailyLimit : '（不限）';
+        const tokCap = cloudSettings.dailyTokenLimit > 0 ? '/' + cloudSettings.dailyTokenLimit.toLocaleString() : '';
+        lines.push('云端模型 · ' + cloudSettings.model + ' · 今日 ' + usage.requests + reqCap + ' 次 · ' + usage.tokens.toLocaleString() + tokCap + ' tokens');
+      }
+      lines.push('智能混合：日常监督与敏感内容走本机，深度分析/长期规划在预算内优先走云端或本机 Agent，离线自动补位。任务指令始终由本机执行。');
+      const actions = { '本地': () => selectMode('local') };
+      if (cliAgentSettings?.ready) actions['本机 Agent · ' + cliAgentSettings.activeName] = () => selectMode('agent');
+      if (cloudSettings?.enabled) actions['云端'] = () => selectMode('cloud');
+      actions['智能混合'] = () => selectMode('hybrid');
+      if (cliAgentSettings?.ready && cliAgentSettings.enabledAgents.length > 1) {
+        for (const id of cliAgentSettings.enabledAgents) {
+          if (id === cliAgentSettings.activeAgent) continue;
+          const meta = (cliAgentSettings.agents || []).find((a) => a.id === id);
+          actions['切到 ' + (meta ? meta.name : id)] = () => switchActiveCliAgent(id);
+        }
+      }
+      actions['本机 Agent 设置'] = () => window.openCliAgentHub();
+      actions['云端与预算'] = () => window.openCloudHub();
+      panel('副脑模式 · ' + modeNames[info.mode], lines, actions);
+    };
+    deskEl('Input').addEventListener('input', updateSend);
+    document.getElementById('copilotInput').addEventListener('input', updateSend);
+    paintMode();
+    function renderSubBrainStream({ meta = 'SUB-BRAIN · 回应', body = '', actionTaken = false, mems = [], pendingAction = null } = {}) {
       const logEl = document.getElementById('copilotLog');
       if (!logEl) return;
       if (body) {
         sbHistory.unshift({
-          meta: actionTaken ? '⚡ 已自动调度执行' : meta,
+          meta: actionTaken ? '⚡ 已自动调度执行' : (pendingAction ? '⚠️ 等待你的确认' : meta),
           body,
           mems,
+          pendingAction,
           time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
         });
         if (sbHistory.length > 4) sbHistory.length = 4;
@@ -2920,6 +4802,19 @@
           ${item.mems && item.mems.length ? `<div class="sb-thought-mem">关联记忆：${item.mems.map((m) => `「${esc(m.title)}」`).join(' · ')}</div>` : ''}
         </div>
       `).join('');
+      const topItem = sbHistory[0];
+      const topNode = logEl.querySelector('.sb-thought');
+      if (topItem && topItem.pendingAction && topItem.pendingAction.token && topNode) {
+        const token = topItem.pendingAction.token;
+        topNode.append(createConfirmActionCard(topItem.pendingAction, (res) => {
+          topItem.pendingAction = null;
+          if (res?.reply) {
+            clearDeskConfirmCards();
+            deskEl('Reply').textContent = res.reply;
+          }
+        }));
+        topNode.dataset.pendingToken = token;
+      }
       const live = document.getElementById('copilotLive');
       if (live && body) live.textContent = String(body);
       logEl.scrollTop = 0;
@@ -2956,25 +4851,169 @@
     }
     setTimeout(hydrateAmbientSubBrain, 1500);
 
-    async function sendCopilot(presetMsg = '') {
+    async function runCopilotUiEffect(effect) {
+      if (!effect || typeof effect !== 'object') return;
+      try {
+        if (effect.type === 'open_breathing') {
+          if (typeof window.openBreathingReset === 'function') window.openBreathingReset();
+          return;
+        }
+        if (effect.type === 'navigate') {
+          if (effect.view === 'home') { window.deskHome?.(); return; }
+          if (effect.view === 'tasks') { window.switchView?.('today'); return; }
+          if (effect.view === 'growth') { window.switchView?.('growth', effect.section || 'overview'); return; }
+          if (effect.view === 'kb') { window.switchView?.('kb'); return; }
+          return;
+        }
+        if (effect.type === 'set_theme') {
+          const isDark = document.body.classList.contains('dark-theme');
+          if (effect.mode === 'dark' && !isDark) window.toggleTheme?.();
+          else if (effect.mode === 'light' && isDark) window.toggleTheme?.();
+          else if (effect.mode === 'toggle') window.toggleTheme?.();
+          return;
+        }
+        if (effect.type === 'search_kb') {
+          window.switchView?.('kb');
+          const kbQ = document.getElementById('kbQuery');
+          if (kbQ) kbQ.value = String(effect.query || '');
+          if (typeof loadKbList === 'function') await loadKbList();
+          return;
+        }
+        if (effect.type === 'feynman_quiz') {
+          window.switchView?.('kb');
+          const kbQ = document.getElementById('kbQuery');
+          if (kbQ) kbQ.value = String(effect.topic || '');
+          if (typeof loadKbList === 'function') await loadKbList();
+          let quizBtn = document.querySelector('#kbList .feynman-quiz-btn');
+          if (!quizBtn && kbQ && kbQ.value) {
+            kbQ.value = '';
+            if (typeof loadKbList === 'function') await loadKbList();
+            quizBtn = document.querySelector('#kbList .feynman-quiz-btn');
+          }
+          if (quizBtn) quizBtn.click();
+          else showToast('知识库暂无可抽考的成果，先沉淀一条笔记即可发起抽考');
+          return;
+        }
+        if (effect.type === 'decompose_goal') {
+          const openBtn = document.getElementById('aiDecomposeBtn');
+          if (openBtn) openBtn.click();
+          const goalInput = document.getElementById('aiGoalInput');
+          const runBtn = document.getElementById('aiRunBtn');
+          if (goalInput && effect.goal) {
+            goalInput.value = String(effect.goal);
+            if (runBtn) runBtn.click();
+          }
+          return;
+        }
+        if (effect.type === 'open_panel') {
+          const p = effect.panel;
+          if (p === 'devices') window.openDevices?.('apps');
+          else if (p === 'vision') document.getElementById('camSensorPill')?.click();
+          else if (p === 'wallet') document.getElementById('budgetBox')?.click();
+          else if (p === 'autopilot') deskEl('Status')?.click();
+          else if (p === 'ai') window.openLocalAiHub?.();
+          else if (p === 'cloud') window.openCloudHub?.();
+          else if (p === 'agents') window.openCliAgentHub?.();
+          else if (p === 'profile') window.customizeHost?.();
+          else if (p === 'proactive') await window.openProactiveModal?.();
+          else if (p === 'health') await window.openHealthModal?.();
+          else if (p === 'weekly') await window.openWeeklyReview?.();
+          else if (p === 'hub') document.getElementById('sg31-btn-hub')?.click();
+          else if (p === 'knowledge_map') {
+            window.switchView?.('kb');
+            const mapDetails = document.querySelector('#view-kb .knowledge-map');
+            if (mapDetails) mapDetails.open = true;
+          }
+          return;
+        }
+        if (effect.type === 'sync_devices') {
+          const target = effect.target || 'all';
+          const calls = [];
+          if (target === 'watch' || target === 'all') calls.push(api('/api/watch/sync', { method: 'POST', body: '{}' }));
+          if (target === 'mobile' || target === 'all') calls.push(api('/api/mobile/sync', { method: 'POST', body: '{}' }));
+          if (target === 'obsidian' || target === 'all') calls.push(api('/api/obsidian/sync', { method: 'POST', body: '{}' }));
+          const results = await Promise.allSettled(calls);
+          const okCount = results.filter((item) => item.status === 'fulfilled' && item.value && item.value.ok !== false).length;
+          await refresh();
+          showToast(okCount > 0 ? `同步完成（${okCount}/${calls.length} 项成功）` : '同步请求已发送，部分终端当前离线');
+          return;
+        }
+        if (effect.type === 'capture_vision') {
+          const frame = typeof window.__captureVisionFrame === 'function' ? window.__captureVisionFrame() : null;
+          if (!frame) {
+            document.getElementById('camSensorPill')?.click();
+            deskReply('视觉感知尚未开启。请先在弹出的面板中开启视觉感知，再让我观察画面（或直接点输入框旁的图标上传/粘贴截图）。');
+            return;
+          }
+          const q = effect.question || '请根据刚抓拍的这一帧摄像头画面，简要描述我的学习环境、光线与当前状态，并给一条简短实用的护眼或专注建议。';
+          setTimeout(() => {
+            showDeskReply(true);
+            deskReply('已抓拍单帧画面，正在进行视觉分析…');
+            void sendCopilot(q, true, cloudSelection, agentSelection, frame);
+          }, 80);
+        }
+      } catch (err) {
+        showToast('界面联动执行失败：' + err.message);
+      }
+    }
+
+    async function sendCopilot(presetMsg = '', fromDesk = false, cloudRevision = '', agentRevision = '', explicitImage = '') {
       if (copilotPending) return;
       const inp = document.getElementById('copilotInput');
-      const msg = String(presetMsg || inp.value || '').trim();
+      const attachedImage = explicitImage || copilotImageDataUrl || '';
+      const rawText = String(presetMsg || (fromDesk ? '' : inp.value) || '').trim();
+      const msg = rawText || (attachedImage ? '请帮我分析这张图片的内容，并结合我的学习目标给出具体建议。' : '');
       if (!msg) return;
-      copilotPending = true;
+      if (!explicitImage && copilotImageDataUrl) setCopilotImage('');
+      setCopilotPending(true);
       const dock = document.getElementById('sideCopilot');
       const statusLabel = document.getElementById('sbStatusLabel');
       const sendBtn = document.getElementById('copilotSendBtn');
-      inp.value = '';
+      const field = fromDesk ? deskEl('Input') : inp;
+      const controls = fromDesk ? deskEl : sideButton;
+      const remoteActive = Boolean(cloudRevision || agentRevision);
+      if (!fromDesk && !presetMsg) inp.value = '';
+      requestController = new window.AbortController();
+      controls('Retry').dataset.question = msg;
+      controls('Retry').dataset.cloudRevision = cloudRevision;
+      controls('Retry').dataset.agentRevision = agentRevision;
+      controls('Retry').hidden = controls('Copy').hidden = true;
+      controls('Stop').hidden = false;
+      updateSend();
       if (dock) dock.classList.add('thinking');
       if (sendBtn) sendBtn.disabled = true;
-      if (statusLabel) statusLabel.textContent = '副脑 · 推演中…';
+      if (statusLabel) statusLabel.textContent = attachedImage ? '副脑 · 识图推演中…' : '副脑 · 推演中…';
 
       let r;
       try {
-        r = await api('/api/growth/chat', { method: 'POST', body: JSON.stringify({ message: msg }) });
+        if (remoteActive) paintMode('处理中','waiting');
+        const payload = remoteActive
+          ? { ...(cloudRevision ? { cloudRevision } : {}), ...(agentRevision ? { agentRevision } : {}), message: msg, ...(attachedImage ? { imageDataUrl: attachedImage } : {}) }
+          : { message: msg, localOnly: true, ...(attachedImage ? { imageDataUrl: attachedImage } : {}) };
+        r = await api('/api/growth/chat', {
+          method:'POST',signal:requestController.signal,body:JSON.stringify(payload)
+        });
+        if (!r?.reply || r.ok === false) throw Error(r?.error || '未收到回复');
       } catch (error) {
+        if (!field.value && rawText) field.value = rawText;
+        if (!copilotImageDataUrl && attachedImage && !explicitImage) setCopilotImage(attachedImage);
+        if (remoteActive) {
+          if (!requestController.signal.aborted) orbError();
+          paintMode(requestController.signal.aborted?'已停止':'请求失败',requestController.signal.aborted?'unknown':'offline');
+          const warning = requestController.signal.aborted ? '已停止等待，请核对指令结果，已发请求仍可能消耗额度。' : '副脑请求失败 · '+error.message;
+          if (fromDesk) deskReply(warning);
+          else showToast(warning);
+          return;
+        }
+        if (requestController.signal.aborted) {
+          const warning = '已停止等待，后台指令仍可能执行，请先核对结果。';
+          if (fromDesk) deskReply(warning);
+          else showToast(warning);
+          return;
+        }
         console.error('副脑指令请求失败', error);
+        if (fromDesk) orbError();
+        if (fromDesk) deskReply('未收到副脑确认，请先查看系统播报流，再决定是否重试。');
         showToast('副脑暂时无法连接；请先查看系统播报流，再决定是否重试');
         renderSubBrainStream({
           meta: '未收到副脑确认',
@@ -2982,28 +5021,60 @@
         });
         return;
       } finally {
-        copilotPending = false;
+        controls('Stop').hidden = true;
+        controls('Retry').hidden = false;
+        setCopilotPending(false);
         if (dock) dock.classList.remove('thinking');
-        if (sendBtn) sendBtn.disabled = false;
+        updateSend();
         if (statusLabel) statusLabel.textContent = '副脑 · 伴随同步';
       }
 
-      const replyText = (r && r.reply) || '系统暂时离线，先专注推进手头最小一步。';
+      const routeTags = {
+        privacy_local: '隐私留本地',
+        depth_cloud: '深度推理',
+        depth_agent: 'Agent深度',
+        budget_local: '预算留本地',
+        hybrid_fallback: '云端补位',
+        hybrid_agent_fallback: 'Agent补位',
+        cloud_fallback_local: '本地补位',
+        agent_fallback_local: '本地补位',
+      };
+      if (r.usage && cloudSettings) cloudSettings = { ...cloudSettings, usage: r.usage };
+      if (r.agentUsage && cliAgentSettings) cliAgentSettings = { ...cliAgentSettings, usage: r.agentUsage };
+      const routeTag = routeTags[r.routeReason] ? '（' + routeTags[r.routeReason] + '）' : '';
+      const baseSource = r.agentName ? (shortAgentNames[r.agentId] || r.agentName) : (r.source || '本地');
+      const source = r.actionTaken ? '本机指令' : baseSource + routeTag;
+      if (remoteActive) paintMode('已回复',(r.source==='云端' || r.source==='本机Agent')?'online':'unknown');
+      const replyText = remoteActive ? source+' · '+r.reply : (r && r.reply) || '系统暂时离线，先专注推进手头最小一步。';
+      controls('Copy').dataset.reply = replyText;
+      controls('Copy').hidden = false;
+      const pendingAction = r && r.pendingAction ? r.pendingAction : null;
+      if (fromDesk) {
+        deskReply(replyText, pendingAction, {
+          sourceLabel: source,
+          actionLabel: r && r.actionTaken && r.actionTaken.label ? r.actionTaken.label : '',
+        });
+        motion(deskEl('Reply'),[{opacity:.2,translate:'0 5px'},{opacity:1,translate:'0 0'}]);
+      }
       const mems = (r && Array.isArray(r.relatedMemories) && r.relatedMemories.length) ? r.relatedMemories : [];
       renderSubBrainStream({
         meta: `回应「${msg.slice(0, 12)}${msg.length > 12 ? '…' : ''}」`,
         body: replyText,
         actionTaken: !!(r && r.actionTaken),
         mems,
+        pendingAction,
       });
 
       if (r && r.actionTaken) {
         playSystemChime();
         await refresh();
+        if (r.actionTaken.uiEffect) {
+          void runCopilotUiEffect(r.actionTaken.uiEffect);
+        }
       }
     }
-    document.getElementById('copilotSendBtn').onclick = () => sendCopilot();
-    document.getElementById('copilotInput').onkeydown = (e) => { if (e.key === 'Enter') sendCopilot(); };
+    document.getElementById('copilotSendBtn').onclick = () => sendCopilot('',false,cloudSelection,agentSelection);
+    document.getElementById('copilotInput').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) sendCopilot('',false,cloudSelection,agentSelection); };
     const mobileCopilotToggle = document.getElementById('mobileCopilotToggle');
     const mobileCopilotClose = document.getElementById('mobileCopilotClose');
     const sideCopilot = document.getElementById('sideCopilot');
@@ -3022,37 +5093,163 @@
 
     (function initVoiceLink() {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const hasMediaRec = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
       const micBtn = document.getElementById('copilotMicBtn');
-      if (!SR || !micBtn) return;
+      if ((!SR && !hasMediaRec) || !micBtn) return;
       micBtn.style.display = 'inline-flex';
-      let listening = false;
-      let rec = null;
-      micBtn.onclick = () => {
-        if (listening && rec) { try { rec.stop(); } catch (err) { console.warn('[host3]', err); } return; }
-        rec = new SR();
-        rec.lang = 'zh-CN';
-        rec.interimResults = false;
-        rec.maxAlternatives = 1;
-        listening = true;
+      deskEl('Mic').hidden = false;
+      const home = deskEl('Mic');
+      const input = deskEl('Input');
+      const hint = input.placeholder;
+      let recorder, stream, speech, audio, meter, samples, recordingClock;
+      let busy = false;
+      const reset = () => {
+        stream?.getTracks().forEach(track => track.stop());
+        if (audio) void audio.close();
+        stream = recorder = speech = audio = meter = null;
+        busy = false;
+        micBtn.textContent = '🎙';
+        home.title = micBtn.title = '语音输入';
+        home.setAttribute('aria-pressed','false');
+        input.readOnly = false;
+        updateSend();
+        clearInterval(recordingClock);
+        document.getElementById('voiceTime').hidden = true;
+        input.placeholder = hint;
+        desk.dataset.voice = '';
+        desk.style.removeProperty('--voice-scale');
+      };
+      function fail(message) {
+        reset();
+        orbError();
+        showToast(message);
+      }
+      async function transcribe(blob) {
+        const audioBase64 = await new Promise((resolve,reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+        const r = await api('/api/ai/transcribe', {method:'POST',body:JSON.stringify({
+          audioBase64, mimeType:blob.type, filename:'copilot.webm', language:'zh'
+        })});
+        if (!r.ok) throw Error(r.error || r.msg || '转写失败');
+        return r.text;
+      }
+      function listen() {
         micBtn.textContent = '●';
-        micBtn.title = '正在聆听宿主指令…';
-        rec.onresult = (ev) => {
-          const text = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : '';
-          if (text) {
-            document.getElementById('copilotInput').value = text;
-            sendCopilot();
+        home.title = micBtn.title = '再次点击结束录音';
+        home.setAttribute('aria-pressed','true');
+        desk.dataset.voice = 'listening';
+        updateSend();
+        if (input.readOnly) {
+          const clock = document.getElementById('voiceTime');
+          clock.hidden = false;
+          const started = Date.now();
+          const tick = () => {clock.textContent=fmtClock((Date.now()-started)/1000);};
+          tick();
+          recordingClock = setInterval(tick,1000);
+        }
+        input.placeholder = '正在聆听 · 再点麦克风结束';
+      }
+      function levels() {
+        if (!meter || desk.dataset.voice !== 'listening') return;
+        meter.getByteTimeDomainData(samples);
+        const peak = samples.reduce((max,v) => Math.max(max,Math.abs(v-128)),0);
+        desk.style.setProperty('--voice-scale', String(1+peak/720));
+        desk.style.setProperty('--voice-height',String(.35+peak/90));
+        requestAnimationFrame(levels);
+      }
+      async function voice(fromHome) {
+        if (busy) {
+          if (recorder?.state === 'recording') recorder.stop();
+          else if (speech) speech.stop();
+          return;
+        }
+        busy = true;
+        const draft = input.value;
+        if (fromHome) input.readOnly = true;
+        function accept(text, final) {
+          if (fromHome) {
+            input.value = draft + text;
+            input.scrollLeft = input.scrollWidth;
           }
-        };
-        rec.onend = () => {
-          listening = false;
-          micBtn.textContent = '🎙';
-          micBtn.title = '语音唤醒系统（Web Speech API）';
-        };
-        rec.onerror = () => {
-          listening = false;
-          micBtn.textContent = '🎙';
-        };
-        try { rec.start(); } catch { listening = false; micBtn.textContent = '🎙'; }
+          else if (final) {
+            document.getElementById('copilotInput').value = text;
+            if (activeRemoteSelection()) updateSend();
+            else sendCopilot();
+          }
+        }
+        if (hasMediaRec) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({audio:true});
+            const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+            recorder = new MediaRecorder(stream,{mimeType});
+            const chunks = [];
+            let preview;
+            recorder.ondataavailable = ev => {
+              if (!ev.data.size) return;
+              chunks.push(ev.data);
+              // Only preview short dictation. The final pass always uses the complete recording.
+              if (fromHome && recorder.state === 'recording' && !preview && chunks.length <= 10) {
+                preview = transcribe(new Blob(chunks,{type:mimeType})).then(text => {
+                  if (text && recorder.state === 'recording') accept(text,false);
+                }, err => { home.title = '预览失败，结束后重试 · ' + err.message; })
+                  .finally(() => { preview = null; });
+              }
+            };
+            recorder.onstop = async () => {
+              stream.getTracks().forEach(track => track.stop());
+              clearInterval(recordingClock);
+              desk.dataset.voice = 'thinking';
+              home.title = micBtn.title = input.placeholder = '正在转写…';
+              micBtn.textContent = '…';
+              try {
+                await preview;
+                const text = await transcribe(new Blob(chunks,{type:mimeType}));
+                if (!text) throw Error('未识别到语音');
+                accept(text,true);
+                reset();
+              } catch (err) { fail(err.message); }
+            };
+            if (fromHome && window.AudioContext && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+              audio = new window.AudioContext();
+              meter = audio.createAnalyser();
+              meter.fftSize = 256;
+              samples = new Uint8Array(meter.fftSize);
+              audio.createMediaStreamSource(stream).connect(meter);
+            }
+            if (fromHome) recorder.start(4000);
+            else recorder.start();
+            listen();
+            levels();
+            return;
+          } catch (err) {
+            if (fromHome || !SR) return fail(err.message);
+            console.warn('[host3] MediaRecorder:',err);
+            reset();
+            busy = true;
+          }
+        }
+        try {
+          speech = new SR();
+          speech.lang = 'zh-CN';
+          speech.interimResults = true;
+          speech.onresult = e => accept(e.results[0][0].transcript,e.results[0].isFinal);
+          speech.onerror = e => { orbError(); showToast('语音识别失败 · ' + e.error); };
+          speech.onend = reset;
+          speech.start();
+          listen();
+        } catch (err) { fail(err.message); }
+      }
+      micBtn.onclick = () => voice(false);
+      let acknowledged = false;
+      home.onclick = () => {
+        if (busy || acknowledged) return voice(true);
+        panel('语音输入', [hasMediaRec ? '录音将发往已配置的语音服务。前 40 秒分段预览，结束后完整转写。' : '将使用浏览器语音服务，可能联网。','再次点击麦克风结束。文字会添加到草稿，确认后再发送。'], {
+          开始录音: () => { acknowledged = true; voice(true); }
+        });
       };
     })();
 
@@ -3350,23 +5547,32 @@
 
     function applyThemeDom(dark) {
       document.body.classList.toggle('dark-theme', dark);
+      // Leave the native theme on system until the user explicitly chooses a mode.
+      const mode = localStorage.getItem('sg3_theme') ? (dark ? 'dark' : 'light') : 'system';
+      window.dispatchEvent(new CustomEvent('sg-theme', { detail: mode }));
       const tb = document.getElementById('themeBtn');
       if (tb) tb.setAttribute('aria-pressed', String(dark));
+      const dt = document.getElementById('deskThemeToggle');
+      if (dt) {
+        dt.setAttribute('aria-checked', String(dark));
+        dt.setAttribute('aria-label', dark ? '切换至日间浅色模式' : '切换至深墨夜间模式');
+        dt.dataset.dark = dark ? 'true' : 'false';
+      }
     }
     window.toggleTheme = () => {
       const nextDark = !document.body.classList.contains('dark-theme');
       runViewTransition(() => {
-        applyThemeDom(nextDark);
         localStorage.setItem('sg3_theme', nextDark ? 'dark' : 'light');
+        applyThemeDom(nextDark);
       });
       showToast(nextDark ? '已切换至深墨护眼夜间模式' : '已切换至宣纸墨韵日间模式');
     };
     document.getElementById('themeBtn').onclick = () => window.toggleTheme();
+    const deskThemeToggleBtn = document.getElementById('deskThemeToggle');
+    if (deskThemeToggleBtn) deskThemeToggleBtn.onclick = () => window.toggleTheme();
     const savedTheme = localStorage.getItem('sg3_theme');
     const osDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-    if (savedTheme === 'dark' || (!savedTheme && osDarkQuery && osDarkQuery.matches)) {
-      applyThemeDom(true);
-    }
+    applyThemeDom(savedTheme === 'dark' || (!savedTheme && Boolean(osDarkQuery?.matches)));
     if (osDarkQuery && typeof osDarkQuery.addEventListener === 'function') {
       osDarkQuery.addEventListener('change', (ev) => {
         if (!localStorage.getItem('sg3_theme')) {
@@ -3385,6 +5591,7 @@
     document.getElementById('zenModeBtn').onclick = () => window.toggleZenMode();
     if (localStorage.getItem('sg3_zen') === '1') {
       document.body.classList.add('zen-mode');
+      document.body.classList.remove('at-desk');
       const zb = document.getElementById('zenModeBtn');
       if (zb) zb.textContent = '◎ 退出极简';
     }
@@ -3415,17 +5622,116 @@
       pulseElement(wrap, toAuto ? 'rgba(217, 179, 108, 0.55)' : 'rgba(139, 138, 146, 0.35)');
     }
 
-    document.getElementById('autopilotPill').onclick = async () => {
-      const curOn = !(STATE && STATE.profile && STATE.profile.rules && STATE.profile.rules.autopilot === false);
-      const next = !curOn;
-      playAstrolabeMorph(next);
-      await api('/api/growth/profile', {
-        method: 'POST',
-        body: JSON.stringify({ rules: { ...(STATE && STATE.profile && STATE.profile.rules || {}), autopilot: next } }),
-      });
-      showToast(next ? '心流仪已切换「自动星盘」：专注满轮自动结算' : '心流仪已切换「手动定盘」：由你掌控节奏');
-      await refresh();
+    const pilotDialog = document.getElementById('pilotDialog');
+    const pilotMain = document.getElementById('pilotMain');
+    const pilotManual = document.getElementById('pilotManual');
+    const pilotError = document.getElementById('pilotError');
+    const pilotPill = document.getElementById('autopilotPill');
+    let pilotSaving = false;
+    let pilotTimer;
+    function pilotTime(timestamp) {
+      return new Date(timestamp).toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+    }
+    function renderPilot() {
+      const ap = STATE?.ok && STATE.autopilot;
+      const ready = typeof ap?.enabled === 'boolean';
+      const resumeAt = STATE?.profile?.rules?.autopilotResumeAt;
+      const mode = !ready ? 'offline' : ap.enabled ? 'auto' : resumeAt ? 'paused' : 'manual';
+      const paused = mode === 'paused';
+      const label = {offline:'未同步',auto:'托管中',paused:'已暂停',manual:'手动模式'}[mode];
+      const status = deskEl('Status');
+      status.textContent = label;
+      status.classList.toggle('on', mode === 'auto');
+      status.classList.toggle('paused', paused);
+      pilotDialog.dataset.mode = mode;
+      document.getElementById('pilotState').textContent = label;
+      document.getElementById('pilotHint').textContent = !ready ? '无法读取托管状态，请重试或查看系统诊断。'
+        : paused ? pilotTime(resumeAt) + ' 自动恢复，也可以随时提前恢复。'
+        : ap.enabled ? '自动匹配主线，满一轮后自动结算。' : '由你手动发起专注，托管不会自行开启。';
+      const meter = document.getElementById('pilotMeter');
+      meter.hidden = !ready || mode === 'manual';
+      if (!meter.hidden) {
+        document.getElementById('pilotPercent').textContent = ap.progressPct + '%';
+        document.getElementById('pilotProgress').value = ap.progressPct;
+        document.getElementById('pilotBlock').textContent = '每轮 ' + ap.blockMin + ' 分钟';
+        document.getElementById('pilotRemaining').textContent = '本轮还需 ' + ap.remainingMin + ' 分钟';
+      }
+      const note = document.getElementById('pilotNote');
+      note.textContent = !ready ? '' : mode === 'manual' ? '开启自动托管后，会根据有效学习时长结算经验和娱乐额度。'
+        : (runningSession ? '当前专注单独结算。' : '') +
+          '暂停只影响自动托管，专注和计费照常。暂停期间的有效学习会在恢复后参与结算。';
+      pilotMain.textContent = {auto:'暂停托管 30 分钟', paused:'立即恢复托管', manual:'开启自动托管', offline:'重新同步'}[mode];
+      pilotManual.hidden = !ready || mode === 'manual';
+      pilotMain.disabled = pilotManual.disabled = pilotSaving;
+      pilotPill.disabled = pilotSaving;
+      clearTimeout(pilotTimer);
+      if (paused && resumeAt > Date.now()) {
+        pilotTimer = setTimeout(syncPilot, resumeAt - Date.now() + 150);
+      }
+    }
+    function reportPilotError(error) {
+      pilotError.textContent = '无法确认托管状态，请重新打开面板同步。' + error.message;
+      pilotError.hidden = false;
+      if (!pilotDialog.open) showToast(pilotError.textContent);
+    }
+    async function syncPilot() {
+      try {
+        await refresh();
+        if (!STATE?.ok || typeof STATE.autopilot?.enabled !== 'boolean') throw new Error('托管状态未同步');
+        renderPilot();
+        pilotError.hidden = true;
+      } catch (error) {
+        reportPilotError(error);
+      }
+    }
+    async function changePilot(action) {
+      if (pilotSaving) return;
+      if (!['pause','manual','enable'].includes(action)) throw new RangeError('未知托管操作');
+      const pause = action === 'pause';
+      const enabled = action === 'enable';
+      const patch = pause ? {pauseAutopilotMin:30} : {rules:{autopilot:enabled}};
+      pilotSaving = true;
+      pilotError.hidden = true;
+      pilotMain.disabled = pilotManual.disabled = pilotPill.disabled = true;
+      try {
+        const result = await api('/api/growth/profile', {method:'POST',body:JSON.stringify(patch)});
+        const rules = result.profile?.rules;
+        if (!result.ok || rules?.autopilot !== enabled ||
+            (pause ? !Number.isSafeInteger(rules.autopilotResumeAt) : Object.hasOwn(rules, 'autopilotResumeAt'))) {
+          throw new Error(result.msg || result.error || '服务未返回预期的托管设置');
+        }
+        if (!pilotDialog.open) playAstrolabeMorph(enabled);
+        await syncPilot();
+        if (!pilotError.hidden) return;
+        if (STATE.autopilot.enabled !== enabled || STATE.profile.rules.autopilotResumeAt !== rules.autopilotResumeAt) {
+          throw new Error('托管状态已发生变化');
+        }
+        if (!pilotDialog.open) showToast(pause ? '已暂停托管 30 分钟' : enabled ? '已开启自动托管' : '已切换手动模式');
+        if (window.StudyGuardSimpleMode?.getMode() === 'simple') await window.StudyGuardSimpleMode.refresh();
+      } catch (error) {
+        reportPilotError(error);
+      } finally {
+        pilotSaving = false;
+        renderPilot();
+      }
+    }
+    deskEl('Status').onclick = () => {
+      pilotError.hidden = true;
+      renderPilot();
+      pilotDialog.showModal();
+      void syncPilot();
     };
+    pilotMain.onclick = () => {
+      const mode = pilotDialog.dataset.mode;
+      if (mode === 'offline') return syncPilot();
+      return changePilot(mode === 'auto' ? 'pause' : 'enable');
+    };
+    pilotManual.onclick = () => changePilot('manual');
+    document.getElementById('pilotHealth').onclick = () => {
+      pilotDialog.close();
+      return window.openHealthModal();
+    };
+    pilotPill.onclick = () => deskEl('Status').click();
 
     document.getElementById('synthChronicleBtn').onclick = async () => {
       const btn = document.getElementById('synthChronicleBtn');
@@ -3488,10 +5794,40 @@
       showToast(`已同步最新年鉴并打开目录：${r.filename}`);
     };
 
+    const graph = document.getElementById('kgWrap');
+    function highlightEdges(e) {
+      const active = e.target.closest('[data-node]')?.dataset.node;
+      const svg = graph.querySelector('.kg-svg');
+      if (svg) svg.classList.toggle('has-focus', Boolean(active));
+      const linked = new Set(active ? [active] : []);
+      for (const edge of graph.querySelectorAll('.sg-kg-edge')) {
+        const hit = Boolean(active && (edge.dataset.source === active || edge.dataset.target === active));
+        edge.classList.toggle('related', hit);
+        if (hit) {
+          linked.add(edge.dataset.source);
+          linked.add(edge.dataset.target);
+        }
+      }
+      for (const node of graph.querySelectorAll('.sg-kg-node')) {
+        node.classList.toggle('active-node', Boolean(active && node.dataset.node === active));
+        node.classList.toggle('related-node', Boolean(active && linked.has(node.dataset.node)));
+      }
+    }
+    graph.onpointerover = graph.onfocusin = highlightEdges;
+    graph.onpointerleave = () => highlightEdges({target:graph});
+    graph.onfocusout = graph.onpointerleave;
+    graph.onkeydown = e => {
+      if (e.target.dataset.node && ['Enter',' '].includes(e.key)) {
+        e.preventDefault();
+        window.filterKbByConcept(e.target.dataset.a0);
+      }
+    };
     window.filterKbByConcept = (concept) => {
       const inp = document.getElementById('kbQuery');
       if (inp) {
         inp.value = concept || '';
+        document.querySelector('.knowledge-map').open = false;
+        inp.focus();
         loadKbList();
       }
     };
@@ -3600,7 +5936,14 @@
     // 纯本地零上传摄像头视觉感知引擎（160×120 离屏采样，绝不存图或上传网络）
     (function initLocalCameraVision() {
       const btn = document.getElementById('camSensorPill');
+      const deskVisionBtn = document.getElementById('deskVision');
       if (!btn) return;
+      function syncDeskVision(mode, label) {
+        if (!deskVisionBtn) return;
+        deskVisionBtn.dataset.vision = mode;
+        deskVisionBtn.setAttribute('aria-pressed', String(mode !== 'off'));
+        deskVisionBtn.setAttribute('aria-label', label);
+      }
       let stream = null;
       let video = null;
       let canvas = null;
@@ -3673,6 +6016,12 @@
         btn.textContent = present
           ? `◉ 在座 · 光${ambientLuma}`
           : `◉ 离座 ${awaySec >= 60 ? Math.floor(awaySec / 60) + '分' : awaySec + '秒'}`;
+        syncDeskVision(
+          present ? 'on' : 'away',
+          present
+            ? `视觉感知：在座 · 光照 ${ambientLuma}`
+            : `视觉感知：离座 ${awaySec >= 60 ? Math.floor(awaySec / 60) + '分' : awaySec + '秒'}`
+        );
 
         try {
           await api('/api/camera/pulse', {
@@ -3704,6 +6053,7 @@
         localStorage.setItem('sg3_cam_on', '0');
         btn.className = 'pill';
         btn.textContent = '◉ 视觉感知：关';
+        syncDeskVision('off', '视觉感知：已关闭');
         if (!silent) {
           try {
             await api('/api/camera/pulse', { method: 'POST', body: JSON.stringify({ enabled: false }) });
@@ -3719,9 +6069,10 @@
         }
         wantCam = true;
         starting = true;
+        syncDeskVision('starting', '视觉感知：正在启动…');
         try {
           const acquired = await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: 160 }, height: { ideal: 120 }, frameRate: { ideal: 2, max: 5 } },
+            video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 2, max: 5 } },
             audio: false,
           });
           // 若用户在授权/启动期间已点击关闭，立即释放刚拿到的流，防止僵尸占用
@@ -3749,6 +6100,7 @@
           localStorage.setItem('sg3_cam_on', '1');
           btn.className = 'pill ok';
           btn.textContent = '◉ 视觉感知：启动中';
+          syncDeskVision('on', '视觉感知：已开启（本地离线分析）');
           timer = setInterval(sampleFrame, 5000);
           firstSampleTimer = setTimeout(sampleFrame, 800);
           showToast('◉ 本地视觉感知已开启（纯离线内存分析，绝不存图或上传）');
@@ -3767,9 +6119,33 @@
       }
 
       btn.onclick = () => {
-        if (stream || starting || wantCam) stopCam(false);
-        else startCam();
+        const active = Boolean(stream || starting || wantCam);
+        const body = panel('视觉感知', [btn.textContent, '本机分析在座状态、环境光与距离。只提交检测结果，不存储或上传画面。'], {
+          [active ? '关闭感知' : '开启感知']: () => active ? stopCam(false) : startCam()
+        });
+        const permission = document.createElement('p');
+        body.append(permission);
+        permission.textContent = '摄像头权限 · 系统未提供查询';
+        if (navigator.permissions) navigator.permissions.query({name:'camera'}).then(p => {
+          permission.textContent = '摄像头权限 · ' + ({granted:'已授权',denied:'已拒绝',prompt:'开启时询问'})[p.state];
+        }, err => { permission.textContent = '权限查询失败 · ' + err.message; });
       };
+      window.__captureVisionFrame = () => {
+        if (!stream || !video || video.readyState < 2) return null;
+        const vw = video.videoWidth || 320;
+        const vh = video.videoHeight || 240;
+        const scale = Math.min(1, 640 / Math.max(vw, vh));
+        const snap = document.createElement('canvas');
+        snap.width = Math.max(1, Math.round(vw * scale));
+        snap.height = Math.max(1, Math.round(vh * scale));
+        const snapCtx = snap.getContext('2d');
+        snapCtx.drawImage(video, 0, 0, snap.width, snap.height);
+        return snap.toDataURL('image/jpeg', 0.82);
+      };
+      if (deskVisionBtn) {
+        deskVisionBtn.onclick = () => btn.onclick();
+        syncDeskVision('off', '视觉感知：已关闭');
+      }
       // 跨窗口（Electron 窗口 + 所有浏览器标签页）实时同步关闭摄像头
       window.addEventListener('sg:camera-force-stop', () => { stopCam(true); });
       window.addEventListener('storage', (ev) => {
@@ -3804,8 +6180,7 @@
       const builtins = {
         __hideSelf: (el) => { el.style.display = 'none'; },
         __openShop: () => {
-          window.switchView('growth');
-          setTimeout(() => document.getElementById('shopCard')?.scrollIntoView({ behavior: 'smooth' }), 80);
+          window.switchView('growth', 'shop');
         },
         __triggerClick: (_el, _ev, id) => { document.getElementById(id)?.click(); },
         __keyTriggerClick: (_el, ev, id) => {
@@ -4025,13 +6400,14 @@
       const btn = document.getElementById('sidebarToggleBtn');
       if (btn) btn.setAttribute('aria-pressed', String(collapsed));
     };
-    if (localStorage.getItem('sg3_sidebar_collapsed') === '1') {
+    if (localStorage.getItem('sg3_sidebar_collapsed') !== '0') {
       document.body.classList.add('sidebar-collapsed');
       document.getElementById('sidebarToggleBtn')?.setAttribute('aria-pressed', 'true');
     }
 
     // 键盘高效导航：Alt+P 主动智能中枢、Alt+B 侧边栏折叠、Alt+I 聚焦副脑、1/2/3 切换三大主视图、/ 知识库搜索、? 快捷键速查
     document.addEventListener('keydown', (ev) => {
+      if (document.querySelector('.sg31-modal-mask.open,dialog[open]') || ev.isComposing) return;
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'p' || ev.key === 'P')) {
         ev.preventDefault();
         window.openProactiveModal();
@@ -4044,14 +6420,13 @@
       }
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'i' || ev.key === 'I')) {
         ev.preventDefault();
-        if (document.body.classList.contains('sidebar-collapsed')) window.toggleSidebar();
-        document.getElementById('copilotInput')?.focus();
+        if (document.body.classList.contains('at-desk')) deskEl('Input').focus();
+        else showDeskChat();
         return;
       }
       if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
       const tag = (ev.target && ev.target.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || (ev.target && ev.target.isContentEditable)) return;
-      if (document.querySelector('dialog[open]')) return;
       // 若 FSRS-6 四级回忆评分面板已展开，按 1/2/3/4 直接评分（Anki 级流式体验）
       const fsrsGrid = document.querySelector('#recallActions .fsrs-grid');
       if (fsrsGrid && (ev.key === '1' || ev.key === '2' || ev.key === '3' || ev.key === '4')) {
@@ -4079,7 +6454,6 @@
     (function initOrderStardust() {
       const canvas = document.getElementById('ambientCanvas');
       if (!canvas || !canvas.getContext) return;
-      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       const ctx = canvas.getContext('2d');
       let W = 0, H = 0, dpr = 1;
       const mouse = { x: -9999, y: -9999 };
@@ -4121,15 +6495,16 @@
           focusBlend += ((focused ? 1 : 0) - focusBlend) * 0.06;
           const cx = W * 0.54;
           const cy = H * 0.36;
-          const dotColor = dark ? 'rgba(217, 179, 108, 0.28)' : 'rgba(139, 95, 24, 0.18)';
-          const lineColor = dark ? 'rgba(217, 179, 108, 0.075)' : 'rgba(139, 95, 24, 0.055)';
+          const dotColor = dark ? 'rgba(165, 192, 255, 0.32)' : 'rgba(84, 112, 228, 0.19)';
+          const dotAccent = dark ? 'rgba(216, 180, 254, 0.36)' : 'rgba(156, 112, 238, 0.18)';
+          const lineColor = dark ? 'rgba(148, 178, 255, 0.085)' : 'rgba(92, 120, 232, 0.055)';
 
-          // 专注/心流态渐显极淡黄道同心参考环，与浑天心流仪呼应
+          // 专注/心流态渐显极淡星轨同心参考环，与浑天心流仪呼应
           if (focusBlend > 0.02) {
             ctx.save();
             ctx.strokeStyle = dark
-              ? `rgba(217, 179, 108, ${(0.09 * focusBlend).toFixed(3)})`
-              : `rgba(139, 95, 24, ${(0.07 * focusBlend).toFixed(3)})`;
+              ? `rgba(165, 192, 255, ${(0.11 * focusBlend).toFixed(3)})`
+              : `rgba(84, 112, 228, ${(0.08 * focusBlend).toFixed(3)})`;
             ctx.setLineDash([3, 7]);
             ctx.lineWidth = 0.9;
             for (const rad of [140, 215, 290]) {
@@ -4181,16 +6556,29 @@
             }
           }
 
-          ctx.fillStyle = dotColor;
-          for (const p of particles) {
+          for (let i = 0; i < N; i++) {
+            const p = particles[i];
+            const twinkle = 0.72 + 0.28 * Math.sin(nowMs * 0.002 + i * 1.3);
+            ctx.globalAlpha = twinkle;
+            ctx.fillStyle = i % 3 === 0 ? dotAccent : dotColor;
             ctx.beginPath();
             ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
             ctx.fill();
           }
+          ctx.globalAlpha = 1;
         }
-        requestAnimationFrame(frame);
+        ambientFrame = requestAnimationFrame(frame);
       }
-      requestAnimationFrame(frame);
+      let ambientFrame;
+      function syncAmbient() {
+        cancelAnimationFrame(ambientFrame);
+        if (!motionPaused()) ambientFrame = requestAnimationFrame(frame);
+        if (reduceMotion.matches) ctx.clearRect(0,0,W,H);
+      }
+      document.addEventListener('visibilitychange',syncAmbient);
+      reduceMotion.addEventListener('change',syncAmbient);
+      window.addEventListener('sg:overlays',syncAmbient);
+      syncAmbient();
     })();
 
     refresh();

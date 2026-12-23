@@ -220,6 +220,15 @@ test('v4.1 P1-1 & P1-3: /api/growth/session/settle enforces server-side evidence
     assert.equal(spoofed.status, 200);
     assert.equal(spoofed.body.ok, true);
     assert.equal(spoofed.body.trustTier, 'self_report');
+    assert.equal(spoofed.body.creditedMin, 0);
+    const unverified = finalizeSettledSession(spoofed.body, {
+      EVAL_ENGINE: {recordCompletedIfAccepted: () => assert.fail('unverified completion')},
+      LEARNING_PATH: {get: () => assert.fail('unverified learning outcome')},
+      QUOTA2: {addEarned: () => assert.fail('unverified credit')},
+      emitSystemPulse: (kind, message, meta) => assert.equal(meta.verified, false),
+    });
+    assert.equal(unverified.creditedMin, 0);
+    assert.equal(isCountableFocusArtifact(spoofed.body.artifact), false);
     assert.equal(spoofed.body.rewardMin, 0);
     assert.equal(quota.summary().earnedMin, 0);
 
@@ -441,6 +450,7 @@ test('v4.1 R3 P1-1: /api/growth/quests/complete rejects client-forged sessionVal
     const body = JSON.parse(res.out.body);
     assert.equal(body.ok, true);
     assert.equal(body.trustTier, 'self_report');
+    assert.equal(body.creditedMin, 0);
     assert.equal(body.rewardMin, 0);
     assert.equal(quota.summary().earnedMin, 0);
   } finally {
@@ -770,12 +780,23 @@ test('v4.1 R4 P1-3 & P2-2 & P2-3: unified backend settle triggers learning feedb
     const firstComplete = await completeFeyn();
     assert.equal(firstComplete.ok, true);
     assert.equal(firstComplete.trustTier, 'mastery');
+    assert.equal(firstComplete.creditedMin, 18);
+    const afterFirst = quota.summary().earnedMin;
+    const artifactsAfterFirst = growth.loadQuests().artifacts.length;
     assert.equal(firstComplete.rewardMin, 18); // 15 * 1.2 = 18 min (120% mastery reward!)
 
     // Replaying same feynmanToken a second time MUST NOT grant mastery again
     const replayComplete = await completeFeyn();
     assert.equal(replayComplete.ok, true);
     assert.notEqual(replayComplete.trustTier, 'mastery');
+    assert.equal(replayComplete.creditedMin, 0);
+    assert.equal(replayComplete.alreadyDone, true);
+    assert.equal(quota.summary().earnedMin, afterFirst);
+    assert.equal(growth.loadQuests().artifacts.length, artifactsAfterFirst);
+    assert.equal(growth.completeQuest(qFeyn.id, {feynmanToken:'different'}).error, 'invalid_feynman_token');
+    const retrySession = growth.startSession(qFeyn.id).session;
+    assert.equal(growth.settleSession({sessionId:retrySession.sessionId, feynmanToken:verifyBody.feynmanToken}).error, 'feynman_token_used');
+    assert.equal(growth.loadQuests().activeSession.sessionId, retrySession.sessionId);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

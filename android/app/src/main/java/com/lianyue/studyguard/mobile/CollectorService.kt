@@ -40,16 +40,15 @@ class CollectorService : Service() {
             startForeground(NOTIFICATION_ID, notif)
         }
         Scheduler.schedule(applicationContext)
+        if (LocalNetworkGate.hasAccess(applicationContext)) {
+            LanDiscovery.start(applicationContext)
+        }
         if (!scheduled) {
             scheduled = true
             executor.scheduleWithFixedDelay({
                 try {
-                    val r = SyncCoordinator.run(applicationContext)
-                    val prefs = Prefs(applicationContext)
-                    val policy = LanDirectClient.fetchPolicy(applicationContext)
-                    if (policy != null) {
-                        JitaiGuard.checkAndNotify(applicationContext, prefs.currentPkg, policy)
-                    }
+                    val summary = BackgroundSyncRunner.run(applicationContext, forcePolicy = false, forceHealth = false)
+                    val r = summary.syncResult
                     val text = if (r.ok && r.rows > 0) "已同步 ${r.rows} 个应用" else r.msg
                     getSystemService(NotificationManager::class.java).notify(
                         NOTIFICATION_ID, notification(text)
@@ -57,7 +56,7 @@ class CollectorService : Service() {
                 } catch (e: Exception) {
                     Log.w(TAG, "Collector tick failed", e)
                 }
-            }, 5, 60, TimeUnit.SECONDS)
+            }, 3, 30, TimeUnit.SECONDS)
         }
         return START_STICKY
     }
@@ -89,6 +88,7 @@ class CollectorService : Service() {
     }
 
     override fun onDestroy() {
+        LanDiscovery.stop()
         executor.shutdownNow()
         super.onDestroy()
     }

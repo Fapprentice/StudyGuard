@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect x='4' y='4' width='100' height='100' rx='24' fill='%2318181B'/%3E%3Ccircle cx='54' cy='54' r='24' fill='none' stroke='%23F6F5F0' stroke-opacity='.33' stroke-width='2'/%3E%3Cpath d='M78 34 A33 33 0 1 1 38 26' fill='none' stroke='%23F6F5F0' stroke-width='6.5' stroke-linecap='round'/%3E%3Ccircle cx='78' cy='34' r='5' fill='%23D9B36C'/%3E%3Cpath d='M54 34 L60 48 L74 54 L60 60 L54 74 L48 60 L34 54 L48 48 Z' fill='%23F6F5F0'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/assets/host3.css" />
 </head>
-<body>
+<body class="at-desk">
   <canvas id="ambientCanvas" class="ambient-canvas" aria-hidden="true"></canvas>
   <div class="scroll-progress-bar" aria-hidden="true"></div>
   <div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
@@ -19,18 +19,144 @@
     </div>
   </div>
 
+  <section id="aurora" aria-label="今日工作台">
+    <header>
+      <span class="desk-brand"><strong><svg viewBox="0 0 48 32"><ellipse cx="21" cy="19" rx="19" ry="7" transform="rotate(-20 21 19)"/><path fill="currentColor" d="M30 0Q30 10 41 10Q30 10 30 21Q30 10 19 10Q30 10 30 0"/></svg>StudyGuard</strong>
+        <button id="deskAi" type="button" data-click="openLocalAiHub" aria-haspopup="dialog" title="查看本地 AI 模型和启停控制">检测本地 AI…</button>
+      </span>
+      <nav aria-label="工作台">
+        <button aria-current="page" id="deskToday" title="今日工作台">今日</button>
+        <button data-click="showTasks">任务</button>
+        <button data-click="switchView" data-a0="growth">成长</button>
+        <button data-click="switchView" data-a0="kb">知识库</button>
+      </nav>
+      <div>
+        <button id="deskVision" class="vision-toggle-btn" type="button" data-vision="off" aria-pressed="false" aria-haspopup="dialog" aria-label="视觉感知：已关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path class="vision-lid" d="M2.4 12C4.6 7.9 8.1 5.8 12 5.8S19.4 7.9 21.6 12C19.4 16.1 15.9 18.2 12 18.2S4.6 16.1 2.4 12Z"/>
+            <circle class="vision-iris" cx="12" cy="12" r="3.4"/>
+            <circle class="vision-pupil" cx="12" cy="12" r="1.35"/>
+            <path class="vision-slash" d="M4.2 4.2L19.8 19.8"/>
+          </svg>
+          <span class="vision-dot" aria-hidden="true"></span>
+        </button>
+        <button id="deskDevices" type="button" data-click="openDevices" data-a0="apps" aria-label="设备协同（电脑 / 手机 / 手表）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A2 2 0 0 1 5 4.5h11a2 2 0 0 1 2 2V8.8"/><path d="M3 6.5V15a1.5 1.5 0 0 0 1.5 1.5H11.5"/><path d="M1.5 18.5H11.5"/><rect x="13.8" y="9.8" width="7.7" height="11.7" rx="1.8"/><path d="M16.8 19h1.7"/><path class="device-sync-arc" d="M19.2 4.2a3.2 3.2 0 0 1 2.4 2.4"/></svg></button>
+        <button id="deskThemeToggle" class="theme-sky-toggle" type="button" role="switch" aria-checked="false" aria-label="切换至深墨夜间模式">
+          <span class="sky-track" aria-hidden="true">
+            <span class="sky-clouds"><span class="sky-cloud c1"></span><span class="sky-cloud c2"></span><span class="sky-cloud c3"></span></span>
+            <span class="sky-stars"><span class="sky-star s1"></span><span class="sky-star s2"></span><span class="sky-star s3"></span><span class="sky-star s4"></span><span class="sky-star s5"></span></span>
+            <span class="sky-halo"></span>
+            <span class="sky-orb"><span class="sky-moon"><span class="moon-crater cr1"></span><span class="moon-crater cr2"></span><span class="moon-crater cr3"></span></span></span>
+          </span>
+        </button>
+        <button id="deskStatus" aria-haspopup="dialog" aria-controls="pilotDialog" title="打开托管控制面板">连接中</button>
+        <button type="button" popovertarget="deskSettings" aria-label="系统设置"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M10 1h4l1 3 3 1 3 0 2 4-3 3 3 3-2 4-4-1-2 2-1 3h-4l-1-3-2-2-4 1-2-4 3-3-3-3 2-4 3 0 3-1z"/></svg></button>
+      </div>
+    </header>
+    <aside popover id="deskSettings" aria-label="系统设置">
+      <h2>系统设置</h2>
+      <button data-click="openCloudHub">云端 AI 设置</button>
+      <button data-click="customizeHost">定制专属系统</button>
+      <button data-click="openDevices" data-a0="apps">终端与白名单</button>
+      <button data-click="__triggerClick" data-a0="budgetBox">时间钱包与额度</button>
+      <button data-click="openProactiveModal">主动智能与记忆</button>
+      <button data-click="__triggerClick" data-a0="sg31-btn-hub">进化中枢</button>
+      <button data-click="openHealthModal">功能运行健康</button>
+      <button id="deskKeys">快捷键速查</button>
+    </aside>
+    <div class="desk-stage">
+      <div class="desk-task">
+        <h2><span id="deskSun" class="desk-celestial" data-period="day" aria-hidden="true"><svg class="celestial-moon" viewBox="0 0 40 40"><defs><linearGradient id="sgMoonGrad" x1="8" y1="6" x2="31" y2="34" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#ffe598"/><stop offset="52%" stop-color="#ffad48"/><stop offset="100%" stop-color="#e97f26"/></linearGradient></defs><circle class="celestial-halo" cx="19" cy="21" r="14"/><path class="moon-body" fill="url(#sgMoonGrad)" d="M25.6 28.4A12.2 12.2 0 0 1 15.2 9.1a.6.6 0 0 0-.7-.85A13.6 13.6 0 1 0 30.8 26.9a.6.6 0 0 0-.82-.74 11.4 11.4 0 0 1-4.38 2.24Z"/><path class="moon-star st1" d="M28.5 7.5l1.1 2.7 2.7 1.1-2.7 1.1-1.1 2.7-1.1-2.7-2.7-1.1 2.7-1.1z"/><path class="moon-star st2" d="M33.2 16.5l.65 1.65 1.65.65-1.65.65-.65 1.65-.65-1.65-1.65-.65 1.65-.65z"/><circle class="moon-star st3" cx="23.5" cy="14.5" r="1.2"/></svg><svg class="celestial-sun" viewBox="0 0 40 40"><defs><radialGradient id="sgSunGrad" cx="38%" cy="35%" r="65%"><stop offset="0%" stop-color="#fff2a6"/><stop offset="55%" stop-color="#ffb642"/><stop offset="100%" stop-color="#f58320"/></radialGradient></defs><circle class="celestial-halo" cx="20" cy="20" r="14"/><g class="sun-rays"><path d="M20 4.5v4M20 31.5v4M4.5 20h4M31.5 20h4M9.1 9.1l2.8 2.8M28.1 28.1l2.8 2.8M30.9 9.1l-2.8 2.8M11.9 28.1l-2.8 2.8"/></g><circle class="sun-core" cx="20" cy="20" r="8.2" fill="url(#sgSunGrad)"/></svg></span> <span id="deskHello">你好</span></h2>
+        <p id="deskAdvice">正在读取今日安排…</p>
+        <small>当前主线</small>
+        <h3 id="deskTitle">同步中</h3>
+        <div class="desk-meter"><progress id="deskProgress" max="100" aria-label="专注进度"></progress><span id="deskValue"></span></div>
+        <button id="deskStart" disabled>▶　开始专注</button> <span id="deskTime"></span>
+      </div>
+      <button type="button" class="desk-core" aria-label="聚焦副脑输入框" title="向副脑提问">
+        <img src="/assets/aurora.png" alt="">
+        <canvas width="800" height="800" aria-hidden="true"></canvas>
+      </button>
+      <button class="desk-growth" data-click="switchView" data-a0="growth">
+        <b>成长星图　↗</b>
+        <svg viewBox="0 0 220 145" id="deskChart" aria-label="近七天成果趋势"></svg>
+        <span>近七天成果</span><b id="deskTotal">—</b>
+      </button>
+    </div>
+    <div class="desk-track">
+      <button id="deskPast">近期成果</button>
+      <button id="deskNow">当前主线</button>
+      <button id="deskNext">今日安排</button>
+    </div>
+    <aside id="deskAnswer" aria-label="副脑回复" data-state="idle" hidden>
+      <div class="answer-aurora-ribbon" aria-hidden="true"></div>
+      <div class="reply-head">
+        <div class="reply-brand">
+          <span class="mini-orb" aria-hidden="true">
+            <span class="mini-orb-aura"></span>
+            <canvas id="deskMiniOrb" width="160" height="160"></canvas>
+          </span>
+          <div class="reply-title-wrap">
+            <strong>随身副脑</strong>
+            <span class="answer-chip" id="deskAnswerChip"><span class="chip-dot" aria-hidden="true"></span><span id="deskAnswerChipText">就绪</span></span>
+          </div>
+        </div>
+        <div class="reply-tools">
+          <button type="button" id="deskCopy">复制</button>
+          <button type="button" id="deskRetry">再次提问</button>
+          <button type="button" id="deskStop" hidden>■ 停止等待</button>
+          <button type="button" aria-label="收起副脑回复" title="收起回复 (Esc)" id="deskDismiss">×</button>
+        </div>
+      </div>
+      <div class="reply-body">
+        <div id="deskAnswerThinking" class="answer-thinking" hidden aria-hidden="true">
+          <div class="thinking-status">
+            <span class="thinking-left">
+              <span class="wave-bars"><i></i><i></i><i></i><i></i></span>
+              <span id="deskAnswerStatus">正在思考…</span>
+            </span>
+            <span class="thinking-timer" id="deskAnswerTimer">0.0s</span>
+          </div>
+          <div class="skel-lines">
+            <div class="skel-line w1"></div>
+            <div class="skel-line w2"></div>
+            <div class="skel-line w3"></div>
+          </div>
+        </div>
+        <div id="deskActionBadge" class="answer-exec-badge" hidden></div>
+        <div role="status" id="deskReply"></div>
+        <div class="reply-foot" id="deskAnswerFoot" hidden>
+          <span>已关联当前主线与记忆</span>
+          <span>按 Esc 可随时收起</span>
+        </div>
+      </div>
+    </aside>
+    <form id="deskAsk" novalidate>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 14v4"/><path d="M9 8v16"/><path d="M16 2v28"/><path d="M23 8v16"/><path d="M30 14v4"/></svg>
+      <div id="deskImagePreview" class="desk-img-preview" hidden><img id="deskImageThumb" alt="已附图片"><button type="button" id="deskImageClear" aria-label="移除已附图片" title="移除图片">×</button></div>
+      <input id="deskInput" aria-label="向副脑提问" placeholder="问问副脑，输入指令或粘贴图片…" required>
+      <input type="file" id="deskImageFile" accept="image/png,image/jpeg,image/webp" hidden>
+      <button type="button" id="deskRecall" aria-controls="deskAnswer" hidden>查看回复</button>
+      <button type="button" id="deskImageBtn" class="desk-media-btn" aria-label="上传图片给副脑识图" title="上传图片或 Ctrl+V 粘贴截图给副脑"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="M4 17l4.6-4.6a1.4 1.4 0 0 1 2 0L14 15.8l2-2a1.4 1.4 0 0 1 2 0L20 15.8"/></svg></button>
+      <button type="button" id="deskCamSnapBtn" class="desk-media-btn" aria-label="抓拍一帧摄像头画面给副脑看" title="拍一帧给副脑看（需开启视觉感知）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2.2l1.1-1.6a1.2 1.2 0 0 1 1-.5h2.4a1.2 1.2 0 0 1 1 .5L15.3 6h2.2A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.2"/></svg></button>
+      <output id="voiceTime" hidden></output><button type="button" id="deskMic" hidden aria-label="语音输入"><svg viewBox="0 0 24 24"><rect x="8" y="1" width="8" height="14" rx="4"/><path d="M5 10a7 8 0 0 0 14 0M12 18v5m-4 0h8"/></svg></button>
+      <button type="button" id="deskCloud" aria-pressed="false" title="切换到云端 AI">本地 ⇄</button>
+      <button type="submit" id="deskSend" aria-label="发送"><span aria-hidden="true">↑</span></button>
+    </form>
+    <button id="deskMore">查看今日任务　→</button>
+  </section>
   <div class="shell">
     <!-- Left App Sidebar -->
     <aside id="appSidebar" class="sidebar" aria-label="侧边栏">
-      <div class="brand">
+      <button class="brand" data-click="deskHome" aria-label="返回今日工作台">
         <div class="brand-mark">
           <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 108 108"><circle cx="54" cy="54" r="24" fill="none" stroke="var(--bg)" stroke-opacity=".35" stroke-width="3"/><path d="M78 34 A33 33 0 1 1 38 26" fill="none" stroke="var(--bg)" stroke-width="8" stroke-linecap="round"/><circle cx="78" cy="34" r="6" fill="var(--gold)"/><path d="M54 34 L60 48 L74 54 L60 60 L54 74 L48 60 L34 54 L48 48 Z" fill="var(--bg)"/></svg>
         </div>
         <div>
           <div class="brand-name">StudyGuard</div>
-          <div class="brand-ver">Personal System 4.0</div>
+          <div class="brand-ver">返回工作台 ↑</div>
         </div>
-      </div>
+      </button>
 
       <nav class="sidebar-navigation" aria-label="主导航与系统工具">
       <button class="nav-btn active" data-view="today" aria-current="page" data-click="switchView" data-a0="today">
@@ -111,6 +237,7 @@
             <div id="sbActiveBody">正在同步你的 Obsidian 笔记、体征与主线节奏…</div>
           </div>
         </div>
+        <div class="copilot-actions"><button type="button" id="sideCloud" aria-pressed="false">本地 ⇄</button><button id="sideStop" hidden>停止等待</button><button id="sideCopy" hidden>复制回复</button><button id="sideRetry" hidden>再次提问</button></div>
         <div id="copilotLive" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
         <div class="side-copilot-triggers">
@@ -128,7 +255,7 @@
       </div>
 
       <div class="sidebar-footer">
-        <div class="host-card-mini" id="sidebarHostCard" title="点击定制系统配置">
+        <div class="host-card-mini" id="sidebarHostCard" title="查看档案与设置">
           <div class="name">
             <span id="hostName">宿主</span>
             <span class="kbd" id="hostLv">Lv.1</span>
@@ -149,8 +276,10 @@
       <div class="topbar">
         <div class="topbar-left">
           <button class="ghost sidebar-toggle-btn" id="sidebarToggleBtn" type="button" data-click="toggleSidebar" aria-label="收起或展开侧边栏" title="收起/展开侧边栏 (Alt+B)">☰</button>
-          <h1 class="page-title" id="viewHeading" tabindex="-1">今日推进</h1>
-          <button class="pill ok" id="autopilotPill" style="cursor:pointer" title="全自动无感托管：满一轮实测专注自动结算 EXP 与预算、自动觉醒奇遇、晚间自动史官封存（点击可切换开关）">
+          <button class="ghost" data-click="deskHome">← 首页</button>
+          <h1 class="page-title" id="viewHeading" tabindex="-1">今日任务</h1>
+          <button type="button" class="workspace-controls" aria-expanded="false" aria-controls="workspaceTools">工具</button>
+          <button class="pill ok" id="autopilotPill" style="cursor:pointer" title="全自动无感托管：满一轮实测专注自动结算 EXP 与预算、自动觉醒奇遇、晚间自动史官封存（点击管理托管）">
             ✦ 无感托管中
           </button>
           <button class="proactive-pill" id="proactivePill" data-click="openProactiveModal" title="主动智能门控：查看实时可打断性、延迟收件箱与 Sleep-Time 长期认知画像 (Alt+P)">
@@ -163,10 +292,10 @@
             <span class="proactive-badge" id="proactiveBadge">0</span>
           </button>
         </div>
-        <div class="topbar-right">
+        <div class="topbar-right" id="workspaceTools">
           <button class="ghost mobile-copilot-toggle" id="mobileCopilotToggle" type="button" aria-controls="sideCopilot" aria-expanded="false">◉ 副脑</button>
-          <button class="budget-pill" id="budgetBox" title="查看 P0 账本因果流水">余量 -- 分</button>
-          <button class="budget-pill" id="coinsBox" title="系统成长币：兑换自定义现实奖励（娱乐余量满软上限后自动 1:2 转入防通胀）" data-click="__openShop">◈ 0 币</button>
+          <button class="budget-pill" id="budgetBox" title="查看时间钱包">余量 -- 分</button>
+          <button class="budget-pill" id="coinsBox" title="系统成长币：兑换自定义现实奖励（娱乐余量满软上限后自动 1:2 转入防通胀）" >◈ 0 币</button>
           <button class="ghost theme-btn" id="themeBtn" aria-label="切换护眼主题" aria-pressed="false" title="切换暖纸 / 深墨护眼主题">
             <svg class="theme-svg" viewBox="0 0 18 18" width="15" height="15" aria-hidden="true">
               <g class="sun-g" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
@@ -218,65 +347,6 @@
         <button class="primary" data-click="openAwaken">立即觉醒</button>
       </div>
 
-      <!-- Autopilot Command Deck · 浑天心流仪 + 唯一首推决策 -->
-      <div id="briefingBanner" class="briefing" style="padding:16px 18px; gap:18px; align-items:center;">
-        <div class="astrolabe-wrap mode-auto" id="astrolabeWrap" data-click="__triggerClick" data-a0="autopilotPill" title="浑天心流仪：自动态为双轨星盘自转 · 手动态为精密罗盘定盘（点击切换形态）">
-          <svg class="astrolabe-svg" viewBox="0 0 88 88" width="84" height="84">
-            <!-- 外环：24 小时精密刻度轨道 + 四极子午刻线 -->
-            <circle class="astrolabe-outer" cx="44" cy="44" r="40" fill="none" stroke="var(--hairline-strong)" stroke-width="1" stroke-dasharray="1.5 8.97" />
-            <g class="astrolabe-poles" stroke="var(--gold)" stroke-opacity="0.55" stroke-width="1.2" stroke-linecap="round">
-              <line x1="44" y1="2" x2="44" y2="6" /><line x1="44" y1="82" x2="44" y2="86" />
-              <line x1="2" y1="44" x2="6" y2="44" /><line x1="82" y1="44" x2="86" y2="44" />
-            </g>
-            <circle class="astrolabe-hour-el" id="astrolabeHourHalo" cx="44" cy="4" r="5" fill="var(--gold)" fill-opacity="0.22" />
-            <circle class="astrolabe-hour-el" id="astrolabeHourDot" cx="44" cy="4" r="2.5" fill="var(--gold)" />
-            <!-- 中环：无感专注进度弧 -->
-            <circle cx="44" cy="44" r="32" fill="none" stroke="var(--hairline)" stroke-width="3.8" />
-            <circle id="autopilotRingArc" cx="44" cy="44" r="32" fill="none" stroke="var(--gold)" stroke-width="3.8" stroke-linecap="round" stroke-dasharray="201.1" stroke-dashoffset="201.1" transform="rotate(-90 44 44)" />
-            <!-- 自动态专属：双轨正/反缓慢星环 -->
-            <g class="astrolabe-auto-rings">
-              <circle class="astrolabe-orbit" cx="44" cy="44" r="25" fill="none" stroke="var(--gold)" stroke-opacity="0.42" stroke-width="1" stroke-dasharray="4 6" />
-              <circle class="astrolabe-orbit-rev" cx="44" cy="44" r="20.5" fill="none" stroke="var(--hairline-strong)" stroke-width="0.9" stroke-dasharray="1.5 5" />
-            </g>
-            <!-- 手动态专属：精密罗盘定盘（八角内框 + 十字准星） -->
-            <g class="astrolabe-manual-dial" fill="none" stroke="var(--ink-2)" stroke-linecap="round">
-              <polygon points="44,18 62,26 70,44 62,62 44,70 26,62 18,44 26,26" stroke-width="1" stroke-opacity="0.42" />
-              <line x1="44" y1="14" x2="44" y2="22" stroke-width="1.4" />
-              <line x1="44" y1="66" x2="44" y2="74" stroke-width="1.4" />
-              <line x1="14" y1="44" x2="22" y2="44" stroke-width="1.4" />
-              <line x1="66" y1="44" x2="74" y2="44" stroke-width="1.4" />
-            </g>
-          </svg>
-          <div class="astrolabe-core">
-            <span id="autopilotRingPct">0%</span>
-            <small id="astrolabeModeLabel">无感</small>
-          </div>
-        </div>
-        <div style="flex:1; min-width:220px;">
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
-            <span class="briefing-tag" id="briefHeading">系统简报</span>
-            <strong id="oracleHeadline" style="font-size:14.5px; color:var(--ink);">系统静默守望中</strong>
-          </div>
-          <div id="briefBody" style="font-size:13px; color:var(--ink-2); line-height:1.45;">正在读取宿主状态…</div>
-          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:8px;">
-            <span class="pill" id="flowPill" title="Csikszentmihalyi 心流通道评估">心流校准中</span>
-            <span class="pill" id="dopaPill" style="display:none;" title="基于可用行为记录的估算，不是生理测量"></span>
-            <span class="pill" id="coherencePill" style="display:none;" title="Sophie Leroy 注意力残留监测"></span>
-            <span class="pill" id="chronoPill" style="display:none;" title="昼夜节律与 90 分钟超日节律"></span>
-            <span class="pill warn" id="streakRiskPill" style="display:none;" title="护签风险预警"></span>
-            <span class="pill warn" id="dormancyPill" style="display:none;" title="温和惯性休眠：不扣旧账，推进 10 分钟立即唤醒"></span>
-            <button class="pill warn" id="reentryBtn" style="display:none;cursor:pointer;" data-click="startReentryQuest">从 10 分钟小步重新开始</button>
-            <button class="pill warn" id="relapsePill" style="display:none; cursor:pointer;" data-click="triggerRelapseCountermeasure" title="JITAI 心魔雷达预警：点击立即执行推荐防御结界"></button>
-            <span id="buffPills" style="display:inline-flex; gap:5px; flex-wrap:wrap;"></span>
-            <span class="muted" id="autoStatsLine" style="font-size:11.5px; margin-left:4px;"></span>
-          </div>
-        </div>
-        <div style="flex:0 0 auto; display:flex; flex-direction:column; align-items:flex-end; gap:5px;">
-          <button class="primary" id="oracleCtaBtn" style="padding:8px 14px; font-size:13px; display:none;" title="系统上下文最优下一步推荐">执行首推</button>
-          <span id="autopilotRingSub" class="muted" style="font-size:11px;">自动追踪有效专注</span>
-        </div>
-      </div>
-
       <!-- Return-to-Desk Zero-Friction Resume Card -->
       <div id="resumeCardBanner" class="resume-card" aria-live="polite">
         <div style="flex:1; min-width:220px;">
@@ -313,14 +383,14 @@
 
       <!-- VIEW 1: TODAY -->
       <section class="view active" id="view-today">
-        <div class="grid">
-          <div>
-            <div class="card">
+        <div class="grid task-board">
+          <div class="task-work">
+            <div class="card task-list">
               <div class="card-head">
                 <h2 class="card-title">今日主线</h2>
                 <div style="display:flex; gap:6px;">
                   <button class="ghost" id="aiDecomposeBtn">AI 拆解</button>
-                  <button class="primary" id="newMainBtn" style="padding:6px 11px; font-size:12.5px;">新主线</button>
+                  <button class="ghost" id="newMainBtn" style="padding:6px 11px; font-size:12.5px;">＋ 新主线</button>
                 </div>
               </div>
               <div id="mainList"></div>
@@ -357,7 +427,80 @@
             </div>
           </div>
 
-          <div>
+          <div class="task-insights">
+            <!-- Autopilot Command Deck · 浑天心流仪 + 唯一首推决策 -->
+            <div id="briefingBanner" class="briefing">
+              <div class="astrolabe-wrap mode-auto" id="astrolabeWrap" data-click="__triggerClick" data-a0="autopilotPill" title="浑天心流仪：自动态为双轨星盘自转 · 手动态为精密罗盘定盘（点击管理托管）">
+                <svg class="astrolabe-svg" viewBox="0 0 88 88" width="84" height="84">
+                  <!-- 外环：24 小时精密刻度轨道 + 四极子午刻线 -->
+                  <circle class="astrolabe-outer" cx="44" cy="44" r="40" fill="none" stroke="var(--hairline-strong)" stroke-width="1" stroke-dasharray="1.5 8.97" />
+                  <g class="astrolabe-poles" stroke="var(--gold)" stroke-opacity="0.55" stroke-width="1.2" stroke-linecap="round">
+                    <line x1="44" y1="2" x2="44" y2="6" /><line x1="44" y1="82" x2="44" y2="86" />
+                    <line x1="2" y1="44" x2="6" y2="44" /><line x1="82" y1="44" x2="86" y2="44" />
+                  </g>
+                  <circle class="astrolabe-hour-el" id="astrolabeHourHalo" cx="44" cy="4" r="5" fill="var(--gold)" fill-opacity="0.22" />
+                  <circle class="astrolabe-hour-el" id="astrolabeHourDot" cx="44" cy="4" r="2.5" fill="var(--gold)" />
+                  <!-- 中环：无感专注进度弧 -->
+                  <circle cx="44" cy="44" r="32" fill="none" stroke="var(--hairline)" stroke-width="3.8" />
+                  <circle id="autopilotRingArc" cx="44" cy="44" r="32" fill="none" stroke="var(--gold)" stroke-width="3.8" stroke-linecap="round" stroke-dasharray="201.1" stroke-dashoffset="201.1" transform="rotate(-90 44 44)" />
+                  <!-- 自动态专属：双轨正/反缓慢星环 -->
+                  <g class="astrolabe-auto-rings">
+                    <circle class="astrolabe-orbit" cx="44" cy="44" r="25" fill="none" stroke="var(--gold)" stroke-opacity="0.42" stroke-width="1" stroke-dasharray="4 6" />
+                    <circle class="astrolabe-orbit-rev" cx="44" cy="44" r="20.5" fill="none" stroke="var(--hairline-strong)" stroke-width="0.9" stroke-dasharray="1.5 5" />
+                  </g>
+                  <!-- 手动态专属：精密罗盘定盘（八角内框 + 十字准星） -->
+                  <g class="astrolabe-manual-dial" fill="none" stroke="var(--ink-2)" stroke-linecap="round">
+                    <polygon points="44,18 62,26 70,44 62,62 44,70 26,62 18,44 26,26" stroke-width="1" stroke-opacity="0.42" />
+                    <line x1="44" y1="14" x2="44" y2="22" stroke-width="1.4" />
+                    <line x1="44" y1="66" x2="44" y2="74" stroke-width="1.4" />
+                    <line x1="14" y1="44" x2="22" y2="44" stroke-width="1.4" />
+                    <line x1="66" y1="44" x2="74" y2="44" stroke-width="1.4" />
+                  </g>
+                </svg>
+                <div class="astrolabe-core">
+                  <span id="autopilotRingPct">0%</span>
+                  <small id="astrolabeModeLabel">无感</small>
+                </div>
+              </div>
+              <div class="briefing-copy">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+                  <span class="briefing-tag" id="briefHeading">系统简报</span>
+                  <strong id="oracleHeadline">系统静默守望中</strong>
+                </div>
+                <div id="briefBody" style="font-size:13px; color:var(--ink-2); line-height:1.45;">正在读取宿主状态…</div>
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:8px;">
+                  <span class="pill" id="flowPill" title="Csikszentmihalyi 心流通道评估">心流校准中</span>
+                  <span class="pill" id="dopaPill" style="display:none;" title="基于可用行为记录的估算，不是生理测量"></span>
+                  <span class="pill" id="coherencePill" style="display:none;" title="Sophie Leroy 注意力残留监测"></span>
+                  <span class="pill" id="chronoPill" style="display:none;" title="昼夜节律与 90 分钟超日节律"></span>
+                  <span class="pill warn" id="streakRiskPill" style="display:none;" title="护签风险预警"></span>
+                  <span class="pill warn" id="dormancyPill" style="display:none;" title="温和惯性休眠：不扣旧账，推进 10 分钟立即唤醒"></span>
+                  <button class="pill warn" id="reentryBtn" style="display:none;cursor:pointer;" data-click="startReentryQuest">从 10 分钟小步重新开始</button>
+                  <button class="pill warn" id="relapsePill" style="display:none; cursor:pointer;" data-click="triggerRelapseCountermeasure" title="JITAI 心魔雷达预警：点击立即执行推荐防御结界"></button>
+                  <span id="buffPills" style="display:inline-flex; gap:5px; flex-wrap:wrap;"></span>
+                  <span class="muted" id="autoStatsLine" style="font-size:11.5px; margin-left:4px;"></span>
+                </div>
+              </div>
+              <div class="briefing-action">
+                <button class="primary" id="oracleCtaBtn" style="padding:8px 14px; font-size:13px; display:none;" title="系统上下文最优下一步推荐">执行首推</button>
+                <span id="autopilotRingSub" class="muted" style="font-size:11px;">自动追踪有效专注</span>
+              </div>
+            </div>
+
+            <!-- 30 秒唯一极速下一步 · 零选择疲劳激励卡（速充 / 新周期清零 / 可兑提醒） -->
+            <div id="quickLoopBanner" class="briefing" style="display:none;">
+              <div style="flex:1; min-width:200px;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="briefing-tag" id="quickLoopTag">30秒极速步</span>
+                  <strong id="quickLoopTitle" style="font-size:13.5px; color:var(--ink);">—</strong>
+                </div>
+                <div id="quickLoopDesc" class="muted" style="font-size:12px; margin-top:3px; line-height:1.45;">—</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:0 0 auto;">
+                <button class="ghost" id="quickLoopSecondaryBtn" style="display:none; padding:6px 11px; font-size:12px;"></button>
+                <button class="ghost" id="quickLoopPrimaryBtn" style="padding:7px 14px; font-size:12.5px;">立即执行</button>
+              </div>
+            </div>
             <div class="card">
               <div class="card-head">
                 <h2 class="card-title">7 日成长节奏</h2>
@@ -415,7 +558,15 @@
 
       <!-- VIEW 2: GROWTH & MILESTONES -->
       <section class="view" id="view-growth">
-        <div class="realm-banner">
+        <nav class="growth-links" aria-label="成长分区">
+          <button data-click="growthPage" data-a0="overview" aria-pressed="true">概览</button>
+          <button data-click="growthPage" data-a0="plan" aria-pressed="false">学习计划</button>
+          <button data-click="growthPage" data-a0="rhythm" aria-pressed="false">节律</button>
+          <button data-click="growthPage" data-a0="lab" aria-pressed="false">推演</button>
+          <button data-click="growthPage" data-a0="shop" aria-pressed="false">奖励</button>
+          <button data-click="growthPage" data-a0="history" aria-pressed="false">记录</button>
+        </nav>
+        <div class="realm-banner" data-growth="overview">
           <div style="display:flex; align-items:center; gap:14px; flex:1; min-width:220px;">
             <div class="realm-mark" id="realmMark">Ⅰ</div>
             <div style="flex:1; min-width:0;">
@@ -427,7 +578,11 @@
           </div>
           <div class="realm-stat" id="realmBalance" style="text-align:right;"></div>
         </div>
-        <div class="card" id="learningPathCard">
+        <section class="growth-week" data-growth="overview" aria-label="近七天成果">
+          <h2>近 7 天成果 <span id="weekTotal"></span></h2>
+          <svg id="weekTrend" viewBox="0 0 600 165" role="group" aria-label="每日成果数量趋势"></svg>
+        </section>
+        <div class="card" id="learningPathCard" data-growth="plan">
           <div class="card-head"><div><h2 class="card-title">学习方向 · 两阶段成长计划</h2><div class="muted" style="font-size:12px;margin-top:4px;">填写 6 项必填资料并保存 → 本地分析方向 → 你确认后生成本周任务。云端复核只接收候选方向与公开信号，可选。</div></div><span class="pill" id="learningStage" style="white-space:nowrap;flex-shrink:0;">档案收集中</span></div>
           <div id="learningProfileForm" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:9px;margin:10px 0;">
             <label>兴趣与偏好（必填）<input id="lpInterests" required placeholder="如：编程、设计、动手实践" /></label>
@@ -480,7 +635,7 @@
           </details>
         </div>
         <!-- 4-Metric Executive System Telemetry Strip -->
-        <div class="kpi-grid">
+        <div class="kpi-grid" id="growthStats" data-growth="overview">
           <div class="card" style="padding:12px 14px; margin-bottom:0;">
             <div class="muted" style="font-size:11px;" title="依据设备体征与使用留痕的规则估算，仅供系统内提示和奖励参考，不是生理测量或医学评分。">状态规则估算</div>
             <div id="kpiReadiness" style="font-size:19px; font-weight:700; font-family:var(--mono); margin-top:4px;">--</div>
@@ -498,7 +653,7 @@
             <div id="kpiPace" style="font-size:14.5px; font-weight:600; font-family:var(--mono); margin-top:7px;">--</div>
           </div>
         </div>
-        <div class="grid">
+        <div class="grid" data-growth="overview">
           <div class="card">
             <div class="card-head">
               <h2 class="card-title">自定义成长属性</h2>
@@ -514,12 +669,7 @@
             <div class="badge-grid" id="milestoneGrid"></div>
           </div>
         </div>
-        <details style="margin-bottom:14px;">
-          <summary style="cursor:pointer; font-size:13px; font-weight:500; color:var(--muted); padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface-2); user-select:none;">
-            展开认知节律与被动词条（昼夜黄金节律 · SDT 内驱力 · 被动技能树）
-          </summary>
-          <div style="margin-top:12px;">
-        <div class="grid">
+        <div class="grid" data-growth="rhythm">
           <div class="card">
             <div class="card-head">
               <h2 class="card-title">昼夜黄金节律与超日负荷</h2>
@@ -537,21 +687,14 @@
             <div class="muted" id="sdtWhisper" style="font-size:12.5px;"></div>
           </div>
         </div>
-        <div class="card">
+        <div class="card" data-growth="rhythm">
           <div class="card-head">
             <h2 class="card-title">被动技能树 · 系统词条</h2>
             <span class="pill" id="perkCount">已觉醒 0/5</span>
           </div>
           <div id="perkList"></div>
         </div>
-          </div>
-        </details>
-        <details style="margin-bottom:14px;">
-          <summary style="cursor:pointer; font-size:13px; font-weight:500; color:var(--muted); padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--surface-2); user-select:none;">
-            展开深度实验引擎（天命流派 · 未来分岔沙盘 · 跨界顿悟 · 自我进化基因）
-          </summary>
-          <div style="margin-top:12px;">
-        <div class="card" id="archetypeCard">
+        <div class="card" id="archetypeCard" data-growth="rhythm">
           <div class="card-head">
             <h2 class="card-title">天命流派 · 宿主个人法则与行为节律估算</h2>
             <span class="pill ok" id="archetypePill">流派推演中</span>
@@ -561,7 +704,7 @@
           <div id="cognitiveLawsList" style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px;"></div>
           <div id="dopaDetailBox" class="muted" style="font-size:12px; padding:9px 11px; border-radius:8px; background:var(--surface-2); border:1px solid var(--line);"></div>
         </div>
-        <div class="card" id="sandboxCard">
+        <div class="card" id="sandboxCard" data-growth="lab">
           <div class="card-head">
             <h2 class="card-title">未来分岔沙盘 · 30/90 天推演</h2>
             <span class="pill ok" id="sandboxSavedPill">反事实推演</span>
@@ -569,16 +712,14 @@
           <div class="muted" id="sandboxHeadline" style="font-size:12.5px; margin-bottom:10px;"></div>
           <div id="sandboxGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px;"></div>
         </div>
-        <div class="card" id="epiphanyCard">
+        <div class="card" id="epiphanyCard" data-growth="lab">
           <div class="card-head">
             <h2 class="card-title">跨界顿悟引擎 · 结构洞突触</h2>
             <span class="pill" id="epiphanyCountPill">扫描中</span>
           </div>
           <div id="epiphanyList"></div>
         </div>
-          </div>
-        </details>
-        <div class="card" id="shopCard">
+        <div class="card" id="shopCard" data-growth="shop">
           <div class="card-head">
             <h2 class="card-title">现实奖励商店 · 成长币兑换</h2>
             <div style="display:flex; align-items:center; gap:8px;">
@@ -593,10 +734,10 @@
             <summary style="cursor:pointer;color:var(--muted);">查看当前奖励倍率与估算口径</summary>
             <div id="rewardRulesDetail" class="muted" style="line-height:1.6;margin-top:6px;"></div>
           </details>
-          <div id="shopList" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:10px; margin-bottom:10px;"></div>
+          <div id="shopList" class="reward-holo-grid"></div>
           <div id="shopLogList"></div>
         </div>
-        <div class="card">
+        <div class="card" data-growth="lab">
           <div class="card-head">
             <h2 class="card-title">系统自我进化基因 · Genome</h2>
             <div style="display:flex; align-items:center; gap:8px;">
@@ -609,7 +750,7 @@
           <div id="evoFeedbackList" style="display:grid;gap:7px;margin-bottom:10px;"></div>
           <div id="evoList"></div>
         </div>
-        <div class="card">
+        <div class="card" data-growth="history">
           <div class="card-head">
             <h2 class="card-title">宿主成长编年史</h2>
             <button id="synthChronicleBtn" style="padding:5px 10px; font-size:12px;">史官撰写今日纪要</button>
@@ -620,41 +761,41 @@
 
       <!-- VIEW 3: KNOWLEDGE BASE -->
       <section class="view" id="view-kb">
-        <div class="card">
-          <div class="card-head">
-            <h2 class="card-title">个人知识星图 · 概念脉络</h2>
+        <div class="library-tools">
+          <details class="knowledge-map">
+            <summary>知识星图</summary>
             <span class="muted" id="kgMeta">点击节点可一键检索对应成果</span>
-          </div>
           <div id="kgWrap" style="width:100%; overflow:hidden;"></div>
-        </div>
-        <div class="card">
-          <div class="card-head">
-            <h2 class="card-title">个人成长成果知识库</h2>
-            <div style="display:flex; gap:6px;">
+          </details>
+          <details class="library-sync">
+            <summary>同步与导出</summary>
+            <div class="library-export">
               <button class="ghost" data-click="openLocalVault" title="在资源管理器打开自动归档的 Markdown 知识库目录">打开本地年鉴库</button>
               <button class="ghost" data-click="__navigate" data-a0="/api/growth/export/markdown" title="Obsidian / Logseq 兼容，含 [[概念双链]]">导出 Markdown</button>
               <button class="ghost" data-click="__navigate" data-a0="/api/growth/export">导出 JSON</button>
             </div>
-          </div>
           <div id="obsidianBar" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; margin-bottom:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface-2);">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12.5px;">
               <span class="pill ok" id="obsidianStatusPill">Obsidian 双向同步</span>
               <span class="muted" id="obsidianMetaText">正在读取仓库状态…</span>
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button class="primary" style="padding:4px 10px; font-size:12px;" data-click="openVisionNoteModal">识图入库</button>
               <button class="ghost" style="padding:4px 10px; font-size:12px;" data-click="syncObsidianNow">立即同步</button>
               <button class="ghost" style="padding:4px 10px; font-size:12px;" data-click="openObsidianConfig">绑定设置</button>
               <button class="ghost" style="padding:4px 10px; font-size:12px;" data-click="openObsidianFolder">打开目录</button>
             </div>
           </div>
+          </details>
+              <button class="primary" style="padding:4px 10px; font-size:12px;" data-click="openVisionNoteModal">识图入库</button>
+        </div>
+        <div class="card">
           <div style="display:flex; gap:8px; margin-bottom:14px; align-items:center;">
             <input id="kbQuery" aria-label="搜索成果知识库" placeholder="搜索任务名、笔记或错题原因（按 / 快速聚焦）" />
             <button type="button" class="ghost" id="kbClearBtn" style="display:none; white-space:nowrap;" data-click="clearKbQuery">清空</button>
             <select id="kbAttr" aria-label="按成长属性筛选" style="width:160px;"><option value="">全部属性</option></select>
           </div>
           <div class="kb-meta" id="kbMeta"></div>
-          <div id="kbList"></div>
+          <div id="kbList" class="library"></div>
         </div>
       </section>
     </main>
@@ -763,11 +904,54 @@
     </div>
   </dialog>
 
+  <!-- 2 分钟费曼速充弹窗 -->
+  <dialog id="quickRechargeDlg" style="width:min(460px, 94vw);">
+    <h3 style="margin:0 0 6px; font-size:16px;">⚡ 2 分钟费曼速充 · 立刻领 +12 分自由额度</h3>
+    <div class="muted" style="font-size:12.5px; line-height:1.5; margin-bottom:10px;">
+      不用开长专注：用 1 句大白话写下你最近刚弄懂的一个知识点、代码改动或思路，核验通过当场到账 <strong>+12 分钟</strong> 无罪恶感自由额度与 +10 成长币（每日最多 3 次）。
+    </div>
+    <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:12px;">
+      <input id="qrTitleInput" type="text" placeholder="主题（例如：米家 token 自动续期 / 线性代数特征值）" />
+      <textarea id="qrAnswerInput" rows="3" placeholder="用自己的话写 1–2 句：它解决什么问题、关键机制是什么（至少 10 个有效字）"></textarea>
+      <div id="qrStatusText" class="muted" style="font-size:12px;"></div>
+    </div>
+    <div class="dlg-actions">
+      <button class="ghost" data-click="__closeDialog" data-a0="quickRechargeDlg">取消</button>
+      <button class="primary" id="qrSubmitBtn" data-click="submitQuickFeynmanRecharge">提交并立即领 +12 分</button>
+    </div>
+  </dialog>
+
   <!-- 统一全链路健康诊断弹窗 -->
-  <dialog id="healthDlg" style="width:min(540px, 94vw);">
-    <h3 style="margin:0 0 6px; font-size:16px;">StudyGuard 全链路健康诊断</h3>
-    <div id="healthSecurityMeta" class="muted" style="font-size:12px; margin-bottom:12px;">正在检测各子系统心跳与加密状态…</div>
-    <div id="healthNodeList" style="display:flex; flex-direction:column; gap:8px; margin-bottom:12px;"></div>
+  <dialog id="pilotDialog" aria-labelledby="pilotTitle">
+    <div class="pilot-head">
+      <h3 id="pilotTitle">托管控制</h3>
+      <button type="button" class="ghost" aria-label="关闭托管面板" data-click="__closeDialog" data-a0="pilotDialog">×</button>
+    </div>
+    <div class="pilot-summary">
+      <div class="pilot-orb" aria-hidden="true"></div>
+      <div>
+        <strong id="pilotState" role="status">正在同步</strong>
+        <p id="pilotHint"></p>
+      </div>
+    </div>
+    <section id="pilotMeter" aria-label="托管进度">
+      <div><span>本轮有效学习</span><b id="pilotPercent"></b></div>
+      <progress id="pilotProgress" max="100" aria-label="本轮托管进度"></progress>
+      <div><span id="pilotBlock"></span><span id="pilotRemaining"></span></div>
+    </section>
+    <p id="pilotNote"></p>
+    <p id="pilotError" role="alert" hidden></p>
+    <div class="pilot-actions">
+      <button type="button" class="primary" id="pilotMain">暂停托管 30 分钟</button>
+      <button type="button" class="ghost" id="pilotManual">切换手动模式</button>
+    </div>
+    <button type="button" id="pilotHealth"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>系统诊断<span aria-hidden="true">›</span></button>
+  </dialog>
+
+  <dialog id="healthDlg" style="width:min(640px, 95vw);">
+    <h3 style="margin:0 0 6px; font-size:16px;">StudyGuard 功能运行健康面板</h3>
+    <div id="healthSecurityMeta" class="muted" style="font-size:12px; margin-bottom:12px;">正在检测各模块最后成功时间与异常原因…</div>
+    <div id="healthNodeList" style="display:flex; flex-direction:column; gap:8px; margin-bottom:12px; max-height:60vh; overflow:auto;"></div>
     <div id="healthErrWrap" style="display:none; margin-bottom:12px;">
       <div style="font-size:12px; font-weight:600; color:var(--warn); margin-bottom:4px;">近期异常记录</div>
       <div id="healthErrList" style="font-size:11.5px; max-height:130px; overflow:auto; padding:8px; border-radius:8px; background:var(--surface-2); border:1px solid var(--line);"></div>
@@ -863,30 +1047,49 @@
 
   <!-- 定制系统档案弹窗 -->
   <dialog id="profileDlg">
-    <h3 style="margin:0 0 8px; font-size:16px;">定制专属系统</h3>
-    <label for="pfName">宿主称呼</label>
+    <nav aria-label="定制专属系统" class="settings-index"><h3>定制专属系统</h3><button type="button" aria-controls="profile-0" aria-pressed="true">个人资料</button>
+<button type="button" aria-controls="profile-1" aria-pressed="false">系统人格</button>
+<button type="button" aria-controls="profile-2" aria-pressed="false">约束强度</button>
+<button type="button" aria-controls="profile-3" aria-pressed="false">本地 Git</button>
+<button type="button" aria-controls="profile-4" aria-pressed="false">账本补偿</button></nav>
+<section id="profile-0"><h3>个人资料</h3>
+<label for="pfName">宿主称呼</label>
     <input id="pfName" />
-    <label for="pfPersona">系统人格</label>
+    <div class="profile-links">
+      <button type="button" aria-controls="profile-1"><svg viewBox="0 0 24 24"><path d="M4 17a9 9 0 1 1 4 3l-5 1zM8 10h.1m7.8 0h.1M9 14q3 3 6 0"/></svg>系统人格<span id="personaPreview"></span></button>
+      <button type="button" aria-controls="profile-2"><svg viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 12l2.5 2.5 5-5"/></svg>约束强度<span id="constraintPreview"></span></button>
+      <button type="button" aria-controls="profile-3"><svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 8v8m12-7q0 6-8 6H6"/></svg>本地 Git<span id="repoPreview"></span></button>
+    </div>
+    </section>
+<section id="profile-1" hidden><h3>系统人格</h3>
+<label for="pfPersona">系统人格</label>
     <select id="pfPersona">
       <option value="calm-copilot">冷静副脑（客观、直接、不羞辱）</option>
       <option value="sharp-coach">毒舌教练（紧凑、高标准、讲道理）</option>
       <option value="warm-partner">温和搭档（稳定、重视低状态恢复）</option>
     </select>
-    <label for="pfConstraint">约束强度</label>
+    </section>
+<section id="profile-2" hidden><h3>约束强度</h3>
+<label for="pfConstraint">约束强度</label>
     <select id="pfConstraint">
       <option value="gentle">温和（仅记录与提醒，不强杀应用）</option>
       <option value="balanced">平衡（透明预算、无随机惩罚）</option>
       <option value="strict">硬核（额度耗尽执行拦截）</option>
     </select>
-    <label for="pfWatchRepo">监听本地 Git 项目仓库（可选 · 每次新 commit 自动入账 +40 EXP / +15 分）</label>
+    </section>
+<section id="profile-3" hidden><h3>本地 Git</h3>
+<label for="pfWatchRepo">监听本地 Git 项目仓库（可选 · 每次新 commit 自动入账 +40 EXP / +15 分）</label>
     <input id="pfWatchRepo" placeholder="例如：D:\projects\my-app（留空不启用）" />
-    <label>账本补偿更正（如误扣补回 +15 分钟）</label>
+    </section>
+<section id="profile-4" hidden><h3>账本补偿</h3>
+<label>账本补偿更正（如误扣补回 +15 分钟）</label>
     <div style="display:flex; gap:8px;">
       <input id="adjMin" aria-label="账本补偿更正分钟数" type="number" placeholder="分钟" style="width:110px" />
       <input id="adjReason" aria-label="账本补偿更正原因" placeholder="原因（例：误扣补偿）" />
       <button class="icon-btn" id="adjBtn" style="white-space:nowrap">记录</button>
     </div>
-    <div class="dlg-actions">
+    </section>
+<div class="dlg-actions">
       <button class="ghost" data-click="__closeDialog" data-a0="profileDlg">取消</button>
       <button class="primary" id="pfSave">保存配置</button>
     </div>
@@ -994,8 +1197,14 @@
   </dialog>
 
   <!-- 账本因果流水弹窗 -->
+  <dialog id="detailDlg" aria-labelledby="detailTitle">
+    <h3 id="detailTitle"></h3>
+    <div id="detailContent"></div>
+    <div class="dlg-actions"><span id="detailActions"></span><button data-click="__closeDialog" data-a0="detailDlg">关闭</button></div>
+  </dialog>
   <dialog id="ledgerDlg" style="width:min(560px, 94vw);">
-    <h3 style="margin:0 0 6px; font-size:16px;">账本因果流水</h3>
+    <h3 style="margin:0 0 6px; font-size:16px;">时间钱包 · 收支明细</h3>
+    <div class="dlg-actions"><button id="exchangeTime">费曼换娱乐</button><button id="rest5">休息 5 分钟</button><button id="rest10">休息 10 分钟</button></div>
     <div class="muted" id="ledgerMeta">加载中…</div>
     <div id="ledgerEvents" style="max-height:320px; overflow:auto; margin-top:12px;"></div>
     <div class="dlg-actions">

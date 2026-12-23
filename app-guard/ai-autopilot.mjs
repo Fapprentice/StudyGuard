@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
+  postOpenAiChat,
   diagnoseKnowledgeBlindspots,
   draftStudyNoteFromContext,
   generateDynamicAdventure,
@@ -22,6 +23,9 @@ import {
   suggestSemanticLinks,
 } from './local-ai.mjs';
 import { computeCausalInsights } from './causal-insights.mjs';
+import { canRoute } from './ai-router.mjs';
+import { deviceTask } from './growth.mjs';
+import { verifiedWatchSleepHours } from './watch.mjs';
 
 function todayKey(now = new Date()) {
   const y = now.getFullYear();
@@ -38,7 +42,7 @@ function stageOfHour(hour) {
 
 export function createAiAutopilot({
   dataDir,
-  getAiModelCfg,
+  getAiModelCfg, cloudChat, cliAgents = null,
   GROWTH,
   QUOTA2,
   WATCH,
@@ -46,6 +50,9 @@ export function createAiAutopilot({
   HEALTH = null,
   EVOLUTION = null,
   PROACTIVE = null,
+  PROJECTS = null,
+  VALIDT = null,
+  currentStudyPage = null,
   stateDb = null,
   emitSystemPulse = () => {},
   log = () => {},
@@ -98,10 +105,24 @@ export function createAiAutopilot({
     return mcfg;
   }
 
+  function backgroundState() {
+    if (!cloudChat && !cliAgents) return null;
+    if (GROWTH?.getProfile().rules?.autopilot === false) return null;
+    const st = cloudChat?.status();
+    if (canRoute(st, 'background') && (typeof cloudChat.withinBudget !== 'function' || cloudChat.withinBudget(st))) {
+      return { kind: 'cloud', state: st };
+    }
+    const cli = cliAgents?.status();
+    if (cliAgents && cliAgents.canRoute(cli, 'background') && (typeof cliAgents.withinBudget !== 'function' || cliAgents.withinBudget(cli))) {
+      return { kind: 'agent', state: cli };
+    }
+    return null;
+  }
+
   function getCache() {
     return {
       ok: true,
-      ready: !!getModelCfg(),
+      ready: !!getModelCfg() || !!backgroundState(),
       running,
       ...state,
     };
@@ -111,7 +132,21 @@ export function createAiAutopilot({
   async function tick({ maxTasksPerTick = 2, now = new Date() } = {}) {
     if (running) return { ok: true, skipped: 'running' };
     const mcfg = getModelCfg();
-    if (!mcfg) return { ok: false, skipped: 'no_model' };
+    const bg = backgroundState();
+    if (!mcfg && !bg) return { ok: false, skipped: 'no_model' };
+    const options = bg ? { fetchPost: async (cfg, messages, opts) => {
+      const isHybrid = bg.kind === 'cloud' ? bg.state.mode === 'hybrid' : bg.state.routeMode === 'hybrid';
+      if (isHybrid && cfg?.local) {
+        try { return await postOpenAiChat(cfg, messages, opts); }
+        catch (error) { log('AI-AUTOPILOT', '', error.message); }
+      }
+      if (GROWTH.getProfile().rules?.autopilot === false) throw new Error('托管已关闭');
+      if (bg.kind === 'agent') {
+        const res = await cliAgents.infer(bg.state, messages);
+        return res.reply;
+      }
+      return cloudChat.infer(bg.state, messages);
+    } } : undefined;
 
     running = true;
     const executed = [];
@@ -132,13 +167,34 @@ export function createAiAutopilot({
 
       const profile = GROWTH.getProfile();
       const q = GROWTH.loadQuests();
-      const activeMain = (q.main || []).find((m) => m && m.status !== 'done') || (q.main || [])[0] || null;
-      const mainTitle = (activeMain && activeMain.title) || '';
-      const lastTrace = (activeMain && activeMain.lastTrace) || '';
+      const auto = !(profile && profile.rules && profile.rules.autopilot === false);
+      const projectCtx = PROJECTS && typeof PROJECTS.getActiveResumeContext === 'function'
+        ? PROJECTS.getActiveResumeContext()
+        : null;
+      const studyPage = auto && typeof currentStudyPage === 'function' ? currentStudyPage() : null;
+      const task = deviceTask({
+        main: Array.isArray(q.main) ? q.main : [],
+        daily: Array.isArray(q.daily) ? q.daily : [],
+        activeSession: q.activeSession || null,
+      }, projectCtx, studyPage, nowMs);
+      const activeMain = (q.main || []).find((m) => m && m.title === task.title)
+        || (q.main || []).find((m) => m && m.status !== 'done')
+        || (q.main || [])[0]
+        || null;
+      const mainTitle = task.title || (activeMain && activeMain.title) || '';
+      const lastTrace = [
+        task.currentBlocker ? `当前卡点：${task.currentBlocker}` : '',
+        task.nextConcreteStep && task.nextConcreteStep !== mainTitle ? `下一步：${task.nextConcreteStep}` : '',
+        (activeMain && activeMain.lastTrace) || '',
+      ].filter(Boolean).join('；');
       const qSum = (QUOTA2 && typeof QUOTA2.summary === 'function' ? QUOTA2.summary() : {}) || {};
       const wSt = (WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {}) || {};
       const mj = (MIJIA && typeof MIJIA.status === 'function' ? MIJIA.status() : {}) || {};
-      const studyMinToday = Math.round(Number(qSum.earnedMin || 0) / 2);
+      const validSecRaw = VALIDT && typeof VALIDT.summary === 'function' ? Number((VALIDT.summary() || {}).validSec) : NaN;
+      const studyMinToday = Number.isFinite(validSecRaw) && validSecRaw >= 0
+        ? Math.round(validSecRaw / 60)
+        : Math.round(Number(qSum.earnedMin || 0) / 2);
+      const sleepHours = verifiedWatchSleepHours(wSt, nowMs);
       const remainMin = Math.round(Number(qSum.remainMin || 0));
       const pool = (q.artifacts || []).filter((a) => a && a.status !== 'revoked' && String(a.note || '').trim().length >= 12);
 
@@ -150,13 +206,13 @@ export function createAiAutopilot({
             persona: profile.persona || {},
             stage,
             mainTitle,
-            sleepHours: wSt.latest && wSt.latest.sleep ? wSt.latest.sleep.hours : null,
+            sleepHours,
             vitalLabel: (wSt.hostVitalState && wSt.hostVitalState.label) || '平稳',
             studyMinToday,
             remainMin,
             ambientLux: mj.lastReading && mj.lastReading.lux != null ? mj.lastReading.lux : null,
             recentArtifacts: pool.slice(0, 4),
-          });
+          }, options);
           if (r && r.ok) {
             state.briefing = { ...r, generatedAt: new Date().toISOString() };
             saveState();
@@ -174,7 +230,7 @@ export function createAiAutopilot({
         try {
           const a = pool[0];
           const b = pool.find((x) => x.id !== a.id && x.attrId !== a.attrId) || pool[1];
-          const r = await generateEpiphanyQuest(mcfg, { artifactA: a, artifactB: b, mainTitle });
+          const r = await generateEpiphanyQuest(mcfg, { artifactA: a, artifactB: b, mainTitle }, options);
           if (r && r.ok) {
             state.epiphany = {
               ...r,
@@ -193,7 +249,7 @@ export function createAiAutopilot({
       // 3) 自动预热 2 分钟分心破冰微步（主线变化时自动更新；结合 Semantic Core Memory 真实高频分心源）
       const semanticMem = PROACTIVE && typeof PROACTIVE.snapshot === 'function' ? PROACTIVE.snapshot().semanticMemory : null;
       const topDistractSite = (semanticMem && Array.isArray(semanticMem.topDistractionSources) && semanticMem.topDistractionSources[0]) || '娱乐/短视频';
-      if (attempted < maxTasksPerTick && canTry('icebreaker', nowMs) && (!state.icebreaker || state.icebreaker.mainTitle !== mainTitle || state.icebreaker.contextual !== true)) {
+      if (attempted < maxTasksPerTick && canTry('icebreaker', nowMs) && (!state.icebreaker || state.icebreaker.mainTitle !== mainTitle || state.icebreaker.lastTrace !== lastTrace || state.icebreaker.contextual !== true)) {
         attempted += 1;
         try {
           const r = await generateRelapseIcebreaker(mcfg, {
@@ -201,11 +257,12 @@ export function createAiAutopilot({
             lastTrace,
             siteName: topDistractSite,
             remainMin,
-          });
+          }, options);
           if (r && r.ok) {
             state.icebreaker = {
               ...r,
               mainTitle,
+              lastTrace,
               generatedAt: new Date().toISOString(),
             };
             saveState();
@@ -232,7 +289,7 @@ export function createAiAutopilot({
             artifacts: pool,
             missedCheckpoints: missed,
             mainTitle,
-          });
+          }, options);
           if (r && r.ok) {
             state.blindspots = {
               ...r,
@@ -256,7 +313,7 @@ export function createAiAutopilot({
             mainTitle,
             lastTrace,
             durationMin: Math.max(25, studyMinToday),
-          });
+          }, options);
           if (r && r.ok) {
             state.autoDraft = {
               ...r,
@@ -266,7 +323,7 @@ export function createAiAutopilot({
             state.lastDraftStudyMin = studyMinToday;
             saveState();
             executed.push('autoDraft');
-            emitSystemPulse('ai_autodraft', `📝 本地 AI 已为你自动草拟 Obsidian 知识卡《${r.title}》，打开 3.1 工具箱可一键入库`, { priority: 'low' });
+            emitSystemPulse('ai_autodraft', `📝 AI 已为你自动草拟 Obsidian 知识卡《${r.title}》，打开 3.1 工具箱可一键入库`, { priority: 'low' });
           }
         } catch (e) {
           markFailed('autoDraft', nowMs);
@@ -287,7 +344,7 @@ export function createAiAutopilot({
             vitalLabel: (wSt.hostVitalState && wSt.hostVitalState.label) || '平稳',
             recentArtifacts: pool.slice(0, 3),
             persona: profile.persona || {},
-          });
+          }, options);
           if (r && r.ok) {
             state.adventure = { ...r, generatedAt: new Date().toISOString() };
             saveState();
@@ -304,7 +361,7 @@ export function createAiAutopilot({
       if (attempted < maxTasksPerTick && canTry('semanticLinks', nowMs) && pool.length >= 2 && (!state.semanticLinks || state.semanticLinks.sig !== linkSig)) {
         attempted += 1;
         try {
-          const r = await suggestSemanticLinks(mcfg, { artifacts: pool });
+          const r = await suggestSemanticLinks(mcfg, { artifacts: pool }, options);
           if (r && r.ok) {
             state.semanticLinks = { ...r, sig: linkSig, generatedAt: new Date().toISOString() };
             saveState();
@@ -328,7 +385,7 @@ export function createAiAutopilot({
             causalInsights: causal,
             profile,
             currentFlowMin: curFlowMin,
-          });
+          }, options);
           if (r && r.ok) {
             let autoApplied = false;
             // 数据满 3 天且低风险心流微调：全自动生效（±5 分钟安全护栏，随时可一键回滚）
@@ -347,7 +404,7 @@ export function createAiAutopilot({
       }
 
       // 9) 本地语义向量自动补全（按 SHA-256 去重，增量落库 state.sqlite.embeddings）
-      if (attempted < maxTasksPerTick && canTry('embeddings', nowMs) && stateDb && typeof stateDb.getEmbedding === 'function' && typeof stateDb.setEmbedding === 'function' && mcfg.embeddingModel) {
+      if (attempted < maxTasksPerTick && canTry('embeddings', nowMs) && stateDb && typeof stateDb.getEmbedding === 'function' && typeof stateDb.setEmbedding === 'function' && mcfg?.embeddingModel) {
         const pending = [];
         for (const a of pool.slice(0, 15)) {
           if (!a || !a.id) continue;
@@ -387,7 +444,7 @@ export function createAiAutopilot({
       }
 
       if (HEALTH && executed.length > 0) {
-        HEALTH.recordOk('aiAutopilot', `后台自动更新：${executed.join(', ')}`, '本地 AI 无感托管');
+        HEALTH.recordOk('aiAutopilot', `后台自动更新：${executed.join(', ')}`, 'AI 无感托管');
       }
       return { ok: true, executed };
     } finally {

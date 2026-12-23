@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "页面类型上报",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "把当前网页的标题与标签上报给本地额度守护，并支持右键划词由本地 AI 拆解大白话写入 Obsidian",
   "minimum_chrome_version": "102",
   "permissions": ["storage", "contextMenus"],

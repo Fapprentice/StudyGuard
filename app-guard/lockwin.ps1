@@ -67,12 +67,12 @@ function Test-Password([string]$text, [string]$stored) {
 }
 
 # ---------- 界面 ----------
-$bg      = [System.Drawing.Color]::FromArgb(16, 18, 24)
-$card    = [System.Drawing.Color]::FromArgb(28, 32, 42)
-$fg      = [System.Drawing.Color]::FromArgb(236, 239, 244)
-$sub     = [System.Drawing.Color]::FromArgb(140, 148, 163)
-$accent  = [System.Drawing.Color]::FromArgb(90, 160, 255)
-$danger  = [System.Drawing.Color]::FromArgb(255, 110, 110)
+$bg      = [System.Drawing.Color]::FromArgb(229, 235, 255)
+$card    = [System.Drawing.Color]::FromArgb(248, 250, 255)
+$fg      = [System.Drawing.Color]::FromArgb(32, 33, 51)
+$sub     = [System.Drawing.Color]::FromArgb(82, 96, 125)
+$accent  = [System.Drawing.Color]::FromArgb(56, 73, 166)
+$danger  = [System.Drawing.Color]::FromArgb(176, 43, 72)
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text            = 'App Guard'
@@ -126,7 +126,7 @@ $txtPass = New-Object System.Windows.Forms.TextBox
 $txtPass.UseSystemPasswordChar = $true
 $txtPass.Font        = New-Object System.Drawing.Font('Microsoft YaHei UI', 12)
 $txtPass.BorderStyle = 'FixedSingle'
-$txtPass.BackColor   = [System.Drawing.Color]::FromArgb(40, 45, 58)
+$txtPass.BackColor   = [System.Drawing.Color]::FromArgb(231, 236, 250)
 $txtPass.ForeColor   = $fg
 $txtPass.Size        = New-Object System.Drawing.Size(300, 30)
 $txtPass.Location    = New-Object System.Drawing.Point(46, 118)

@@ -6,16 +6,16 @@
 <style>
 :root {
   color-scheme: light dark;
-  --bg: #f5f4ef;
+  --bg: #f2f5ff;
   --surface: #ffffff;
-  --surface-subtle: #faf9f5;
-  --ink: #18181b;
-  --ink-2: #4a4a52;
-  --muted: #62626b;
+  --surface-subtle: #f8faff;
+  --ink: #192036;
+  --ink-2: #394561;
+  --muted: #596581;
   --hairline: rgba(24, 24, 27, 0.1);
   --hairline-strong: rgba(24, 24, 27, 0.18);
-  --gold: #8b5f18;
-  --gold-soft: rgba(184, 138, 62, 0.14);
+  --gold: #4058ca;
+  --gold-soft: rgba(74, 102, 234, 0.14);
   --ok: #1f6b45;
   --warn: #9a441a;
   --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
@@ -25,13 +25,13 @@
     --bg: #101012;
     --surface: #1a1a1e;
     --surface-subtle: #202025;
-    --ink: #f4f2ec;
+    --ink: #eef2ff;
     --ink-2: #c9c7c0;
     --muted: #8b8a92;
     --hairline: rgba(244, 242, 236, 0.1);
     --hairline-strong: rgba(244, 242, 236, 0.18);
-    --gold: #d9b36c;
-    --gold-soft: rgba(217, 179, 108, 0.16);
+    --gold: #a5baff;
+    --gold-soft: rgba(153, 179, 255, 0.16);
     --ok: #4ade80;
     --warn: #fb923c;
   }
@@ -44,11 +44,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 .host-bar {
-  background: #18181b; color: #f6f5f0; border-radius: 12px; padding: 11px 13px; margin-bottom: 12px;
-  border: 1px solid rgba(217, 179, 108, 0.36);
+  background: #192036; color: #f6f5f0; border-radius: 12px; padding: 11px 13px; margin-bottom: 12px;
+  border: 1px solid rgba(153, 179, 255, 0.36);
 }
 .host-top { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; }
-#extBudget { font-family: var(--mono); font-variant-numeric: tabular-nums; color: #d9b36c; font-weight: 600; }
+#extBudget { font-family: var(--mono); font-variant-numeric: tabular-nums; color: #a5baff; font-weight: 600; }
 .host-sub { font-size: 11.5px; color: #d4d4d8; margin-top: 4px; }
 .head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); margin-bottom: 8px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
@@ -86,6 +86,33 @@ button.on { background: var(--gold-soft); border-color: var(--gold); color: var(
 }
 .link:hover { opacity: 0.92; border-color: var(--ink); }
 .err { color: var(--warn); }
+
+body { padding:20px; background:radial-gradient(ellipse at 100% 0%,#90aaff47,transparent 55%),linear-gradient(150deg,var(--bg),var(--surface-subtle)) }
+.head { display:flex; align-items:center; gap:8px }
+.head::before { content:""; width:38px; height:38px; border-radius:48% 52% 60% 40%; background:radial-gradient(ellipse at 40% 65%,white,#c0e7ff 26%,#818bff 56%,#ffddee); box-shadow:0 6px 16px #617bdb47 }
+@media(prefers-reduced-motion:no-preference) {
+  .head::before { animation:drift 6s infinite alternate ease-in-out }
+  @keyframes drift { to { transform:rotate(65deg); border-radius:60% 40% 48% 52% } }
+}
+.card { border-radius:19px; background:color-mix(in srgb,var(--surface) 72%,transparent); border:1px solid var(--hairline); padding:16px }
+.btnrow button,button.link { border-radius:24px; min-height:38px }
+
+@media(prefers-reduced-motion:no-preference) {
+  button:enabled { transition:scale .22s cubic-bezier(.18,.9,.3,1.45),box-shadow .2s,background-color .18s,color .18s }
+  button:enabled:active { scale:.94; transition-duration:65ms }
+  button:focus-visible { outline:2px solid #758aff; outline-offset:2px }
+  @media(hover:hover) {
+    button:enabled:hover { box-shadow:0 4px 14px #576ed52e }
+    button:hover svg { rotate:-7deg; scale:1.1 }
+  }
+  button svg { transition:rotate .25s,scale .25s }
+}
+
+@media(prefers-reduced-motion:no-preference) {
+  @keyframes popupAppear { from { opacity:.45; translate:0 5px } }
+  .card,.btnrow { animation:popupAppear .24s ease-out backwards }
+  .btnrow { animation-delay:55ms }
+}
 </style>
 </head>
 <body>
@@ -95,7 +122,7 @@ button.on { background: var(--gold-soft); border-color: var(--gold); color: var(
     <span id="extBudget">自由时间 -- 分</span>
   </div>
   <div class="host-sub" id="extSession">运行正常</div>
-  <div class="host-sub" id="extOracle" style="color:#d9b36c; display:none;"></div>
+  <div class="host-sub" id="extOracle" style="color:#a5baff; display:none;"></div>
 </div>
 <div class="head"><span class="dot" id="dot"></span><span id="state">读取中</span></div>
 <div class="host" id="host">—</div>

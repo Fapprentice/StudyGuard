@@ -14,6 +14,30 @@ import { createGrowthEngine } from './growth.mjs';
 import { createEvolutionEngine } from './evolution-engine.mjs';
 import { createProactiveEngine } from './proactive-engine.mjs';
 import { createEvalEngine } from './eval-engine.mjs';
+
+test('recommendations match ordered events by item and verified session, excluding revoked work', t => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(),'sg-funnel-'));
+  t.after(()=>rmSync(dataDir,{recursive:true,force:true}));
+  const art = {sessionId:'sess_0123456789',ts:new Date().toISOString(),status:'verified'};
+  const engine = createEvalEngine({dataDir,GROWTH:{loadQuests:()=>({artifacts:[art]})}});
+  const record = (event,itemId,sessionId) => engine.recordRecommendationOutcome({kind:'hero',event,itemId,sessionId});
+  assert.throws(()=>record('shown','a',art.sessionId),/sessionId/);
+  record('accepted','a');
+  record('shown','a');
+  record('shown','a');
+  record('completed','a');
+  record('shown','b');
+  record('accepted','b',art.sessionId);
+  record('completed','unrelated');
+  const stats = () => engine.getEvalSummary().recommendations;
+  assert.deepEqual(stats().matched,{shown:2,started:1,finished:1});
+  assert.equal(stats().acceptanceRate,0.5);
+  art.trustTier='self_report';
+  assert.equal(stats().completionRate,0);
+  art.trustTier='verified';
+  art.status='revoked';
+  assert.equal(stats().completionRate,0);
+});
 import { BACKUP_WHITELIST } from './backup-diagnostics.mjs';
 import { handleGrowthRoutes } from './routes-growth.mjs';
 import { handleAiRoutes } from './routes-ai.mjs';
@@ -70,6 +94,11 @@ test('4.6-A: L1-L5 capability proof distinguishes AI assistance levels, schedule
     assert.equal(doneAi.artifact.capabilityProof.independentVerified, false);
     assert.equal(doneAi.artifact.capabilityProof.needsIndependentRetest, true);
     assert.equal(doneAi.artifact.delayedChecks.length, 3);
+    const missingTime = computeCapabilityProof({
+      receipt: doneAi.artifact.receipt, assistanceLevel: 'ai_generated',
+      delayedChecks: [{ ...doneAi.artifact.delayedChecks[1], status:'passed', passed:true, assistanceLevel:'independent' }],
+    });
+    assert.equal(missingTime.independentVerified, false);
 
     // 1.5) Unlabeled assistanceLevel defaults to 'unknown' and CANNOT claim L3 independent capability
     const qUnk = growth.createQuest({ kind: 'main', title: '未标注辅助程度的产出', estMin: 20 });
@@ -119,7 +148,7 @@ test('4.6-A: L1-L5 capability proof distinguishes AI assistance levels, schedule
     assert.ok(dueSummary.pendingDelayedChecks.length >= 2);
     assert.equal(dueSummary.aiAssistedCount, 1);
 
-    // Failed check keeps level below L3
+    // Failed check keeps level below L3 and remains in pendingDelayedChecks for retry
     const failChk = growth.recordDelayedCapabilityCheck(doneAi.artifact.id, {
       intervalDay: 7,
       passed: false,
@@ -128,6 +157,8 @@ test('4.6-A: L1-L5 capability proof distinguishes AI assistance levels, schedule
     });
     assert.equal(failChk.ok, true);
     assert.equal(failChk.capabilityProof.level, 'L1');
+    const retrySummary = growth.getCapabilitySummary({ days: 30 });
+    assert.ok(retrySummary.pendingDelayedChecks.some((c) => c.artifactId === doneAi.artifact.id && c.intervalDay === 7));
 
     const chk = growth.recordDelayedCapabilityCheck(doneAi.artifact.id, {
       intervalDay: 7,
@@ -156,6 +187,16 @@ test('4.6-A: L1-L5 capability proof distinguishes AI assistance levels, schedule
     assert.equal(summary.crossSceneCount, 2);
     assert.equal(summary.aiAssistedCount, 0);
     assert.match(summary.summaryText, /可独立使用能力/);
+    nowMs += 23 * 86_400_000;
+    const nextMonth = growth.getCapabilitySummary({days:30});
+    assert.equal(nextMonth.total, 0);
+    assert.ok(nextMonth.pendingDelayedChecks.some(c => c.artifactId === doneAi.artifact.id && c.intervalDay === 30));
+    const review = passed => growth.recordDelayedCapabilityCheck(doneAi.artifact.id, {intervalDay:30,passed,assistanceLevel:'independent'});
+    assert.equal(review(false).ok, true);
+    assert.equal(growth.getCapabilitySummary().dueCheckCount, nextMonth.dueCheckCount);
+    assert.equal(review(true).ok, true);
+    assert.equal(review(true).alreadyPassed, true);
+    assert.equal(growth.getCapabilitySummary().dueCheckCount, nextMonth.dueCheckCount - 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -166,7 +207,7 @@ test('4.6-B: MRT causal lift records propensity, flags insufficient_data, and co
   try {
     let studySec = 0;
     let nextRand = 0.8;
-    const evo = createEvolutionEngine({ dataDir: dir, getStudySecToday: () => studySec, rng: () => nextRand });
+    const evo = createEvolutionEngine({ dataDir: dir, getStudySecAt: () => studySec, rng: () => nextRand });
 
     // Fail Fast on invalid minSamplesPerArm
     assert.throws(() => evo.computeCausalLift({ minSamplesPerArm: 0 }), RangeError);
@@ -179,7 +220,7 @@ test('4.6-B: MRT causal lift records propensity, flags insufficient_data, and co
     assert.equal(emptyLift.overall.ipwLift, null);
 
     // Run 4 treatment episodes (all gain >= 180s -> reward=1) and 4 forced control episodes (1/4 reward=1)
-    let t = Date.now();
+    let t = new Date(2026, 0, 5, 12).getTime();
     nextRand = 0.8;
     for (let i = 0; i < 4; i++) {
       const sel = evo.selectAction({ vitalState: 'steady', hour: 14, nowMs: t });
@@ -189,7 +230,7 @@ test('4.6-B: MRT causal lift records propensity, flags insufficient_data, and co
       } else {
         studySec += 300;
       }
-      t += 15 * 60_000;
+      t += 11 * 60_000;
       evo.settlePendingEpisodes(t);
     }
     nextRand = 0.1;
@@ -200,7 +241,7 @@ test('4.6-B: MRT causal lift records propensity, flags insufficient_data, and co
       assert.equal(sel.isControl, true);
       assert.equal(sel.propensity, 0.25);
       studySec += i === 0 ? 300 : 0;
-      t += 15 * 60_000;
+      t += 11 * 60_000;
       evo.settlePendingEpisodes(t);
     }
 
@@ -211,6 +252,10 @@ test('4.6-B: MRT causal lift records propensity, flags insufficient_data, and co
     assert.ok(lift.overall.netLift > 0.3);
     assert.ok(lift.overall.ipwLift > 0.3);
     assert.equal(lift.overall.verdict, 'positive_lift');
+    assert.equal(lift.overall.estimand, 'randomized_assignment');
+    assert.equal(lift.overall.dispatchAcceptedCount, 0);
+    assert.equal(lift.overall.deliveryUnconfirmedCount, 4);
+    assert.deepEqual(evo.evolveSkillsAndContracts().promoted, []);
 
     // P0-2: 10,000-draw Monte Carlo check verifies actual control rate matches recorded 0.25 propensity
     let seed = 1337;
@@ -218,7 +263,7 @@ test('4.6-B: MRT causal lift records propensity, flags insufficient_data, and co
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 0x100000000;
     };
-    const evoMc = createEvolutionEngine({ dataDir: dir, getStudySecToday: () => 0, rng: seededRng });
+    const evoMc = createEvolutionEngine({ dataDir: dir, getStudySecAt: () => 0, rng: seededRng });
     let silentCount = 0;
     const draws = 10000;
     for (let i = 0; i < draws; i++) {
@@ -251,6 +296,7 @@ test('4.6-C: eval-engine synthesizes unified AI self-eval metrics, HTTP routes w
     assert.throws(() => evalEngine.getEvalSummary({ days: 0 }), RangeError);
 
     evalEngine.recordRecommendationOutcome({ kind: 'hero', event: 'shown', itemId: 'q1' });
+    evalEngine.recordRecommendationOutcome({ kind: 'hero', event: 'accepted', itemId: 'q1' });
     evalEngine.recordRecommendationOutcome({ kind: 'hero', event: 'accepted', itemId: 'q1' });
     evalEngine.recordRecommendationOutcome({ kind: 'hero', event: 'completed', itemId: 'q1' });
     evalEngine.recordInferenceLatency({ route: '/api/companion/chat', model: 'Qwen4-35B-A3B', local: true, latencyMs: 1200, ok: true });

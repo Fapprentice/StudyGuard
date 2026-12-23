@@ -17,6 +17,8 @@ import android.widget.Toast
 
 class SettingsActivity : Activity() {
     private lateinit var prefs: Prefs
+    private lateinit var lanUrl: EditText
+    private lateinit var lanToken: EditText
     private lateinit var relay: EditText
     private lateinit var device: EditText
     private lateinit var token: EditText
@@ -32,7 +34,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun buildUi(): View {
-        val scroll = ScrollView(this).apply { setBackgroundColor(BG) }
+        val scroll = ScrollView(this).apply { background = auroraSky() }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(26), dp(22), dp(26), dp(24))
@@ -55,7 +57,9 @@ class SettingsActivity : Activity() {
             setPadding(0, dp(2), 0, dp(8))
         })
 
-        relay = input("Relay", prefs.relayUrl, false)
+        lanUrl = input("局域网 PC 地址（推荐）", prefs.lanUrl, false)
+        lanToken = input("局域网 Token（留空不修改）", "", true)
+        relay = input("Relay（可选）", prefs.relayUrl, false)
         device = input("设备名", prefs.deviceId, false)
         token = input("设备 Token（留空不修改）", "", true)
 
@@ -68,13 +72,15 @@ class SettingsActivity : Activity() {
             setPadding(0, dp(6), 0, dp(4))
         }
         val save = button("保存", true) {
+            prefs.lanUrl = lanUrl.text.toString()
+            if (lanToken.text.isNotBlank()) prefs.lanToken = lanToken.text.toString()
             prefs.relayUrl = relay.text.toString()
             prefs.deviceId = device.text.toString()
             if (token.text.isNotBlank()) prefs.token = token.text.toString()
             prefs.enabled = enabled.isChecked
             prefs.autoSync = autoSync.isChecked
-            if (prefs.enabled && prefs.autoSync) Scheduler.schedule(this) else Scheduler.cancel(this)
-            Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
+            Scheduler.schedule(this)
+            Toast.makeText(this, prefs.scheduleError.ifBlank { "已保存" }, Toast.LENGTH_LONG).show()
             finish()
         }
         val test = button("测试额度", false) { testQuota() }
@@ -162,12 +168,14 @@ class SettingsActivity : Activity() {
                 if (primary) INK else HAIR,
                 1f
             )
-            stateListAnimator = null
+            enablePressFeedback()
             elevation = 0f
             setOnClickListener { onClick() }
         }
 
     private fun testQuota() {
+        prefs.lanUrl = lanUrl.text.toString()
+        if (lanToken.text.isNotBlank()) prefs.lanToken = lanToken.text.toString()
         prefs.relayUrl = relay.text.toString()
         prefs.deviceId = device.text.toString()
         if (token.text.isNotBlank()) prefs.token = token.text.toString()

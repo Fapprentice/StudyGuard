@@ -179,6 +179,7 @@ const MEMORY_TYPE_DECAY = Object.freeze({
   expression: 0.94,
   project_practice: 0.82,
 });
+export const SHADOW_PREDICTOR_VERSION = 'exp-subday-v1';
 export const FSRS7_DEFAULT_PARAMS = Object.freeze([0.212, 0.166, 0.08, 0.92, 1.0]);
 
 export function fsrs7Retention(
@@ -192,14 +193,17 @@ export function fsrs7Retention(
   if (typeof stabilityDays !== 'number' || !Number.isFinite(stabilityDays) || stabilityDays <= 0) {
     throw new RangeError('stabilityDays must be a positive finite number');
   }
+  if (typeof sameDayCount !== 'number' || !Number.isInteger(sameDayCount) || sameDayCount < 0) {
+    throw new RangeError('sameDayCount must be a non-negative integer');
+  }
   if (typeof difficulty !== 'number' || !Number.isFinite(difficulty) || difficulty < 1 || difficulty > 10) {
     throw new RangeError('difficulty must be a finite number in 1..10');
   }
   if (!MEMORY_TYPES.includes(memoryType)) {
     throw new TypeError(`memoryType must be one of ${MEMORY_TYPES.join(', ')}`);
   }
-  if (!Array.isArray(params) || params.length < 5) {
-    throw new TypeError('FSRS shadow params must be an array of 5 finite numbers');
+  if (!Array.isArray(params) || params.length !== 5) {
+    throw new TypeError('FSRS shadow params must be an array of exactly 5 finite numbers');
   }
   for (let i = 0; i < 5; i++) {
     if (typeof params[i] !== 'number' || !Number.isFinite(params[i])) {
@@ -210,10 +214,13 @@ export function fsrs7Retention(
   if (pDecay <= 0 || pStabScale <= 0 || pSubDayAlpha <= 0) {
     throw new RangeError('FSRS shadow decay, subDayAlpha, and stabilityScale must be positive');
   }
+  if (pSameDay < 0) {
+    throw new RangeError('FSRS shadow sameDayGain must be non-negative');
+  }
   const diffMod = 1 + pDiffSlope * ((difficulty - 5) / 5);
   const decayBase = Math.max(0.08, Math.min(0.85, pDecay * MEMORY_TYPE_DECAY[memoryType] * Math.max(0.5, diffMod)));
   const subDayBoost = daysElapsed < 1 && sameDayCount > 0
-    ? 1 + Math.min(0.5, sameDayCount * Math.max(0, pSameDay) * 0.65)
+    ? 1 + Math.min(0.5, sameDayCount * pSameDay * 0.65)
     : 1;
   const effStability = Math.max(0.25, stabilityDays * pStabScale * subDayBoost);
   const effDays = daysElapsed < 1 ? Math.pow(daysElapsed, pSubDayAlpha) : daysElapsed;
@@ -261,42 +268,52 @@ export function computeCalibrationMetrics(samples, { bins = 10 } = {}) {
   };
 }
 
-export function evaluateFsrsShadow(reviewLogs = [], { minSamples = 20 } = {}) {
+export function evaluateFsrsShadow(reviewLogs = [], { minSamples = 20, predictorVersion = SHADOW_PREDICTOR_VERSION } = {}) {
   if (!Array.isArray(reviewLogs)) throw new TypeError('reviewLogs must be an array');
   if (!Number.isInteger(minSamples) || minSamples < 1) {
     throw new RangeError('minSamples must be a positive integer');
   }
-  const valid = reviewLogs.filter((r) => r && Number.isFinite(Number(r.fsrs6Prob)) && Number.isFinite(Number(r.fsrs7Prob)) && (r.actual === 0 || r.actual === 1));
+  const valid = reviewLogs.filter((r) => {
+    if (!r || !Number.isFinite(Number(r.fsrs6Prob)) || (r.actual !== 0 && r.actual !== 1)) return false;
+    const shadowProb = r.shadowProb !== undefined ? Number(r.shadowProb) : Number(r.fsrs7Prob);
+    if (!Number.isFinite(shadowProb)) return false;
+    if (r.predictorVersion && r.predictorVersion !== predictorVersion) return false;
+    return true;
+  });
   const fsrs6 = computeCalibrationMetrics(valid.map((r) => ({ prob: Number(r.fsrs6Prob), actual: r.actual })));
-  const fsrs7 = computeCalibrationMetrics(valid.map((r) => ({ prob: Number(r.fsrs7Prob), actual: r.actual })));
+  const shadow = computeCalibrationMetrics(valid.map((r) => ({ prob: Number(r.shadowProb !== undefined ? r.shadowProb : r.fsrs7Prob), actual: r.actual })));
   if (valid.length < minSamples) {
     return {
       ok: true,
+      predictorVersion,
       sampleCount: valid.length,
       minSamples,
       fsrs6,
-      fsrs7,
+      shadow,
+      fsrs7: shadow,
       deltaLogLoss: null,
       winner: 'insufficient_data',
       recommendSwitch: false,
-      verdict: `样本不足（已有 ${valid.length} 条真实复习记录，需至少 ${minSamples} 条后再决定是否切换 FSRS-7）`,
+      verdict: `样本不足（已有 ${valid.length} 条真实复习记录，需至少 ${minSamples} 条后再评估实验性小数间隔曲线 ${predictorVersion}）`,
     };
   }
-  const deltaLogLoss = Math.round((fsrs7.logLoss - fsrs6.logLoss) * 10000) / 10000;
+  const deltaLogLoss = Math.round((shadow.logLoss - fsrs6.logLoss) * 10000) / 10000;
   const recommendSwitch = deltaLogLoss <= -0.005;
-  const winner = recommendSwitch ? 'fsrs7' : (deltaLogLoss >= 0.005 ? 'fsrs6' : 'tie');
+  const winner = recommendSwitch ? 'shadow_experimental' : (deltaLogLoss >= 0.005 ? 'fsrs6' : 'tie');
   return {
     ok: true,
+    predictorVersion,
     sampleCount: valid.length,
     minSamples,
     fsrs6,
-    fsrs7,
+    shadow,
+    fsrs7: shadow,
     deltaLogLoss,
     winner,
     recommendSwitch,
     verdict: recommendSwitch
-      ? `FSRS-7 在个人历史数据上 Log Loss 降低 ${Math.abs(deltaLogLoss)}，建议切换`
-      : `FSRS-6 与 FSRS-7 误差接近或 FSRS-6 更优（ΔLogLoss=${deltaLogLoss}），暂保持 FSRS-6`,
+      ? `实验性小数间隔曲线（${predictorVersion}）在个人历史数据上 Log Loss 降低 ${Math.abs(deltaLogLoss)}，可考虑启用 Shadow 切换`
+      : `FSRS-6 与实验性小数间隔曲线（${predictorVersion}）误差接近或 FSRS-6 更优（ΔLogLoss=${deltaLogLoss}），暂保持 FSRS-6`,
   };
 }
 

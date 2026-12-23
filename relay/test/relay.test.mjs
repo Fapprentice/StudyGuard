@@ -4,7 +4,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDb } from '../src/db.mjs';
+import { openDb, enqueueCommand, pullCommands, getCommandStatus } from '../src/db.mjs';
 import { createRelay } from '../src/server.mjs';
 
 const DEVICE = 'phone-test';
@@ -25,13 +25,19 @@ function sign({ token, device, body, timestamp = Math.floor(Date.now() / 1000), 
   };
 }
 
-async function boot() {
+async function boot(options = {}, seed) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'studyguard-relay-'));
-  const db = openDb(path.join(dir, 'relay.sqlite'));
+  const file = path.join(dir, 'relay.sqlite');
+  if (seed) {
+    const fixture = openDb(file);
+    try { seed(fixture); } finally { fixture.close(); }
+  }
+  const db = openDb(file);
   const server = createRelay({
     db,
     deviceTokens: new Map([[DEVICE, DEVICE_TOKEN]]),
     pcToken: PC_TOKEN,
+    ...options,
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -82,6 +88,7 @@ test('relay: signed ingest, idempotency and pull', async () => {
     const data = await pull.json();
     assert.equal(data.rows.length, 2);
     assert.equal(data.rows[0].foregroundSec, 1800);
+    assert.ok(Number.isFinite(Date.parse(data.rows[0].uploadedAt)));
 
     const next = JSON.parse(JSON.stringify(payload));
     next.batchId = 'batch-0002-bbbb';
@@ -140,6 +147,64 @@ test('relay: publishes and reads quota snapshot', async () => {
   } finally {
     await app.close();
   }
+});
+
+test('relay: signed health evidence survives SQLite reopen without filling in legacy times', async (t) => {
+  const now = Date.now() - 1000;
+  const capturedAt = new Date(now).toISOString();
+  const other = 'other-device';
+  const logs = [];
+  const app = await boot({
+    deviceTokens: new Map([[DEVICE, DEVICE_TOKEN], [other, 'other-secret']]),
+    log: (...args) => logs.push(args),
+  }, db => {
+    db.prepare('INSERT INTO health (batch_id,device_id,captured_at,payload,received_at) VALUES (?,?,?,?,?)')
+      .run('old-batch', DEVICE, new Date(now - 2000).toISOString(), '{"metrics":{"hr":65},"quota":null}', capturedAt);
+  });
+  t.after(() => app.close());
+  const post = (data, device = DEVICE, token = DEVICE_TOKEN) => {
+    const body = Buffer.from(JSON.stringify(data));
+    return fetch(app.base + '/v1/health', { method: 'POST', body, headers: sign({ token, device, body }) });
+  };
+  const get = (device, token = PC_TOKEN) => fetch(app.base + '/v1/health?device=' + device,
+    { headers: sign({ token, device }) });
+  const packet = {
+    batchId: 'private-batch', capturedAt,
+    metrics: { hr: 68, stress: 71, spo2: 98, skinTempC: 33.5,
+      bp: { available: true, systolic: 115 }, sleep: { hours: 7 } },
+    metricTimes: { hr: now, stress: now - 86400000, spo2: now - 200,
+      skinTempC: now - 456, bp: now - 900, sleep: now - 10000 },
+    metricMeta: { hr: { source: 'private-watch', unit: 'bpm' }, spo2: { unit: '%' } },
+    quota: { remainMin: 50 },
+  };
+  assert.equal((await post(packet, other)).status, 401);
+  assert.equal((await get(DEVICE, DEVICE_TOKEN)).status, 401);
+  assert.equal((await (await post(packet)).json()).accepted, 1);
+  assert.equal((await (await post({ ...packet, metricTimes: { stress: now } })).json()).duplicate, true);
+  const sibling = { batchId: 'sibling-batch', capturedAt, metrics: { stress: 33 }, metricTimes: { stress: now } };
+  assert.equal((await post(sibling, other, 'other-secret')).status, 200);
+
+  for (const bad of [null, [], 'bad', { missing: now }, { stress: now + 1 }, { stress: now + 60000 },
+    { stress: now / 1000 }, { stress: now - 0.5 }, { stress: String(now) }, { stress: null }, { stress: 0 }]) {
+    assert.equal((await post({ ...packet, batchId: randomUUID(), metricTimes: bad })).status, 400);
+  }
+  for (const patch of [
+    { metrics: { stress: null } }, { metrics: { stress: '77' } }, { metrics: {} },
+    { metricTimes: { bp: now }, metrics: { bp: { available: false, systolic: 110 } } },
+    { metricMeta: { stress: { quality: 'ok' } } }, { metricMeta: { hr: { source: 'watch' } } },
+    { capturedAt: new Date(now + 60000).toISOString() },
+  ]) {
+    assert.equal((await post({ ...sibling, batchId: randomUUID(), ...patch })).status, 400);
+  }
+  const { rows } = await (await get(DEVICE)).json();
+  assert.equal(rows.length, 2);
+  assert.equal(Object.hasOwn(rows[0], 'metricTimes'), false);
+  assert.equal(Object.hasOwn(rows[0], 'metricMeta'), false);
+  assert.deepEqual(rows[1], { ...packet, device: DEVICE, receivedAt: rows[1].receivedAt });
+  const second = await (await get(other)).json();
+  assert.equal(second.rows.length, 1);
+  assert.equal(second.rows[0].batchId, sibling.batchId);
+  assert.doesNotMatch(JSON.stringify(logs), /private-|stress|metricTimes|other-device|phone-test/);
 });
 
 test('relay: publishes and reads health snapshots', async () => {
@@ -377,4 +442,18 @@ test('relay: trustProxy isolates client IPs and authFailLimit throttles brute-fo
     db.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('queue overflow preserves leased commands', t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const now = Date.now();
+  const add = i => enqueueCommand(db, {id:String(i), cmd:'pause_30', payload:{}, deviceId:'phone', tsMs:now+i});
+  const pull = () => pullCommands(db, {sinceMs:0, cutoffMs:now+60});
+  add(0);
+  assert.equal(pull().length, 1);
+  for (let i=1; i<=51; i++) add(i);
+  assert.equal(getCommandStatus(db, '1').status, 'failed');
+  db.exec("UPDATE command_status SET delivered_at='2000-01-01' WHERE id='0'");
+  assert.equal(pull()[0].id, '0');
 });

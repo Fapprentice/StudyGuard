@@ -3,6 +3,7 @@
 // 临时状态 TTL 过期、用户纠错覆盖 AI 推断、修订历史留痕与禁止记录黑名单。
 
 import { randomUUID } from 'node:crypto';
+import { createTemporalMemory } from './temporal-memory.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -118,6 +119,10 @@ export function createMemoryStore({ dataDir, stateDb = null, nowFn = () => new D
   }
   const filePath = path.join(dataDir, 'memory-store.json');
   let state = loadState();
+  const temporal = stateDb?.db?.prepare && typeof stateDb.transaction === 'function'
+    ? createTemporalMemory({ stateDb, nowFn, legacy: () => state.items, forbidden: isTopicForbidden,
+      tokenize: tokenizeHybrid, similarity: cosineSimilarity })
+    : null;
 
   function loadState() {
     if (existsSync(filePath)) {
@@ -141,6 +146,7 @@ export function createMemoryStore({ dataDir, stateDb = null, nowFn = () => new D
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
     renameSync(tmp, filePath);
+    temporal?.reconcile();
     if (stateDb && typeof stateDb.setJson === 'function') {
       stateDb.setJson('memory_store', state);
     }
@@ -500,10 +506,12 @@ export function createMemoryStore({ dataDir, stateDb = null, nowFn = () => new D
 
   function reload() {
     state = loadState();
+    temporal?.reconcile();
     return listMemories();
   }
 
   return {
+    temporal,
     addMemory,
     confirmMemory,
     correctMemory,
@@ -515,7 +523,38 @@ export function createMemoryStore({ dataDir, stateDb = null, nowFn = () => new D
     listMemories,
     searchMemories,
     searchMemoriesHybrid,
+    isTopicForbidden,
     reload,
     filePath,
   };
+}
+
+// The local UI can state or correct its own memory, never forge observations or evidence.
+export function temporalMemoryAction(memoryStore, body) {
+  const temporal = memoryStore?.temporal;
+  if (!temporal) return { ok: false, error: 'unavailable' };
+  const fields = {
+    remember: ['type', 'summary', 'validFrom', 'expiresAt'],
+    review: ['query', 'limit'],
+    disable: ['id', 'token', 'confirmed'],
+    correct: ['id', 'token', 'confirmed', 'summary'],
+    forget: ['id', 'token', 'confirmed'],
+    search: ['query', 'type', 'limit', 'includeInferred'],
+    relate: ['fromId', 'toId', 'kind'],
+    migrate: ['ids'],
+  };
+  if (body?.consent !== true || typeof body.action !== 'string' || !Object.hasOwn(fields, body.action)
+      || Object.keys(body).some(key => !['action', 'consent', ...fields[body.action]].includes(key))) {
+    return { ok: false, error: 'invalid' };
+  }
+  try {
+    const action = body.action;
+    if (action === 'remember') return { ok: true, item: temporal.remember({ ...body, provenance: 'user_stated' }) };
+    if (action === 'correct') return { ok: true, item: temporal.correct(body) };
+    if (action === 'relate') return { ok: true, relation: temporal.relate(body) };
+    return { ok: true, ...temporal[action](body) };
+  } catch (error) {
+    if (error.message === 'conflict') return { ok: false, error: 'conflict' };
+    return { ok: false, error: error instanceof TypeError ? 'invalid' : 'unavailable' };
+  }
 }

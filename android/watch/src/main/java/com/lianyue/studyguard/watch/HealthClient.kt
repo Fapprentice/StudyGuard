@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Parcel
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 
 class HealthClient(
@@ -77,23 +78,9 @@ class HealthClient(
                             val value = data.readInt()
                             val type = data.readInt()
                             val status = data.readInt()
-                            val confidence = data.readInt()
-                            Log.i(TAG, "measureReport type=$type value=$value status=$status conf=$confidence ts=$ts")
-                            when (type) {
-                                1 -> {
-                                    snapshot.hr = value
-                                    snapshot.measuredHr = true
-                                    maybeFinish()
-                                }
-                                2 -> if (value > 0) snapshot.spo2 = value
-                                3 -> if (value > 0) snapshot.stress = value
-                                5 -> {
-                                    snapshot.bpSystolic = value
-                                    snapshot.bpAvailable = value > 0
-                                    snapshot.measuredBp = true
-                                    maybeFinish()
-                                }
-                            }
+                            data.readInt() // confidence, not a timestamp
+                            snapshot.recordReport(type, value, ts, status, System.currentTimeMillis())
+                            if (type == 1 || type == 5) maybeFinish()
                         }
                         true
                     }
@@ -171,6 +158,9 @@ class HealthClient(
         }
     }
 
+    // Xiaomi TopicHr / TopicSpo2 / TopicStress expose an Int updateTs. Its unit
+    // and original-sample semantics are unverified; it is NOT MeasureReport.timestamp.
+    // TopicSleep.sleepTime is a duration, not an epoch. Keep all these topics untimed.
     private fun readHrTopic(data: Parcel) {
         if (data.readInt() != 0) return
         if (data.readInt() == 0) return
@@ -180,7 +170,7 @@ class HealthClient(
         data.readInt()
         val lastHr = data.readInt()
         repeat(8) { data.readInt() }
-        if (lastHr > 0) snapshot.hr = lastHr
+        snapshot.recordTopic("hr", lastHr)
     }
 
     private fun readSpo2Topic(data: Parcel) {
@@ -195,7 +185,7 @@ class HealthClient(
         val value = data.readInt()
         data.readInt()
         data.readInt()
-        if (value > 0) snapshot.spo2 = value
+        snapshot.recordTopic("spo2", value)
     }
 
     private fun readStressTopic(data: Parcel) {
@@ -213,7 +203,7 @@ class HealthClient(
         data.readInt()
         val value = data.readInt()
         repeat(7) { data.readInt() }
-        if (value > 0) snapshot.stress = value
+        snapshot.recordTopic("stress", value)
     }
 
     private fun readSleepTopic(data: Parcel) {
@@ -246,16 +236,21 @@ class HealthClient(
         Log.i(TAG, "sleep state=$state time=$time score=$score eval=$evaluation")
     }
 
+    private fun sensorClock() = SensorClock(
+        SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos(),
+    )
+
     private fun collectSkinTemp() {
         val sensor = try {
             sensorManager.getSensorList(Sensor.TYPE_ALL).firstOrNull { it.type == SKIN_TEMP_TYPE }
         } catch (_: Exception) {
             null
         } ?: return
+        val startClock = sensorClock()
         val l = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 if (event.values.isNotEmpty()) {
-                    snapshot.skinTempC = event.values[0].toDouble()
+                    snapshot.recordSkin(event.values[0].toDouble(), event.timestamp, startClock, sensorClock())
                 }
             }
 

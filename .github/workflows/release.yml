@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   build-windows:
+    needs: build-android
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -64,10 +65,33 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Android APKs
+      - name: Run mobile and watch debug unit tests
         working-directory: android
+        shell: bash
         run: |
           chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :watch:testDebugUnitTest --no-daemon
+
+      - name: Require executed tests in both Android modules
+        working-directory: android
+        shell: pwsh
+        run: |
+          foreach ($module in 'app', 'watch') {
+            $reports = Get-ChildItem "$module/build/test-results/testDebugUnitTest" -Filter 'TEST-*.xml' -File -ErrorAction Stop
+            $ran = 0
+            foreach ($report in $reports) {
+              [xml]$xml = Get-Content -LiteralPath $report.FullName -Raw -Encoding UTF8
+              if ($xml.SelectNodes('//failure | //error').Count) { throw "Failed tests in $module" }
+              $ran += $xml.SelectNodes('/testsuite/testcase[not(skipped)]').Count
+            }
+            if ($ran -eq 0) { throw "No executed debug unit tests in $module" }
+            Write-Host "$module ran $ran debug unit tests"
+          }
+
+      - name: Build Android APKs
+        working-directory: android
+        shell: bash
+        run: |
           ./gradlew :app:assembleDebug :watch:assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk StudyGuardMobile-debug.apk
           cp watch/build/outputs/apk/debug/watch-debug.apk StudyGuardWatch-debug.apk

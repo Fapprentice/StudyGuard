@@ -1,3 +1,9 @@
+import { createLogicPilot, createExpressionPilot, attachDeliveryRetest } from './logic-pilot.mjs';
+import { experimentNext, directionExperimentId } from './experiment-next.mjs';
+import { openSharedTasks } from './shared-tasks-ui.mjs';
+import { openGrowthLab } from './growth-lab-ui.mjs';
+import { openGrowthPairs } from './growth-lab-pairs.mjs';
+import { openDecisionReview } from './decision-review-ui.mjs';
 import { renderQrSvg } from './qrcode-svg.mjs';
 import {
   CURRENT_ERA_VERSION,
@@ -17,6 +23,25 @@ import {
   analyzeRealStrengths,
   buildTranscendenceChallenge,
 } from './strength-engine.mjs';
+
+// The browser cannot import the Node evaluation engine. Reject older cohorts:
+// v3 compares assignment, not confirmed receipt or reading.
+function hasAssignmentEstimate(overall) {
+  return overall?.status === 'sufficient' && overall.rewardVersion === 3 &&
+    (overall.estimand === undefined || overall.estimand === 'randomized_assignment') && Number.isFinite(overall.ipwLift);
+}
+
+export function assignmentComparisonText(overall) {
+  if (!hasAssignmentEstimate(overall)) return overall?.rewardVersion === 3 && overall.status === 'insufficient_data'
+    ? '本版可用对照样本不足' : '暂无可比的随机分组估计';
+  return '按随机分配比较提醒组与静默组，包含未确认送达的分配；不能据此判断是否阅读或阅读效果。';
+}
+
+export function weightedLiftText(overall) {
+  return hasAssignmentEstimate(overall)
+    ? `${Math.round(overall.ipwLift * 1000) / 10} 个百分点`
+    : '暂无估计';
+}
 
 export {
   CURRENT_ERA_VERSION,
@@ -41,7 +66,6 @@ const STORAGE_MODE_KEY = 'sg_ui_mode_v4';
 const STORAGE_STRENGTH_KEY = 'sg_strength_profile_v1';
 const STORAGE_CORRECTIONS_KEY = 'sg_strength_corrections_v1';
 const STORAGE_VOICE_KEY = 'sg_simple_voice_v1';
-const STORAGE_ONBOARD_KEY = 'sg_simple_onboard_v1';
 const STORAGE_DURATION_KEY = 'sg_simple_duration_v1';
 
 const SIMPLE_NAV_TABS = Object.freeze([
@@ -173,6 +197,126 @@ async function apiJson(url, opts = {}) {
   return res.json();
 }
 
+// Passive presentation only. Resolve against the current main list, never
+// against a daily task, a fallback hero or a different project's checkpoint.
+export function resolveStepPreview(dash, activeProject, now = Date.now()) {
+  const p = dash?.decisionShadow;
+  if (!dash?.ok || p?.mode !== 'shadow' || p.executable !== false ||
+      p.action !== 'preview_resume_main' || p.freshness !== 'fresh' ||
+      (p.attentionVeto !== null && p.attentionVeto !== 'work_status_unknown') ||
+      typeof p.previewId !== 'string' || !/^[a-f0-9]{32}$/.test(p.previewId) ||
+      !Number.isInteger(p.mainIndex) || p.mainIndex < 0 || !Number.isFinite(now) ||
+      !Number.isSafeInteger(p.expiresAtMs) || now >= p.expiresAtMs ||
+      dash.activeSession || dash.attentionCoherence?.status === 'deep') return null;
+  const main = dash.quests?.main;
+  const task = Array.isArray(main) && main[p.mainIndex];
+  if (!task || task.status !== 'active' || task.doneToday ||
+      typeof task.id !== 'string' || !task.id.trim() || main.filter(q => q?.id === task.id).length !== 1 ||
+      typeof task.title !== 'string' || !task.title.trim() || typeof task.nextStep !== 'string') return null;
+  const stamp = Date.parse(task.nextStepUpdatedAt);
+  if (stamp > now || stamp + 86400000 !== p.expiresAtMs) return null;
+  const bound = p.reason === 'active_project_step';
+  if (bound ? !activeProject?.projectId || activeProject.projectId !== task.projectId ||
+      (task.milestoneId && task.milestoneId !== activeProject.milestoneId)
+    : p.reason !== 'recent_main_step' || task.projectId || task.milestoneId || activeProject) return null;
+  const step = task.nextStep.trim();
+  // This small surface accepts only short, single-line plain language.
+  if (!step || step.length > 90 || /[\\/@<>\u0000-\u001f]|(?:https?|file|mailto|data):|www\./i.test(step)) return null;
+  return { id: p.previewId, task, step,
+    reason: bound ? '当前项目有最近保存的主线断点。' : '这条未完成的主线最近保存了下一步。' };
+}
+
+// The click-time endpoint returns a signed decision only. Never navigate with
+// an index from a different snapshot, even if the same task moved.
+export function recheckStepPreview(dash, activeProject, response, now = Date.now()) {
+  const initial = resolveStepPreview(dash, activeProject, now);
+  if (!initial || response?.ok !== true ||
+      response.decisionShadow?.mainIndex !== dash.decisionShadow.mainIndex ||
+      response.decisionShadow?.previewId !== initial.id ||
+      response.decisionShadow?.reason !== dash.decisionShadow.reason) return null;
+  return resolveStepPreview({ ...dash, decisionShadow: response.decisionShadow }, activeProject, now);
+}
+
+// A queue read grants no right to execute; even navigation requires a fresh decision.
+export function validStepQueue(body) {
+  const isId = id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
+  return body?.ok === true && Array.isArray(body.items) && body.items.length <= 10 &&
+    (body.blockedPreviewId == null || isId(body.blockedPreviewId)) &&
+    new Set(body.items.map(i => i?.previewId)).size === body.items.length &&
+    body.items.every(i => isId(i?.previewId) && ['ready', 'paused'].includes(i.status) &&
+      Number.isSafeInteger(i.revision) && i.revision > 0 &&
+      Number.isSafeInteger(i.createdAtMs) && i.createdAtMs > 0 &&
+      Number.isSafeInteger(i.expiresAtMs) && i.expiresAtMs > i.createdAtMs &&
+      typeof i.available === 'boolean' &&
+      (!i.available || (Number.isInteger(i.mainIndex) && i.mainIndex >= 0)));
+}
+
+export function queueAllowsStep(queue, shadow, revision, now = Date.now()) {
+  if (!validStepQueue(queue) || !shadow?.previewId || queue.blockedPreviewId === shadow.previewId) return false;
+  const item = queue.items.find(i => i.previewId === shadow.previewId);
+  if (!item) return revision === undefined;
+  return item.revision === revision && item.status === 'ready' && item.available &&
+    item.mainIndex === shadow.mainIndex && item.expiresAtMs === shadow.expiresAtMs && item.expiresAtMs > now;
+}
+
+export function validDecisionSettings(value) {
+  return value?.ok === true && Number.isSafeInteger(value.revision) && value.revision >= 0 &&
+    ['environment', 'default', 'local'].includes(value.source) &&
+    (value.source === 'local') === (value.revision > 0) &&
+    typeof value.previewEnabled === 'boolean' && typeof value.startEnabled === 'boolean' &&
+    (!value.startEnabled || value.previewEnabled) && (value.source !== 'default' || !value.previewEnabled);
+}
+
+export function settingsChangeConfirmed(value, change) {
+  if (!validDecisionSettings(value) || value.source !== 'local' ||
+      value.revision !== change.revision + 1 || typeof change.enabled !== 'boolean') return false;
+  return change.setting === 'preview'
+    ? value.previewEnabled === change.enabled && !value.startEnabled
+    : change.setting === 'start' && value.previewEnabled && value.startEnabled === change.enabled;
+}
+
+// No generic session fallback: this affordance requires a separately enabled, saved step.
+export function queueTimerOffer(queue, shadow, preview, now = Date.now()) {
+  if (queue?.startEnabled !== true || !preview || shadow?.previewId !== preview.id || !validStepQueue(queue)) return null;
+  const item = queue.items.find(i => i.previewId === preview.id);
+  const title = preview.task?.title;
+  if (item?.startAllowed !== true || !queueAllowsStep(queue, shadow, item.revision, now) ||
+      typeof title !== 'string' || !title.trim() || title.length > 90 ||
+      /[\\/@<>\u0000-\u001f\u2028-\u202e\u2066-\u2069]|(?:https?|file|mailto|data):|www\./i.test(title)) return null;
+  return { title, questId: preview.task.id, previewId: preview.id, revision: item.revision, durationMin: 5 };
+}
+
+export function queueTimerResult(status, body, offer, session) {
+  const r = body?.receipt;
+  if (status === 200 && body?.ok === true && typeof body.replayed === 'boolean' &&
+      r?.previewId === offer.previewId && r.durationMin === 5 && Number.isSafeInteger(r.startedAtMs) && r.startedAtMs > 0) {
+    if (body.replayed) return '此前已启动，本次未重复启动。当前状态以计时器为准。';
+    return session?.decisionTimerOnly === true && session.questId === offer.questId && session.estMin === 5 && Date.parse(session.startedAt) === r.startedAtMs
+      ? '已核对本次 5 分钟计时的启动回执。' : '已收到启动回执，但当前计时状态不匹配。请刷新核对，不要重复启动。';
+  }
+  if (status === 503 && body?.error === 'unavailable') return '本机计时服务暂不可用，请刷新后核对。';
+  if (status === 403) return '计时入口已关闭或无权启动。';
+  if (status === 409 && body?.error === 'active') return '已有计时在进行，本次未启动。';
+  if (status === 409 && body?.error === 'conflict') return '待行动已暂停、取消或更新，本次未启动。';
+  if (status === 409 && body?.error === 'stale') return '任务已变化、建议已过期或当前不可启动。';
+  if (status === 400) return '启动请求无效，请刷新清单。';
+  return '启动结果不确定。请先核对当前计时器，不要重复启动。';
+}
+
+// Only a matching server receipt can confirm a choice. The navigation itself
+// never implies that a task was started, completed or learned.
+export function stepFeedbackMessage(status, body, choice) {
+  if (status === 200 && body?.ok === true && ['helpful', 'not_helpful'].includes(choice) &&
+      body.receipt?.feedback === choice && Number.isSafeInteger(body.receipt.savedAtMs) && body.receipt.savedAtMs > 0) {
+    return choice === 'helpful' ? '已在本机保存：有帮助。' : '已在本机保存：不适合当前。';
+  }
+  if (status === 409 && body?.error === 'duplicate') return '这条建议已有反馈，未重复保存。';
+  if (status === 409 && body?.error === 'stale') return '建议已更新或过期，本次未保存。';
+  if (status === 503 && body?.error === 'unavailable') return '本机服务暂不可用，无法确认反馈保存结果。未自动重试。';
+  if (status === 403) return '本机反馈不可用，本次未保存。';
+  return '无法确认保存结果，未自动重试。';
+}
+
 export function selectArchiveStrength(discovery, current, corrections) {
   return [current, discovery.topDiscovered, ...STRENGTH_CATALOG]
     .find((s) => s && corrections[s.id]?.action !== 'not_my_strength');
@@ -184,6 +328,45 @@ export function snapFocusDuration(recommendedMin) {
   if (m <= 18) return 15;
   if (m <= 34) return 25;
   return 45;
+}
+
+export function quickTask(text, minutes) {
+  if (typeof text !== 'string' || !text.trim() || !Number.isInteger(minutes) || minutes < 5 || minutes > 180) {
+    throw new TypeError('invalid quick task');
+  }
+  const command = /^(开始专注|立即开始|主线|每天|每日)[：:\s]*/u.exec(text.trim());
+  const body = text.trim().slice(command ? command[0].length : 0);
+  const duration = /(?:^|[^\d.负+-])(\d+)\s*(?:分钟|min)\s*[。！!]?$/i.exec(body);
+  const estMin = duration ? Number(duration[1]) : minutes;
+  if (estMin < 5 || estMin > 180) throw new RangeError('专注时长应为 5 至 180 分钟');
+  const title = duration ? body.slice(0, duration.index + duration[0].indexOf(duration[1])).replace(/[，,\s]+$/u, '') : body;
+  if (!title.trim()) throw new TypeError('请写下要做的事');
+  const start = command?.[1] === '开始专注' || command?.[1] === '立即开始';
+  return { title: title.trim(), kind: start || command?.[1] === '主线' ? 'main' : 'daily', estMin, start };
+}
+
+export function focusChoice(dash, project) {
+  const main = (dash?.quests?.main || []).filter(q => !q.doneToday && (!q.status || q.status === 'active'));
+  const daily = (dash?.quests?.daily || []).filter(q => !q.doneToday && q.status !== 'done');
+  const plan = dash?.focusPlan;
+  const matched = plan && main.find(q => q.id === plan.questId);
+  if (plan && (!matched || !['url','title','only'].includes(plan.basis) ||
+      !Number.isInteger(plan.durationMin) || plan.durationMin < 1 || plan.durationMin > 180)) {
+    throw new TypeError('invalid dashboard focus plan');
+  }
+  const tasks = matched ? [matched, ...main.filter(q => q !== matched), ...daily] : [...main, ...daily];
+  const resume = project?.nextConcreteStep && (!matched || plan.basis === 'only') ? project : null;
+  return { tasks: tasks.slice(0, 4), resume, plan: resume ? null : plan };
+}
+
+export function dueReview(dash, dismissedId) {
+  const card = dash?.recallCard;
+  if (dash?.autopilot?.enabled !== true || dash.autopilot.reviewAllowed !== true ||
+      dash.activeSession || dash.chronobiology?.ultradianAlert ||
+      dash.attentionCoherence?.status === 'deep' || dash.nextBestAction?.action === 'breathing_reset' ||
+      !card?.artifactId || card.artifactId === dismissedId || !card.note ||
+      !Number.isFinite(card.retentionPct) || card.retentionPct < 0 || card.retentionPct > 82) return null;
+  return card;
 }
 
 export function computeProactiveDecision(dash, proactive, strength, count = 0, highlights = []) {
@@ -365,6 +548,145 @@ function escText(str) {
     .replace(/"/g, '&quot;');
 }
 
+const DRAFT_PAUSE_KEY='sg_direction_pause_v1';
+const DRAFT_PAUSE_MS=7*86400000;
+
+export function directionPauses(storage, now=Date.now()) {
+  const raw=JSON.parse(storage.getItem(DRAFT_PAUSE_KEY) || '{}');
+  if (!raw || typeof raw!=='object' || Array.isArray(raw)) return {};
+  return Object.fromEntries(STRENGTH_CATALOG.map(s=>[s.id,raw[s.id]])
+    .filter(([,end])=>Number.isSafeInteger(end) && end>now && end<=now+DRAFT_PAUSE_MS));
+}
+
+export function changeDirectionPause(storage,id,pause,now=Date.now()) {
+  if (!STRENGTH_CATALOG.some(s=>s.id===id)) return false;
+  try {
+    const records=directionPauses(storage,now);
+    if (pause && records[id]) return false;
+    if (pause) records[id]=now+DRAFT_PAUSE_MS;
+    else if (!Object.hasOwn(records,id)) return false;
+    else delete records[id];
+    storage.setItem(DRAFT_PAUSE_KEY,JSON.stringify(records));
+    return true;
+  } catch { return false; }
+}
+
+export function experimentAdvice(project, artifacts, now) {
+  const advice=experimentNext(project,artifacts,now);
+  return advice ? '<div class="simple-card-sub" data-experiment-advice><strong>实验阶段建议（不更改当前主线）</strong><br>'+
+    escText(advice.reason)+' '+escText(advice.step)+'</div>' : '';
+}
+
+export function explorationDraft(pack,dash,projects,currentId,paused={}) {
+  if (!dash?.ok || dash.activeSession || activeMobileFocusInfo(dash) || projects?.activeResume ||
+      !Array.isArray(projects?.projects) || projects.projects.some(p=>p.status==='active') ||
+      !Array.isArray(dash.quests?.main) || dash.quests.main.some(q=>(!q.status || q.status==='active') &&
+        !(q.id==='main_default_1' && !q.progressCount && !q.nextStep))) return null;
+  const candidates=Object.values(pack?.hypotheses || {}).filter(h=>!Object.hasOwn(paused,h.id) && h.draft && h.status!=='rejected_by_user' &&
+    h.userCorrection?.action!=='not_my_strength' && h.signals &&
+    [h.signals.interest,h.signals.outputs,h.signals.transfer].some(n=>n>0));
+  const pick=candidates.find(h=>h.id===currentId) || candidates.sort((a,b)=>b.signals.transfer-a.signals.transfer ||
+    b.signals.outputs-a.signals.outputs || b.signals.interest-a.signals.interest)[0];
+  if (!pick) return null;
+  const {reason,step,check}=pick.draft;
+  if (step?.length>100 || ![step,reason,check].every(s=>typeof s==='string' && s.trim())) return null;
+  return {title:'7 天验证 · '+pick.name,strengthId:pick.id,firstStep:step,reason,check,signals:pick.signals};
+}
+
+function signalLine(s) {
+  return s ? '兴趣线索 '+s.interest+' · 可核验产出 '+s.outputs+' · 陌生例独立尝试（外援自报） '+s.transfer : '暂无可核对的记录';
+}
+
+function draftCard(d) {
+  return `<section class="simple-card" data-direction-draft>
+    <h3>${escText(d.title)}（草案）</h3>
+    <p>${escText(d.reason)}</p><p class="simple-card-sub">${escText(signalLine(d.signals))}。未记录不代表没有能力。</p>
+    <p>交付：${escText(d.firstStep)}</p><p>验收：${escText(d.check)}</p>
+    <p>换例验证：换一组没见过的材料，先不看提示再做一次，单独注明用过的帮助。</p>
+    <small>本机规则模板，不是 AI 评定。确认后才创建项目和首个 25 分钟主线任务，不启动计时。</small>
+    <p><button type="button" class="simple-btn-soft" data-draft-action="accept">核对并立项…</button>
+    <button type="button" class="simple-link-btn" data-draft-action="skip">本次不建议</button>
+    <button type="button" class="simple-link-btn" data-draft-action="pause">暂缓此方向草案 7 天…</button></p>
+  </section>`;
+}
+
+export function draftLaunchBody({title,strengthId,firstStep}) {
+  return {draft:true,confirmed:true,title,strengthId,firstStep};
+}
+
+export function activeMobileFocusInfo(dash, nowMs = Date.now()) {
+  if (!Number.isFinite(nowMs)) throw new TypeError('invalid mobile focus clock');
+  const mf = dash && dash.mobileFocus;
+  if (!mf || typeof mf !== 'object' || !Number.isFinite(mf.untilMs) || mf.untilMs <= nowMs) return null;
+  return {
+    title: String(mf.title || '随身专注').trim() || '随身专注',
+    remainMin: Math.max(1, Math.ceil((mf.untilMs - nowMs) / 60_000)),
+  };
+}
+
+export function postRoundPlan(round, hasDueReview = false) {
+  const sug = round && round.nextSuggestion && typeof round.nextSuggestion === 'object'
+    ? round.nextSuggestion
+    : null;
+  if (sug && sug.action === 'rest') {
+    return {
+      tip: sug.label || '连续专注时间较长，建议离屏休息 10 分钟固化记忆。',
+      primaryAct: 'start-break-10',
+      primaryLabel: '🌿 休息 10 分钟',
+      secondaryAct: 'dismiss-finished',
+      secondaryLabel: '▶ 趁热再推一轮',
+    };
+  }
+  if (((sug && sug.action === 'review') || (!sug && hasDueReview)) && hasDueReview) {
+    return {
+      tip: (sug && sug.label) || '有到期知识卡片，趁记忆清晰快速巩固一轮。',
+      primaryAct: 'start-post-review',
+      primaryLabel: '🧠 趁热复习卡片',
+      secondaryAct: 'start-break-5',
+      secondaryLabel: '🌿 休息 5 分钟',
+    };
+  }
+  if (sug && sug.action === 'next_task') {
+    return {
+      tip: sug.label || '状态良好，可直接衔接下一项主线。',
+      primaryAct: 'dismiss-finished',
+      primaryLabel: '▶ 衔接下一项',
+      secondaryAct: 'start-break-5',
+      secondaryLabel: '🌿 休息 5 分钟',
+    };
+  }
+  return {
+    tip: (sug && sug.label) || '建议休息 5 分钟恢复专注力；如果状态正好，也可以直接继续。',
+    primaryAct: 'start-break-5',
+    primaryLabel: '🌿 休息 5 分钟',
+    secondaryAct: 'dismiss-finished',
+    secondaryLabel: '▶ 趁热再推一轮',
+  };
+}
+
+export function describeCrossDevicePulse(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const kind = String(payload.kind || '');
+  const message = String(payload.message || '').trim();
+  const meta = payload.meta && typeof payload.meta === 'object' ? payload.meta : {};
+  if (kind === 'session_settled') {
+    const title = String(meta.title || '').trim();
+    if (!title) return null;
+    return {
+      notice: message || `已完成专注会话结算：${title}`,
+      settledRound: meta.verified === false ? null : {
+        title,
+        rewardMin: Number(meta.rewardMin || 0),
+        nextSuggestion: meta.nextSuggestion && typeof meta.nextSuggestion === 'object' ? meta.nextSuggestion : null,
+      },
+    };
+  }
+  if (['mobile_handoff', 'mobile_study_review', 'auto_focus'].includes(kind) && message) {
+    return { notice: message, settledRound: null };
+  }
+  return null;
+}
+
 function renderStrengthIconSvg(id, compact = false) {
   const cls = `simple-str-icon icon-${id}${compact ? ' compact' : ''}`;
   if (id === 'create') {
@@ -450,8 +772,11 @@ export function initSimpleMode() {
   if (selectedMinutes && ![15, 25, 45].includes(selectedMinutes)) selectedMinutes = 25;
   let userPickedDuration = Boolean(selectedMinutes);
 
-  // 3-step welcome guide (only shown on first run if no strength chosen yet, or manually opened)
-  let onboardStep = (localStorage.getItem(STORAGE_ONBOARD_KEY) === '1' || strengthProfile.primaryId) ? 0 : 1;
+  // Start with the live plan. The three-step guide remains available from the menu.
+  let onboardStep = 0;
+  let dismissedReview = '';
+  let revealedReview = '';
+  let savingReview = false;
   let qrModal = null; // { loading, uri, configured, copied }
   let archiveModalOpen = false;
   let archiveSelection = null;
@@ -460,15 +785,208 @@ export function initSimpleMode() {
   let breakUntilMs = 0;
   let breakTotalSec = 0;
   let lastDashboard = null;
+  let draftReady=false, draftHidden=false, draftNotice='', shownDraft=null;
+  let queue = null, queueBusy = false, queueEpoch = 0, queueNotice = '';
+  const queueUrl = '/api/growth/decision-queue';
+  async function readQueue() {
+    const res = await fetch(queueUrl, { cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(4000) });
+    const body = res.ok && await res.json();
+    return validStepQueue(body) ? body : null;
+  }
+
+  async function refreshQueue() {
+    if (queueBusy) return;
+    const epoch = ++queueEpoch;
+    const next = lastDashboard?.decisionShadow ? await readQueue().catch(() => null) : null;
+    if (epoch !== queueEpoch) return;
+    queue = next;
+    queueNotice = '';
+  }
+
+  let timerNotice = '';
+  const uncertainStarts = new Set();
+  async function startQueuedTimer(target, previewId) {
+    const preview = resolveStepPreview(lastDashboard, projectsState.activeResume);
+    const offer = queueTimerOffer(queue, lastDashboard.decisionShadow, preview);
+    if (!offer || offer.previewId !== previewId || target.disabled || uncertainStarts.has(previewId) ||
+        breakUntilMs > Date.now() || restDayActive || skippedSteps.has(previewId)) {
+      timerNotice = '建议或状态已变化，请刷新清单。';
+      render();
+      return;
+    }
+    if (!window.confirm(`现在为「${offer.title}」启动 5 分钟计时？\n下一步：${preview.step}\n仅在本机计时，不自动完成任务或发放奖励。本次将使用这条待行动。`)) return;
+    queueBusy = true;
+    justFinishedRound = null;
+    ++queueEpoch;
+    target.disabled = true;
+    timerNotice = '正在核对计时状态…';
+    queueNotice = '';
+    let status = 0, body;
+    const previous = lastDashboard;
+    try {
+      const response = await fetch('/api/growth/decision-start', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(5000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ previewId, revision: offer.revision, confirm: true, durationMin: offer.durationMin })
+      });
+      status = response.status;
+      body = await response.json();
+    } catch { /* The response may be lost after the timer was started. Never retry. */ }
+    if (![400, 403, 409].includes(status) && !(status === 503 && body?.error === 'unavailable')) {
+      uncertainStarts.add(previewId);
+    }
+    queue = null;
+    try {
+      await loadAndRender();
+    } finally {
+      queueBusy = false;
+      timerNotice = queueTimerResult(status, body, offer, lastDashboard !== previous ? lastDashboard?.activeSession : null);
+      if (lastDashboard !== previous) await refreshQueue();
+      render();
+    }
+  }
+
+  function queueView(preview) {
+    if (!lastDashboard?.decisionShadow) return '';
+    if (!queue) return `<div class="simple-card" role="status">${escText(queueNotice || '待行动暂不可用，请检查本机连接或设置。')}
+      <button type="button" class="simple-link-btn" data-queue-action="refresh">重新读取</button></div>`;
+    if (!queue.items.length && !queueNotice) return '';
+    return `<aside class="simple-card" aria-label="本机待行动">
+      ${queueNotice ? `<p role="status">${escText(queueNotice)}</p>` : ''}
+      ${queue.items.length ? '<strong>本机待行动</strong><p class="simple-card-sub">恢复不会启动计时。取消不删除任务，同一版本不能再保存。</p>' : ''}
+      ${queue.items.map(i => {
+        const expired = i.expiresAtMs <= Date.now();
+        const current = !expired && i.available && i.previewId === preview?.id &&
+          i.mainIndex === lastDashboard.decisionShadow.mainIndex && i.expiresAtMs === lastDashboard.decisionShadow.expiresAtMs;
+        const paused = i.status === 'paused';
+        const label = expired ? '已过期' : !current ? (paused ? '已暂停 · 暂不可用' : '暂不可用') : paused ? '已暂停' : '待行动';
+        return `<div class="simple-chip-row" data-queue-id="${i.previewId}">
+          <span>${label} · ${escText(new Date(i.createdAtMs).toLocaleString())}${current ? ' · ' + escText(preview.step) : ''}</span>
+          ${current ? `<button type="button" class="simple-btn-soft" data-queue-action="${paused ? 'resume' : 'pause'}">${paused ? '恢复' : '暂停'}</button>` : ''}
+          ${current && !paused && !uncertainStarts.has(i.previewId) && !skippedSteps.has(i.previewId) &&
+            queueTimerOffer(queue, lastDashboard.decisionShadow, preview)
+            ? `<button type="button" class="simple-btn-soft" data-queue-action="start" ${queueBusy ? 'disabled' : ''}>启动计时…</button>` : ''}
+          <button type="button" class="simple-link-btn" data-queue-action="cancel">取消待行动</button>
+        </div>`;
+      }).join('')}
+    </aside>`;
+  }
+
+  async function changeQueue(target, action) {
+    if (queueBusy || !target.isConnected || mode !== 'simple' || activeTab !== 'today' || !lastDashboard?.decisionShadow) return;
+    if (action === 'refresh') { await refreshQueue(); render(); return; }
+    const previewId = target.closest('[data-queue-id]')?.dataset.queueId || target.closest('[data-shadow-preview]')?.dataset.shadowPreview;
+    if (action === 'start') return startQueuedTimer(target, previewId);
+    const item = queue?.items.find(i => i.previewId === previewId);
+    if (!queue || !previewId || !['save', 'pause', 'resume', 'cancel'].includes(action)) return;
+    if (action !== 'cancel' && resolveStepPreview(lastDashboard, projectsState.activeResume)?.id !== previewId) {
+      queueNotice = '建议已变化，请刷新清单。';
+      render();
+      return;
+    }
+    if (action === 'save') {
+      if (item || !window.confirm('保存为待行动？仅本机记录建议标识、时间和状态，最多 10 条，不随应用备份导出。不会自动执行、提醒或开始计时。')) return;
+    } else if (!item || (action === 'cancel' && !window.confirm('取消此待行动？不会删除任务，但同一版本无法再次保存。'))) return;
+    queueBusy = true;
+    ++queueEpoch;
+    target.disabled = true;
+    try {
+      const response = await fetch(queueUrl, {
+        method: 'POST', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(5000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, previewId, revision: item?.revision })
+      });
+      const body = await response.json();
+      if (!response.ok || !validStepQueue(body)) {
+        queue = null;
+        queueNotice = response.status === 503 && body?.error === 'unavailable' ? '待行动服务暂不可用，请重新读取后核对。'
+          : response.status === 403 ? '功能未开启或不可用。' : body?.error === 'full' ? '待行动已满，请重新读取并取消旧项。'
+          : response.status === 409 ? '建议或状态已变化，未重复操作。请重新读取。' : '无法确认操作结果，请重新读取。';
+      } else {
+        queue = body;
+        queueNotice = { save: '已保存为待行动。', pause: '已暂停。', resume: '已恢复，可手动定位。', cancel: '已取消待行动，任务未变。' }[action];
+        if (openStep === previewId && action !== 'save') openStep = '';
+      }
+    } catch {
+      queue = null;
+      queueNotice = '无法确认操作结果，请检查本机连接并重新读取。';
+    } finally {
+      queueBusy = false;
+      render();
+    }
+  }
+
+  const skippedSteps = new Set();
+  let openStep = '';
+  // Session-local only. The same preview cannot post again after a redraw.
+  const feedbackByStep = new Map();
+  function navigationReceipt(id) {
+    const message = feedbackByStep.get(id);
+    return `<div data-step-receipt="${id}" role="status">
+      <p class="simple-card-sub">已定位到这一步。本次没有启动计时或标记完成。</p>
+      ${message ? `<p class="simple-card-sub">${escText(message)}</p>` : `
+        <p class="simple-card-sub">点选即保存有用性反馈。仅本机保留最近 100 条，不随应用备份导出，不用于训练，不计完成或掌握。</p>
+        <div class="simple-chip-row">
+          <button type="button" class="simple-btn-soft" data-step-vote="helpful">这条建议有帮助</button>
+          <button type="button" class="simple-btn-soft" data-step-vote="not_helpful">不适合当前</button>
+          <button type="button" class="simple-link-btn" data-step-vote="dismiss">这次不反馈</button>
+        </div>`}
+    </div>`;
+  }
+
+  function updateFeedback(id, message) {
+    feedbackByStep.set(id, message);
+    const receipt = root.querySelector('[data-step-receipt]');
+    if (receipt?.dataset.stepReceipt === id) receipt.outerHTML = navigationReceipt(id);
+  }
   let lastProactive = null;
   let frontierState = null; // persisted era-frontier pack from /api/growth/strength-frontier
   let frontierRefreshing = false;
+  let localAiRuntime = { label: '正在检测本地 AI' };
+  const deskAi = document.getElementById("deskAi");
+  let aiCheck = 0;
+  async function fetchLocalAiRuntime() {
+    const check = ++aiCheck;
+    let model = '';
+    try {
+      const res = await fetch('/api/ai/runtime/status', { cache:'no-store' });
+      const data = await res.json();
+      if (check !== aiCheck) return;
+      if (!res.ok || !data.ok || typeof data.reachable !== 'boolean' || typeof data.managed !== 'boolean') throw Error(data.error || '无法读取模型状态');
+      model = data.configuredModel;
+      deskAi.dataset.localTitle = [model,'查看本地 AI 模型和启停控制'].filter(Boolean).join(' · ');
+      localAiRuntime = {
+        running: data.reachable,
+        busy: data.managed && !data.reachable,
+        label: data.reachable ? '本地 AI 在线' : data.managed ? '等待模型就绪' : '本地 AI 离线'
+      };
+    } catch (err) {
+      if (check !== aiCheck) return;
+      deskAi.dataset.localTitle = '查看本地 AI 模型和启停控制';
+      localAiRuntime = { label:'本地 AI 状态未知' };
+      console.warn('[SimpleMode] AI status', err);
+    }
+    if (deskAi.dataset.remote) { render(); return; }
+    deskAi.title = deskAi.dataset.localTitle;
+    deskAi.textContent = localAiRuntime.label+(model ? ' · '+model.slice(0,12) : '');
+    deskAi.dataset.state = localAiRuntime.running ? 'online' : localAiRuntime.busy ? 'waiting' :
+      localAiRuntime.running === false ? 'offline' : 'unknown';
+    render();
+  }
+  window.addEventListener('sg:ai-refresh',fetchLocalAiRuntime);
+  fetchLocalAiRuntime();
+  const localAiPollTimer = setInterval(fetchLocalAiRuntime, 15000);
+  window.addEventListener('pagehide', () => {
+    clearInterval(localAiPollTimer);
+
+  }, { once: true });
   let qualitySummary = null; // 4.2 four-layer real growth summary
   let autonomyState = null; // 4.5 autonomy stage & metrics
   let projectsState = { projects: [], activeResume: null }; // 4.4 real-world projects
   let memoryState = { items: [], neverRecordTopics: [] }; // 4.3 five-category long-term memory
   let companionBrief = null; // 5.0 unified companion partner brief
   let twinState = null; // 4.8 personal growth digital twin
+  let savingFeedback = false;
   let evalSummary = null; // 4.6 local AI self-eval summary
   let projectCoachState = null; // 4.9 project coach gap & next action
   let lastLoggedHeroKey = ''; // dedup recommendation 'shown' telemetry
@@ -477,6 +995,9 @@ export function initSimpleMode() {
   let discoverResult = null; // 5.0 3-question direction discovery result
   let syncedProfileOnce = false;
   let strengthCorrections = readStrengthCorrections();
+  const pilots = { logic: createLogicPilot(), express: createExpressionPilot() };
+  const savedPilotProjects = new Map();
+  let pilotProjectId = '';
   let activeTab = 'today'; // 'today' | 'growth' | 'explore' | 'memory'
   let restDayActive = false;
   let lastRenderedChallenge = null; // { strengthId, challenge } so claim matches displayed challenge
@@ -495,7 +1016,21 @@ export function initSimpleMode() {
   root.id = 'simpleModeRoot';
   root.className = 'simple-shell';
   root.setAttribute('aria-label', '极简专注与优势界面');
-  document.body.insertBefore(root, document.body.firstChild);
+  const desk = document.getElementById('aurora');
+  desk.after(root);
+  desk.addEventListener('desk-pro', () => {
+    if (mode === 'simple') {
+      mode = 'pro';
+      applyModeClass();
+      window.refresh();
+    }
+  });
+  desk.addEventListener('desk-tasks', () => {
+    const preferred = localStorage.getItem(STORAGE_MODE_KEY) || 'simple';
+    activeTab = 'today';
+    if (mode !== preferred) setMode(preferred);
+    else if (mode === 'simple') render();
+  });
 
   const proTopRight = document.querySelector('.topbar-right');
   if (proTopRight && !document.getElementById('enterSimpleModeBtn')) {
@@ -522,7 +1057,21 @@ export function initSimpleMode() {
         }, 320);
       };
       es.onmessage = scheduleSync;
-      es.addEventListener('pulse', scheduleSync);
+      es.addEventListener('pulse', (ev) => {
+        if (ev && typeof ev.data === 'string' && ev.data.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(ev.data);
+            const info = describeCrossDevicePulse(parsed);
+            if (info) {
+              if (info.notice) timerNotice = info.notice;
+              if (info.settledRound) justFinishedRound = info.settledRound;
+            }
+          } catch (err) {
+            console.warn('[SimpleMode] invalid pulse payload:', err.message);
+          }
+        }
+        scheduleSync();
+      });
       es.addEventListener('update', scheduleSync);
       es.addEventListener('session', scheduleSync);
       sseSource = es;
@@ -710,6 +1259,7 @@ export function initSimpleMode() {
     const remainSec = Math.max(0, durationMin * 60 - elapsedSec);
     const pct = Math.min(100, Math.round((elapsedSec / (durationMin * 60)) * 100));
     return {
+      decisionTimerOnly: sess.decisionTimerOnly === true,
       sessionId: sess.sessionId || '',
       questId: sess.questId,
       title: sess.title || '当前专注',
@@ -726,11 +1276,7 @@ export function initSimpleMode() {
   }
 
   function pickTopTasks(dash) {
-    const main = (dash && dash.quests && dash.quests.main) || [];
-    const daily = (dash && dash.quests && dash.quests.daily) || [];
-    const activeMain = main.filter((q) => !q.doneToday);
-    const activeDaily = daily.filter((q) => !q.doneToday);
-    return [...activeMain, ...activeDaily].slice(0, 4);
+    return focusChoice(dash, projectsState.activeResume).tasks;
   }
 
   function getCurrentStrength() {
@@ -738,14 +1284,13 @@ export function initSimpleMode() {
     return STRENGTH_CATALOG.find((s) => s.id === strengthProfile.primaryId) || null;
   }
 
-  async function startFocusTask(quest, minutes) {
+  async function startFocusTask(quest, minutes, recommendation = null) {
     const curStrength = getCurrentStrength();
     prepareActiveFocusSteps(curStrength);
     let targetId = quest && quest.id;
     if (!targetId) {
       if (curStrength) {
-        await acceptStrengthChallenge(curStrength);
-        return;
+        return acceptStrengthChallenge(curStrength);
       }
       const created = await apiJson('/api/growth/quests', {
         method: 'POST',
@@ -759,20 +1304,46 @@ export function initSimpleMode() {
       });
       targetId = created && ((created.item && created.item.id) || (created.quest && created.quest.id));
     }
-    if (!targetId) return;
-    await apiJson('/api/growth/session/start', {
+    if (!targetId) throw new Error('无法建立专注任务');
+    const result = await apiJson('/api/growth/session/start', {
       method: 'POST',
       body: JSON.stringify({ id: targetId, durationMin: minutes }),
     });
+    if (result.ok && recommendation) {
+      apiJson('/api/eval/recommendation', {
+        method:'POST', body:JSON.stringify({ ...recommendation, event:'accepted', sessionId:result.session.sessionId }),
+      }).catch(error => console.warn('[SimpleMode] eval accept failed:',error.message));
+    }
+    if (!result.ok) timerNotice = result.error === 'active_session' ? '已有专注在进行，未覆盖。' : '启动失败：' + result.error;
     await loadAndRender();
+    return result.ok;
   }
 
   async function stopFocusSession() {
-    await apiJson('/api/growth/session/stop', { method: 'POST', body: '{}' });
+    const result = await apiJson('/api/growth/session/stop', {
+      method: 'POST', body: JSON.stringify({sessionId:lastDashboard.activeSession.sessionId}),
+    });
+    if (!result.ok) timerNotice = '计时状态已变化，未停止其他任务。';
     await loadAndRender();
   }
 
-  function recordCompletedRound({ title, rewardMin = 15, artifactId = null, sessionId = '' }) {
+  function recordCompletedRound(result, title, sessionId = '') {
+    if (!result.ok) {
+      timerNotice = '结算未完成，请刷新后重试。';
+      return;
+    }
+    if (result.alreadySettled || result.alreadyDone) return;
+    activeFocusSteps = [];
+    const artifactId = result.artifact?.id;
+    if (!isCountableFocusArtifact(result.artifact)) {
+      const message = result.pendingReview ? '已提交，等待核对。' : '已记录本次进展，缺少有效学时或可核验成果，未增加自由时间。';
+      showUndoNotice(message, artifactId, { title, sessionId, counted: false });
+      justFinishedRound = null;
+      return;
+    }
+    const safeReward = result.creditedMin;
+    if (!Number.isFinite(safeReward) || safeReward < 0) throw new Error('无效的额度到账回执');
+    sessionId = result.sessionId || result.artifact.sessionId || sessionId;
     const curStrength = getCurrentStrength();
     const progress = applyStrengthProgressForCompletion(strengthProfile, curStrength, {
       sessionId,
@@ -782,27 +1353,23 @@ export function initSimpleMode() {
       saveStrengthProfile(strengthProfile);
     }
     const safeTitle = String(title || '本轮专注');
-    const safeReward = Number(rewardMin || 0);
+    const credit = safeReward > 0 ? `自由时间 +${safeReward} 分钟` : '本次未增加自由时间';
     const strengthNote = curStrength && progress.incremented
       ? (progress.promoted ? ` · 晋升「${progress.stageLabel}」阶段！` : ` · ${curStrength.name} +1`)
       : '';
-    const spoken = progress.promoted && curStrength
-      ? `恭喜，你的${curStrength.name}已晋升至${progress.stageLabel}阶段，增加${safeReward}分钟自由时间。`
-      : (curStrength && progress.incremented
-        ? `已完成${safeTitle}，${curStrength.name}再进一步，增加${safeReward}分钟自由时间。`
-        : `已完成${safeTitle}，增加${safeReward}分钟自由时间。`);
+    const spoken = `已完成${safeTitle}，${credit}${strengthNote}。`;
     const cerSub = progress.promoted && curStrength
       ? `晋升 · ${progress.stageLabel}`
       : (curStrength && progress.incremented ? `${curStrength.name} · +1` : 'ORDER · ALIGNED');
+    window.dispatchEvent(new Event('sg:reward'));
     triggerCelebration(progress.promoted ? '破壁' : '已证', cerSub, spoken);
-    activeFocusSteps = [];
-    showUndoNotice(`已完成「${safeTitle}」· +${safeReward} 分钟自由时间${strengthNote}`, artifactId, {
+    showUndoNotice(`已完成「${safeTitle}」· ${credit}${strengthNote}`, artifactId, {
       title: safeTitle,
       strengthId: curStrength ? curStrength.id : '',
       sessionId: sessionId || '',
       counted: progress.incremented,
     });
-    return progress;
+    if (sessionId) justFinishedRound = { title: safeTitle, rewardMin: safeReward, nextSuggestion: result.nextSuggestion };
   }
 
   async function completeTask(quest) {
@@ -811,13 +1378,11 @@ export function initSimpleMode() {
       method: 'POST',
       body: JSON.stringify({ id: quest.id, evidenceType: 'process' }),
     });
-    if (res && res.ok && !res.alreadyDone) {
-      const artId = res.artifact && res.artifact.id ? res.artifact.id : null;
-      recordCompletedRound({
-        title: quest.title,
-        rewardMin: Number(res.rewardMin ?? quest.rewardMin ?? 15),
-        artifactId: artId,
-      });
+    recordCompletedRound(res, quest.title);
+    const check = [...root.querySelectorAll('[data-simple-done]')].find(el=>el.dataset.simpleDone===quest.id);
+    if (res.ok && check && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      check.animate([{scale:1},{scale:1.27,background:'#74d8b7'},{scale:1}],200);
+      await check.closest('.simple-task-item').animate([{opacity:1},{opacity:.35,translate:'8px 0'}],240).finished;
     }
     await loadAndRender();
   }
@@ -867,29 +1432,39 @@ export function initSimpleMode() {
       }),
     });
     const q = created && (created.item || created.quest);
-    if (q && q.id) {
-      await apiJson('/api/growth/session/start', {
-        method: 'POST',
-        body: JSON.stringify({ id: q.id, durationMin: selectedMinutes }),
-      });
-    }
-    await loadAndRender();
+    if (!q?.id) throw new Error('无法建立练习任务');
+    return startFocusTask(q, selectedMinutes);
   }
 
+  let addingTask = false;
   async function addSimpleTask(rawTitle) {
-    const title = String(rawTitle || '').trim();
-    if (!title) return;
-    await apiJson('/api/growth/quests', {
-      method: 'POST',
-      body: JSON.stringify({
-        kind: 'daily',
-        title,
-        estMin: selectedMinutes,
-        rewardMin: 15,
-        rewardExp: 30,
-      }),
-    });
-    await loadAndRender();
+    if (addingTask) return;
+    addingTask = true;
+    try {
+      const { title, kind, estMin, start } = quickTask(rawTitle, selectedMinutes);
+      const quests = lastDashboard.quests;
+      const matches = [...quests.main, ...quests.daily].filter(q => q.title === title && q.status === 'active' && (start || q.kind === kind));
+      if (matches.length > 1) throw new Error('有多个同名任务，请从清单中选择。');
+      if (start && lastDashboard.activeSession) throw new Error('已有专注在进行，请先结束本轮。');
+      let item = matches[0];
+      if (!item) {
+        const result = await apiJson('/api/growth/quests', {
+          method: 'POST',
+          body: JSON.stringify({ kind, title, estMin, rewardMin: 15, rewardExp: 30 }),
+        });
+        if (!result.ok || !result.item?.id) throw new Error(result.error || '未确认添加成功');
+        item = result.item;
+      }
+      if (start) await startFocusTask(item, estMin);
+      else {
+        timerNotice = matches.length ? '清单中已有同名任务，未重复添加。' : '已添加' + (kind === 'main' ? '主线' : '日常') + ' · ' + estMin + ' 分钟';
+        await loadAndRender();
+      }
+    } catch (error) {
+      window.alert(error.message);
+    } finally {
+      addingTask = false;
+    }
   }
 
   async function openQrSyncModal() {
@@ -908,7 +1483,6 @@ export function initSimpleMode() {
 
   function finishOnboarding() {
     onboardStep = 0;
-    localStorage.setItem(STORAGE_ONBOARD_KEY, '1');
     render();
   }
 
@@ -960,6 +1534,16 @@ export function initSimpleMode() {
         const timerEl = root.querySelector('#simpleCountdown');
         const arcEl = root.querySelector('#simpleFocusArc');
         if (!live || !timerEl) return;
+        if (live.decisionTimerOnly && live.remainSec <= 0) {
+          timerEl.textContent = '00:00';
+          clearInterval(tickTimer);
+          tickTimer = null;
+          if (sess.remainSec > 0) {
+            timerNotice = '倒计时已结束，不自动完成任务。';
+            loadAndRender();
+          }
+          return;
+        }
         // Autonomous auto-settle when countdown reaches 00:00 — single idempotent backend settle!
         if (live.remainSec <= 0 && autoSettlingQuestId !== (live.sessionId || live.questId)) {
           autoSettlingQuestId = live.sessionId || live.questId;
@@ -972,16 +1556,7 @@ export function initSimpleMode() {
           })
             .then(async (settled) => {
               autoSettlingQuestId = null;
-              if (settled && settled.ok && !settled.alreadySettled) {
-                const rewardMin = Number(settled.rewardMin ?? q.rewardMin ?? 15);
-                recordCompletedRound({
-                  title: q.title,
-                  rewardMin,
-                  artifactId: settled.artifact && settled.artifact.id ? settled.artifact.id : null,
-                  sessionId: settled.sessionId || live.sessionId || '',
-                });
-                justFinishedRound = { title: q.title, rewardMin };
-              }
+              recordCompletedRound(settled, q.title, live.sessionId);
               await loadAndRender();
             })
             .catch((err) => {
@@ -1170,7 +1745,7 @@ export function initSimpleMode() {
     const dash = lastDashboard || {};
     const remainMin = dash.quota && dash.quota.remainMin != null ? Math.round(Number(dash.quota.remainMin)) : 0;
     const activeSess = getActiveSessionInfo(dash);
-    const tasks = pickTopTasks(dash);
+    const { tasks, resume: activeResumeNow, plan } = focusChoice(dash, projectsState.activeResume);
     const primaryTask = tasks[0] || null;
     const discovery = analyzeRealStrengths(dash, strengthProfile, Date.now(), { corrections: strengthCorrections });
     if (strengthProfile.primaryId && strengthCorrections[strengthProfile.primaryId]?.action === 'not_my_strength') {
@@ -1183,7 +1758,9 @@ export function initSimpleMode() {
     }
     const strength = getCurrentStrength();
     const curCount = strength ? (strengthProfile.counts[strength.id] || 0) : 0;
-    const autonomy = getAutonomyMode(curCount);
+    const hypPack = buildStrengthHypotheses(dash, strengthProfile, { corrections: strengthCorrections,
+      trials:[pilots.logic.currentTrial(),pilots.express.currentTrial()].filter(Boolean) });
+    const autonomy = getAutonomyMode(curCount,hypPack.hypotheses[strength?.id]?.signals);
     const rawProactive = computeProactiveDecision(dash, lastProactive, strength, curCount, strengthProfile.highlights);
     const proactiveDecision = (dismissedProactiveKind && rawProactive.kind === dismissedProactiveKind)
       ? {
@@ -1197,7 +1774,7 @@ export function initSimpleMode() {
         }
       : rawProactive;
     if (!userPickedDuration) {
-      selectedMinutes = proactiveDecision.recommendedDuration;
+      selectedMinutes = plan ? plan.durationMin : proactiveDecision.recommendedDuration;
     }
     const effectiveMinutes = selectedMinutes || proactiveDecision.recommendedDuration || 25;
     const hasSpeechRec = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -1211,7 +1788,7 @@ export function initSimpleMode() {
           <div class="simple-brand">
             <span class="simple-brand-dot"></span>
             <strong>StudyGuard</strong>
-            <span class="simple-brand-sub">专注与优势</span>
+            <button class="simple-link-btn" data-click="deskHome">返回工作台</button>
           </div>
           <div class="simple-topbar-actions">
             <button type="button" class="simple-icon-btn" data-simple-act="toggle-theme" title="切换明暗主题">☀/🌙</button>
@@ -1256,7 +1833,9 @@ export function initSimpleMode() {
       const fDash = (440 * (1 - activeSess.pct / 100)).toFixed(1);
       heroHtml = `
         <div class="simple-hero is-running">
-          <div class="simple-status-badge running">● 专注进行中</div>
+          <div class="simple-status-badge running">${activeSess.decisionTimerOnly
+            ? (activeSess.remainSec > 0 ? '● 仅计时，不自动完成任务' : '计时已到点，等待刷新')
+            : dash.activeSession.automatic ? '● 已根据有效学习自动开始' : '● 专注进行中'}</div>
           <h2 class="simple-hero-title">${escText(activeSess.title)}</h2>
           <div class="simple-ring-stage">
             <svg class="simple-ring-svg" viewBox="0 0 168 168" aria-hidden="true">
@@ -1269,7 +1848,7 @@ export function initSimpleMode() {
               <span class="simple-ring-sub">沉浸专注</span>
             </div>
           </div>
-          ${autonomy.showMicroSteps && activeFocusSteps.length ? `
+          ${!activeSess.decisionTimerOnly && autonomy.showMicroSteps && activeFocusSteps.length ? `
             <div class="simple-micro-box simple-focus-steps">
               ${activeFocusSteps.map((st, idx) => `
                 <button type="button" class="simple-micro-step ${st.done ? 'done' : ''}" data-focus-step="${idx}">
@@ -1279,26 +1858,29 @@ export function initSimpleMode() {
               `).join('')}
             </div>` : ''}
           <div class="simple-hero-actions">
-            <button type="button" class="simple-btn-primary" data-simple-act="finish-active">✓ 完成本轮</button>
-            <button type="button" class="simple-btn-soft" data-simple-act="stop-active">暂停</button>
+            ${activeSess.decisionTimerOnly ? '<button type="button" class="simple-btn-soft" data-simple-act="stop-timer">停止计时</button>' : `
+              <button type="button" class="simple-btn-primary" data-simple-act="finish-active">✓ 完成本轮</button>
+              <button type="button" class="simple-btn-soft" data-simple-act="stop-active">暂停</button>`}
           </div>
         </div>`;
     } else if (justFinishedRound) {
+      const roundPlan = postRoundPlan(justFinishedRound, Boolean(dueReview(dash, dismissedReview)));
       heroHtml = `
         <div class="simple-hero is-break">
-          <div class="simple-status-badge running">✓ 本轮已自动结算 · +${justFinishedRound.rewardMin} 分钟自由时间</div>
+          <div class="simple-status-badge running">✓ 本轮已结算 · ${justFinishedRound.rewardMin > 0 ? `自由时间 +${justFinishedRound.rewardMin} 分钟` : "未增加自由时间"}</div>
           <h2 class="simple-hero-title">已完成「${escText(justFinishedRound.title)}」</h2>
-          <p class="simple-hero-tip">建议休息 5 分钟恢复专注力；如果状态正好，也可以直接继续。</p>
+          <p class="simple-hero-tip">${escText(roundPlan.tip)}</p>
           <div class="simple-hero-actions">
-            <button type="button" class="simple-btn-primary" data-simple-act="start-break-5">🌿 休息 5 分钟</button>
-            <button type="button" class="simple-btn-soft" data-simple-act="dismiss-finished">▶ 趁热再推一轮</button>
+            <button type="button" class="simple-btn-primary" data-simple-act="${roundPlan.primaryAct}">${escText(roundPlan.primaryLabel)}</button>
+            <button type="button" class="simple-btn-soft" data-simple-act="${roundPlan.secondaryAct}">${escText(roundPlan.secondaryLabel)}</button>
           </div>
         </div>`;
     } else {
+      const mobileFocusNow = activeMobileFocusInfo(dash);
+      const blockerText = activeResumeNow && activeResumeNow.currentBlocker ? String(activeResumeNow.currentBlocker).trim() : '';
       const autoGoal = strength
         ? buildTranscendenceChallenge(strength, curCount, strengthProfile.highlights).goal
         : '选一件重要的事，开始专注';
-      const activeResumeNow = projectsState && projectsState.activeResume;
       const isBreakCue = proactiveDecision.kind === 'suggest-break';
       const heroBadge = isBreakCue || proactiveDecision.kind === 'autopilot-live'
         ? proactiveDecision.badge
@@ -1311,6 +1893,10 @@ export function initSimpleMode() {
           || autoGoal);
       const heroTip = isBreakCue
         ? proactiveDecision.reason
+        : plan ? [
+          {url:'当前页面与任务链接一致',title:'当前页面标题匹配这条主线',only:'当前只有一条待办主线'}[plan.basis],
+          userPickedDuration ? '沿用你选的时长' : '按任务用时和当前状态安排 ' + effectiveMinutes + ' 分钟',
+        ].filter(Boolean).join(' · ')
         : ((companionBrief && companionBrief.opening)
           ? `${companionBrief.opening}${companionBrief.memoryHint ? ` · ${companionBrief.memoryHint}` : ''}`
           : `已为你匹配 ${effectiveMinutes} 分钟专注节奏，一次只推进一件有真实产出的事。`);
@@ -1331,10 +1917,15 @@ export function initSimpleMode() {
           </div>
           <h2 class="simple-hero-title">${escText(heroTitle)}</h2>
           <p class="simple-hero-tip">${escText(heroTip)}</p>
+          ${!isBreakCue && dash.guidance?.advice ? `<p class="simple-card-sub">${escText(dash.guidance.advice)}</p>` : ''}
+          ${dash.guidance?.alerts?.length ? `<details class="simple-card-sub"><summary>采集提示 · ${dash.guidance.alerts.length} 项</summary>${dash.guidance.alerts.map(escText).join('<br>')}</details>` : ''}
+          ${mobileFocusNow ? `<p class="simple-card-sub" data-mobile-focus-banner>📱 手机正在随身专注「${escText(mobileFocusNow.title)}」（约剩 ${mobileFocusNow.remainMin} 分钟）· 桌面已自动礼让</p>` : ''}
+          ${blockerText ? `<p class="simple-card-sub" data-blocker-banner>⚠ 待解卡点：${escText(blockerText)} <button type="button" class="simple-link-btn" data-simple-act="clear-blocker" data-project-id="${escText(activeResumeNow.projectId || '')}">✓ 卡点已解决</button></p>` : ''}
           ${autoBarHtml}
           <div class="simple-duration-row" role="group" aria-label="选择专注时长">
+            <button type="button" class="simple-dur-pill ${!userPickedDuration ? 'active' : ''}" data-simple-dur="auto" aria-pressed="${!userPickedDuration}">自动</button>
             ${[15, 25, 45].map((m) => `
-              <button type="button" class="simple-dur-pill ${effectiveMinutes === m ? 'active' : ''}" data-simple-dur="${m}">${m} 分钟</button>
+              <button type="button" class="simple-dur-pill ${userPickedDuration && effectiveMinutes === m ? 'active' : ''}" data-simple-dur="${m}" aria-pressed="${userPickedDuration && effectiveMinutes === m}">${m} 分钟</button>
             `).join('')}
           </div>
           <div class="simple-hero-actions">
@@ -1347,7 +1938,7 @@ export function initSimpleMode() {
     let strengthHtml = '';
     if (!strength || pickingStrength) {
       const autoTip = discovery.topDiscovered
-        ? `从近期记录中发现你在「${discovery.topDiscovered.name}」投入突出，建议优先放大这一优势。`
+        ? `从近期记录中发现你在「${discovery.topDiscovered.name}」投入较多，可先用作品验证。`
         : '选一个你最容易投入的方向，系统会循序渐进引导你把优势发挥到极致。';
       strengthHtml = `
         <div class="simple-card simple-strength-card">
@@ -1394,7 +1985,7 @@ export function initSimpleMode() {
             <div class="simple-strength-active-head">
               ${renderStrengthIconSvg(strength.id, true)}
               <div>
-                <h3>核心优势：${escText(strength.name)} <span class="simple-mode-pill">${escText(autonomy.label)}</span>${challenge.isBeyond ? ' <span class="simple-auto-tag">★ 突破边界</span>' : ''}</h3>
+                <h3>当前探索方向：${escText(strength.name)} <span class="simple-mode-pill">${escText(autonomy.label)}</span>${challenge.isBeyond ? ' <span class="simple-auto-tag">★ 突破边界</span>' : ''}</h3>
                 <p class="simple-card-sub">已累计专注 ${count} 轮 · 「${escText(challenge.stageLabel)}」阶段${activeSubNiche ? ` · 细分方向：${escText(activeSubNiche)}` : ''}</p>
               </div>
             </div>
@@ -1455,12 +2046,29 @@ export function initSimpleMode() {
       ? strength.quickIdeas
       : ['专注阅读 15 分钟', '完成今天最关键的一件事', '专注运动 15 分钟'];
 
+    const decision = !isImmersed && activeTab === 'today' && !restDayActive && proactiveDecision.kind !== 'suggest-break'
+      ? resolveStepPreview(dash, projectsState.activeResume) : null;
+    // No visible matching row means there is nowhere safe to navigate.
+    const visible = decision && tasks.includes(decision.task) ? decision : null;
+    const queued = queue?.items.find(i => i.previewId === visible?.id);
+    const preview = visible && !skippedSteps.has(visible.id) && queueAllowsStep(queue, dash.decisionShadow, queued?.revision) ? visible : null;
+    const queueHtml = !isImmersed && activeTab === 'today' ? queueView(visible) : '';
+    const previewHtml = preview && preview.id !== openStep ? `
+      <aside class="simple-card" data-shadow-preview="${preview.id}" aria-label="下一步预览">
+        <strong>下一步：${escText(preview.step)}</strong>
+        <p class="simple-card-sub">${preview.reason}只定位到清单，不启动计时。</p>
+        <div class="simple-chip-row">
+          <button type="button" class="simple-btn-soft" data-shadow-choice="open">去下一步</button>
+          ${queued ? '' : '<button type="button" class="simple-btn-soft" data-queue-action="save">保存为待行动</button>'}
+          <button type="button" class="simple-link-btn" data-shadow-choice="skip">这次跳过</button>
+        </div>
+      </aside>` : '';
     const tasksHtml = `
       <div class="simple-card">
         <div class="simple-card-head">
           <div>
             <h3>今日清单</h3>
-            <p class="simple-card-sub">点击左侧圆圈即可完成，自动累积自由时间</p>
+            <p class="simple-card-sub">输入「主线」或「每天」添加任务，用「开始专注」直接计时。</p>
           </div>
           <button type="button" class="simple-link-btn" data-simple-act="reopen-ob">重新引导</button>
         </div>
@@ -1468,9 +2076,11 @@ export function initSimpleMode() {
           ${tasks.length ? tasks.map((q) => `
             <div class="simple-task-item">
               <button type="button" class="simple-check-btn" data-simple-done="${escText(q.id)}" aria-label="完成：${escText(q.title)}">✓</button>
-              <div class="simple-task-body">
+              <div class="simple-task-body"${preview?.task === q ? ' data-shadow-target tabindex="-1"' : ''}>
                 <strong>${escText(q.title)}</strong>
-                <span>完成后 +${Number(q.rewardMin || 15)} 分钟自由时间</span>
+                ${preview?.task === q ? `<div data-shadow-step ${openStep === preview.id ? '' : 'hidden'}>接着做：${escText(preview.step)}</div>` : ''}
+                ${preview?.task === q && openStep === preview.id ? navigationReceipt(preview.id) : ''}
+                <span>核验后按实际额度结算 · 基础 ${Number(q.rewardMin)} 分钟</span>
               </div>
               <button type="button" class="simple-task-go" data-simple-go="${escText(q.id)}">专注</button>
             </div>
@@ -1483,7 +2093,7 @@ export function initSimpleMode() {
             `).join('')}
           </div>
           <div class="simple-input-row">
-            <input type="text" id="simpleNewTaskInput" class="simple-input" placeholder="输入想做的事，回车添加…" maxlength="60" />
+            <input type="text" id="simpleNewTaskInput" class="simple-input" aria-label="添加日常、主线或立即开始专注" placeholder="例如：开始专注 整理错题 20分钟" maxlength="60" />
             ${hasSpeechRec ? `<button type="button" class="simple-btn-soft ${listening ? 'is-listening' : ''}" data-simple-act="voice-add">${listening ? '正在听…' : '🎤 说话'}</button>` : ''}
             <button type="button" class="simple-btn-soft" data-simple-act="add-task">添加</button>
           </div>
@@ -1503,6 +2113,7 @@ export function initSimpleMode() {
 
     const twinEnergy = twinState && twinState.energyState;
     const twinCap = twinState && twinState.capabilityState;
+    const reminder = !isImmersed && !restDayActive && twinState?.behaviorState?.reminderFeedback;
     const dueDelayed = (twinCap && Array.isArray(twinCap.pendingDelayedChecks) ? twinCap.pendingDelayedChecks : []).slice(0, 2);
     const coachAction = projectCoachState && projectCoachState.nextCoachAction;
     const todayCockpitHtml = (twinEnergy || twinCap) ? `
@@ -1517,19 +2128,29 @@ export function initSimpleMode() {
           <div class="simple-metric-cell"><strong>${twinEnergy ? `${twinEnergy.score}%` : '--'}</strong><span>今日精力</span></div>
           <div class="simple-metric-cell"><strong>${twinCap ? twinCap.independentCount : realCount}</strong><span>独立能力</span></div>
           <div class="simple-metric-cell"><strong>${twinCap ? twinCap.crossSceneCount : 0}</strong><span>跨场景验证</span></div>
-          <div class="simple-metric-cell"><strong>${twinCap ? twinCap.aiAssistedCount : 0}</strong><span>待独立复测</span></div>
+          <div class="simple-metric-cell"><strong>${twinCap ? twinCap.dueCheckCount : '—'}</strong><span>到期复测</span></div>
         </div>
+        ${reminder ? `<div style="margin-top:12px">
+          <strong>${escText(new Date(reminder.dispatchedAtMs).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}))}「${escText(reminder.actionName)}」提醒后，你做了什么？</strong>
+          <p class="simple-card-sub">可选反馈，用于调整提醒，不计入学习时长。</p>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${[['继续学习','continued_study'],['按计划休息','planned_rest'],['只完成产出','output_only'],['拒绝提醒','declined_reminder']].map(([label,value]) =>
+              `<button type="button" class="simple-btn-soft" data-reminder-id="${escText(reminder.id)}" data-response="${value}">${label}</button>`).join('')}
+          </div>
+        </div>` : ''}
         ${coachAction ? `
           <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--hairline);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
             <div><strong>项目教练建议：</strong>${escText(coachAction.title)}<div class="simple-card-sub" style="margin:2px 0 0;">${escText(coachAction.reason)}</div></div>
-            <button type="button" class="simple-btn-soft" data-simple-act="start-hero">▶ 立即推进</button>
+            <button type="button" class="simple-btn-soft" data-simple-act="start-coach">▶ 立即推进</button>
           </div>` : ''}
         ${dueDelayed.length ? `
           <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;">
+            <p class="simple-card-sub">收起资料和 AI 提示，独立复述或重做后再记录。未通过可以重试。</p>
             ${dueDelayed.map((d) => `
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
-                <span>第 ${d.intervalDay} 天延迟复测：<strong>${escText(d.title)}</strong></span>
+                <span>第 ${d.intervalDay} 天${d.retry ? '重试' : '复测'}：<strong>${escText(d.title)}</strong></span>
                 <button type="button" class="simple-btn-soft" data-delayed-pass="${escText(d.artifactId)}" data-delayed-day="${d.intervalDay}">✓ 独立通过</button>
+                <button type="button" class="simple-btn-soft" data-delayed-fail="${escText(d.artifactId)}" data-delayed-day="${d.intervalDay}">未通过</button>
               </div>
             `).join('')}
           </div>` : ''}
@@ -1540,6 +2161,7 @@ export function initSimpleMode() {
       <div class="simple-footer-summary">
         近 30 天真实产出/掌握/迁移 <strong>${realCount}</strong> 项 · 当前自主阶段：<strong>${escText(autoStageLabel)}</strong>
         · <button type="button" class="simple-link-btn" data-simple-act="toggle-rest-day">${restDayActive ? '已开启今日静默休息（点击取消）' : '今天想休息'}</button>
+        ${dash.autopilot ? `· <button type="button" class="simple-link-btn" data-simple-act="toggle-autopilot" aria-pressed="${dash.autopilot.enabled}">${dash.autopilot.enabled ? '关闭自动托管' : dash.profile?.rules?.autopilotResumeAt ? '恢复自动托管' : '开启自动托管'}</button>` : ''}
       </div>`;
 
     const evalCausal = evalSummary && evalSummary.causalLift && evalSummary.causalLift.overall;
@@ -1548,12 +2170,13 @@ export function initSimpleMode() {
       <div class="simple-card">
         <div class="simple-card-head">
           <div>
-            <h3>AI 自评测与因果校准（4.6 / 4.8）</h3>
-            <p class="simple-card-sub">${escText((evalCausal && evalCausal.verdict) || '对照样本积累中')} · ${escText((fsrsShadow && fsrsShadow.verdict) || 'FSRS-7 Shadow 采样中')}</p>
+            <h3>建议分组对照与复习评估</h3>
+            ${evalSummary.recommendations?.matched ? `<p class="simple-card-sub">近 ${evalSummary.days} 天按建议去重 · 展示 ${evalSummary.recommendations.matched.shown} · 采纳 ${evalSummary.recommendations.matched.started} · 采纳后完成 ${evalSummary.recommendations.matched.finished}</p>` : ''}
+            <p class="simple-card-sub">${assignmentComparisonText(evalCausal)} · ${escText((fsrsShadow && fsrsShadow.verdict) || '实验性遗忘曲线 Shadow 采样中')}</p>
           </div>
         </div>
         <div class="simple-metric-grid">
-          <div class="simple-metric-cell"><strong>${evalCausal && evalCausal.netLift != null ? `${Math.round(evalCausal.netLift * 100)}%` : '--'}</strong><span>干预净增益</span></div>
+          <div class="simple-metric-cell"><strong>${weightedLiftText(evalCausal)}</strong><span>随机分组加权差值</span></div>
           <div class="simple-metric-cell"><strong>${fsrsShadow ? fsrsShadow.sampleCount : 0}</strong><span>FSRS 样本</span></div>
           <div class="simple-metric-cell"><strong>${evalSummary.safety ? `${Math.round(evalSummary.safety.revokeRate * 100)}%` : '0%'}</strong><span>撤销率</span></div>
           <div class="simple-metric-cell"><strong>${evalSummary.inference && evalSummary.inference.count > 0 ? `${evalSummary.inference.avgMs}ms` : '暂无数据'}</strong><span>平均推理</span></div>
@@ -1576,7 +2199,9 @@ export function initSimpleMode() {
         <p class="simple-card-sub" style="margin:0;"><strong>下周建议：</strong>${escText(wr.nextWeekAdvice)}</p>
       </div>` : '';
 
+    const localLabCard = '<section class="simple-card" data-local-growth-card><h3>本机成长试验</h3><p class="simple-card-sub">选一个想试的方向，再换情境复测。不用 AI、账号或工牌，不计奖励。</p><button class="simple-btn-soft" type="button" data-shared-tasks>只管待办</button> <button class="simple-btn-soft" type="button" data-local-growth>试一个方向 / 继续上次</button> <button class="simple-link-btn" type="button" data-local-pairs>两周自愿对照试点</button></section>';
     const growthTabHtml = `
+      ${localLabCard}
       ${weeklyReviewHtml}
       ${evalCardHtml}
       <div class="simple-card">
@@ -1614,16 +2239,19 @@ export function initSimpleMode() {
             <p class="simple-card-sub">用跨周/跨月项目串联每日专注与可展示作品</p>
           </div>
         </div>
-        ${(projectsState.projects || []).length ? (projectsState.projects || []).slice(0, 4).map((p) => {
+        ${(projectsState.projects || []).length ? (projectsState.projects || []).filter((p, index) => index < 4 || p.id === pilotProjectId || p.logicTrialRef || (p.status==='active' && p.directionId===directionExperimentId)).map((p) => {
           const activeMs = (p.milestones || []).find((m) => m.status === 'active');
           const doneMs = (p.milestones || []).filter((m) => m.status === 'done').length;
           return `
-            <div class="simple-list-row">
+            <div class="simple-list-row" ${p.id === pilotProjectId ? 'data-logic-project' : ''}>
               <div>
                 <strong>${escText(p.title)}</strong>
+                ${p.logicTrialRef ? `<span class="simple-tag-pill is-muted">来自${String(p.logicTrialRef).startsWith('express-guide:') ? '表达' : '逻辑'}小试 · ${escText(({ active: '进行中', paused: '已暂停', shipped: '已交付', archived: '已归档' })[p.status] || '')}</span>` : ''}
                 <span class="simple-tag-pill is-muted">${doneMs}/${(p.milestones || []).length}</span>
+                ${experimentAdvice(p,dash.recentArtifacts)}
                 <div class="simple-card-sub">${escText((p.contextCheckpoint && p.contextCheckpoint.nextConcreteStep) || (activeMs ? activeMs.title : '已完成全部里程碑'))}</div>
               </div>
+              ${p.logicTrialRef ? `<button type="button" class="simple-btn-soft" data-review-project="${escText(p.id)}">作品自检</button>` : ''}
               <button type="button" class="simple-link-btn" data-export-project="${escText(p.id)}">导出作品集</button>
               ${activeMs ? `<button type="button" class="simple-btn-soft" data-proj-ms-pid="${escText(p.id)}" data-proj-ms-mid="${escText(activeMs.id)}">完成当前阶段</button>` : '<span class="simple-tag-pill">已交付</span>'}
             </div>`;
@@ -1634,7 +2262,7 @@ export function initSimpleMode() {
         </div>
       </div>`;
 
-    const hypPack = buildStrengthHypotheses(dash, strengthProfile, { corrections: strengthCorrections });
+
     const hypCardsHtml = Object.values(hypPack.hypotheses || {})
       .sort((a, b) => b.score - a.score)
       .slice(0, 4)
@@ -1642,8 +2270,8 @@ export function initSimpleMode() {
         <div class="simple-list-row">
           <div>
             <strong>${escText(h.name)}</strong>
-            <span class="simple-tag-pill ${h.status === 'rejected_by_user' ? 'is-muted' : ''}">${h.status === 'rejected_by_user' ? '已忽略' : `可信度 ${Math.round(h.confidence * 100)}%`}</span>
-            <div class="simple-card-sub">证据 ${h.evidence.length} 项${h.flowRatio != null ? ` · 心流比 ${Math.round(h.flowRatio * 100)}%` : ''}${h.subNiche ? ` · ${escText(h.subNiche)}` : ''}</div>
+            <span class="simple-tag-pill ${h.status === 'rejected_by_user' ? 'is-muted' : ''}">${h.status === 'rejected_by_user' ? '已忽略' : '待验证'}</span>
+            <div class="simple-card-sub">${escText(signalLine(h.signals))}${h.subNiche ? ` · ${escText(h.subNiche)}` : ''}</div>
           </div>
           <div style="display:flex;gap:6px;">
             <button type="button" class="simple-link-btn" data-corr-id="${escText(h.id)}" data-corr-act="confirm">确认</button>
@@ -1651,6 +2279,15 @@ export function initSimpleMode() {
           </div>
         </div>`).join('');
 
+    let pausedDirections={};
+    try { pausedDirections=directionPauses(localStorage); } catch { /* no storage support */ }
+    const pausedHtml=Object.entries(pausedDirections).map(([id,end])=>
+      '<p>「'+escText(STRENGTH_CATALOG.find(s=>s.id===id)?.name)+'」的自动草案暂缓至 '+
+      escText(new Date(end).toLocaleString())+'。 <button type="button" class="simple-link-btn" data-draft-action="unpause" data-direction-id="'+
+      escText(id)+'">撤销暂缓</button></p>').join('');
+    shownDraft = activeTab==='explore' && draftReady && !draftHidden && !onboardStep && !isImmersed &&
+      !restDayActive && !dismissedProactiveKind && rawProactive.kind!=='suggest-break' && !queue?.items?.length
+      ? explorationDraft(hypPack,dash,projectsState,strength?.id,pausedDirections) : null;
     const experimentsHtml = (companionBrief && Array.isArray(companionBrief.directionExperiments) && companionBrief.directionExperiments.length) ? `
       <div class="simple-card">
         <div class="simple-card-head">
@@ -1741,9 +2378,14 @@ export function initSimpleMode() {
       </div>`;
 
     const exploreTabHtml = `
+      ${draftNotice ? '<p role="status">'+escText(draftNotice)+'</p>' : ''}
+      ${shownDraft ? draftCard(shownDraft) : ''}
+      ${pausedHtml}
+      <div data-logic-slot data-pilot-topic="logic" style="display:contents">${pilots.logic.render(hypPack.hypotheses.logic)}</div>
+      <div data-pilot-topic="express" style="display:contents">${pilots.express.render(hypPack.hypotheses.express)}</div>
       ${companionChatHtml}
       ${fiveQuestionsHtml}
-      ${experimentsHtml}
+      ${shownDraft || draftHidden ? (experimentsHtml ? '<details><summary>其他方向实验</summary>'+experimentsHtml+'</details>' : '') : experimentsHtml}
       ${discoverFormHtml}
       ${strengthHtml}
       <div class="simple-card">
@@ -1754,7 +2396,7 @@ export function initSimpleMode() {
           </div>
         </div>
         ${hypCardsHtml}
-        ${hypPack.shouldOfferExploration && hypPack.exploreSuggestion ? `
+        ${!shownDraft && !draftHidden && hypPack.shouldOfferExploration && hypPack.exploreSuggestion ? `
           <div class="simple-hidden-spark" style="margin-top:10px;">
             反茧房微探索：你最近专注集中在既有方向，不妨花 25 分钟尝试「${escText(hypPack.exploreSuggestion.name)}」微实验，验证新的可能性。
           </div>` : ''}
@@ -1818,11 +2460,33 @@ export function initSimpleMode() {
 
     let mainBodyHtml = '';
     if (isImmersed || activeTab === 'today') {
+      const review = !isImmersed && !restDayActive && !justFinishedRound && dueReview(dash, dismissedReview);
+      const reviewHtml = review ? `
+        <section class="simple-card" data-review-id="${escText(review.artifactId)}">
+          <div class="simple-card-head">
+            <h3>今日回想 · ${escText(review.questTitle)}</h3>
+            <button type="button" class="simple-link-btn" data-review="later">稍后再说</button>
+          </div>
+          <p class="simple-card-sub">预计记忆保持率 ${review.retentionPct}%。先不看笔记，试着说出关键步骤。</p>
+          ${revealedReview === review.artifactId ? `
+            <p>${escText(review.note)}</p>
+            <p>对照前，你想起了多少？</p>
+            <div class="simple-hero-actions">
+              ${['没想起','有些吃力','独立想起','很轻松'].map((label,i)=>
+                `<button type="button" class="simple-btn-soft" data-review="${i+1}" ${savingReview ? 'disabled' : ''}>${label}</button>`).join('')}
+            </div>` : '<button type="button" class="simple-btn-soft" data-review="reveal">对照笔记</button>'}
+        </section>` : '';
       mainBodyHtml = `
         ${undoHtml}
+        ${timerNotice ? `<p class="simple-card-sub" role="status" data-timer-notice>${escText(timerNotice)}
+          <button type="button" class="simple-link-btn" data-simple-act="dismiss-timer-notice">知道了</button></p>` : ''}
         ${heroHtml}
         <div class="simple-secondary-stack">
+          ${reviewHtml}
+          ${previewHtml}
+          ${queueHtml}
           ${tasksHtml}
+          ${!isImmersed && !restDayActive ? localLabCard : ''}
           ${todayFooterHtml}
         </div>`;
     } else if (activeTab === 'growth') {
@@ -1838,15 +2502,18 @@ export function initSimpleMode() {
         <div class="simple-brand">
           <span class="simple-brand-dot"></span>
           <strong>StudyGuard</strong>
-          <span class="simple-brand-sub">个人成长伙伴</span>
+          <button class="simple-link-btn" data-click="deskHome">返回工作台 ↑</button>
         </div>
         <div class="simple-topbar-actions">
-          <button type="button" class="simple-play-pill" data-simple-act="start-break-5" title="点击开始 5 分钟安心休息倒计时">自由时间 <strong>${remainMin}</strong> 分钟 · 休 5 分</button>
+          <button type="button" class="simple-play-pill" data-simple-act="open-local-ai" title="查看模型、资源与启停控制"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:1px;background:${localAiRuntime.busy ? '#f59e0b' : (localAiRuntime.running ? '#22c55e' : '#94a3b8')};"></span>${localAiRuntime.label}</button>
+          <button type="button" class="simple-play-pill" data-simple-act="wallet" title="查看时间钱包、兑换与休息">自由时间 <strong>${remainMin}</strong> 分钟 ›</button>
           <button type="button" class="simple-icon-btn" data-simple-act="toggle-theme" title="切换明暗护眼主题">☀/🌙</button>
           <div class="simple-menu-wrap">
             <button type="button" class="simple-icon-btn ${menuOpen ? 'active' : ''}" data-simple-act="toggle-menu" aria-expanded="${menuOpen ? 'true' : 'false'}" title="更多选项">⋯</button>
             ${menuOpen ? `
               <div class="simple-menu-pop" role="menu">
+                <button type="button" class="simple-menu-item" data-simple-act="decision-settings" aria-haspopup="dialog">下一步建议与计时</button>
+                <button type="button" class="simple-menu-item" data-simple-act="open-health" aria-haspopup="dialog">功能运行状态</button>
                 <button type="button" class="simple-menu-item" data-simple-act="open-qr">连接手机（扫码）</button>
                 <button type="button" class="simple-menu-item" data-simple-act="toggle-voice">${voiceOn ? '关闭语音播报' : '开启语音播报'}</button>
                 <button type="button" class="simple-menu-item" data-simple-act="reopen-ob">重新 3 步引导</button>
@@ -1856,14 +2523,242 @@ export function initSimpleMode() {
         </div>
       </header>
       ${navTabsHtml}
-      <main class="simple-main ${isImmersed ? 'is-immersed' : ''}">
+      <main class="simple-main ${isImmersed ? 'is-immersed' : ''}" data-section="${activeTab}">
         ${mainBodyHtml}
       </main>
       ${renderQrOverlay()}
       ${renderArchiveOverlay(discovery)}
     `;
 
+    const heroKey = activeResumeNow?.projectId || primaryTask?.id;
+    if (heroKey && heroKey !== lastLoggedHeroKey && !document.hidden && root.querySelector('[data-simple-act="start-hero"]')) {
+      lastLoggedHeroKey = heroKey;
+      apiJson('/api/eval/recommendation', {
+        method: 'POST', body: JSON.stringify({ kind: 'hero', event: 'shown', itemId: heroKey }),
+      }).catch(error => {
+        if (lastLoggedHeroKey === heroKey) lastLoggedHeroKey = '';
+        console.warn('[SimpleMode] eval shown failed:', error.message);
+      });
+    }
     syncCountdownTimer();
+  }
+
+  // Keep the controls independent of dashboard redraws, including during a running timer.
+  function openDecisionSettings() {
+    if (document.querySelector('[data-decision-settings]')) return;
+    const box = document.createElement('dialog');
+    box.dataset.decisionSettings = '';
+    box.setAttribute('aria-label', '下一步建议与计时');
+    box.style.cssText = 'width:min(420px,88vw);max-height:85vh;overflow:auto;background:var(--surface);color:var(--ink);border:1px solid var(--hairline-strong);border-radius:16px;padding:20px';
+    box.innerHTML = `
+      <div class="simple-card-head"><strong>下一步建议与计时</strong>
+        <button type="button" class="simple-link-btn" data-close autofocus>关闭</button></div>
+      <p class="simple-card-sub">只在本机保存设置。开启预览不会启动计时或自动保存建议。提醒回执仅在本机内存保留各来源最新一条，关闭预览或重启后清空。</p>
+      <div data-switches></div>
+      <p><button type="button" class="simple-btn-soft" data-open-review disabled>成长建议复盘</button>
+        <small>开启预览后，可选择练习、记忆和场景等参考信息。</small></p>
+      <p class="simple-card-sub">关闭预览会同时关闭计时入口。关闭开关不会中断正在运行的计时，也不会删除待行动。</p>
+      <div role="status"></div>
+      <button type="button" class="simple-link-btn" data-reload>重新读取</button>`;
+    document.body.appendChild(box);
+    const controls = box.querySelector('[data-switches]');
+    const message = box.querySelector('[role=status]');
+    const reload = box.querySelector('[data-reload]');
+    const close = box.querySelector('[data-close]');
+    let current = null, busy = false;
+    function draw() {
+      box.querySelector('[data-open-review]').disabled = current?.previewEnabled !== true;
+      controls.innerHTML = current ? `
+        ${current.source === 'environment' ? '<p>当前沿用启动环境设置。手动修改后以本机选择为准。</p>' : ''}
+        <button type="button" class="simple-btn-soft" data-setting="preview" aria-pressed="${current.previewEnabled}">
+          ${current.previewEnabled ? '关闭' : '开启'}下一步预览</button>
+        <p class="simple-card-sub">开启计时入口后，只有当前可用的待行动能显示启动按钮。每次仍需单独确认任务与 5 分钟时长。</p>
+        <button type="button" class="simple-btn-soft" data-setting="start" aria-pressed="${current.startEnabled}" ${current.previewEnabled ? '' : 'disabled'}>
+          ${current.startEnabled ? '关闭' : '开启'}5 分钟计时入口</button>
+        ${current.previewEnabled ? '' : '<small>请先开启预览</small>'}` : '';
+    }
+    async function request(change) {
+      if (busy) return;
+      busy = true;
+      reload.disabled = true;
+      close.disabled = Boolean(change);
+      box.querySelector('[data-open-review]').disabled = true;
+      controls.replaceChildren();
+      message.textContent = change ? '正在保存…' : '正在读取…';
+      try {
+        const result = await fetch('/api/growth/decision-settings', {
+          cache: 'no-store', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(5000),
+          ...(change ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) } : {})
+        });
+        const data = await result.json();
+        if (!box.open) return;
+        if (!result.ok || !(change ? settingsChangeConfirmed(data, change) : validDecisionSettings(data))) {
+          current = null;
+          message.textContent = result.status === 409 ? '设置已在别处更改，未覆盖。请重新读取。'
+            : '无法确认本机设置，请重新读取。';
+        } else {
+          current = data;
+          message.textContent = change ? '已保存到本机。' : '';
+        }
+      } catch {
+        current = null;
+        message.textContent = '无法确认本机设置，请检查连接并重新读取。';
+      } finally {
+        busy = false;
+        reload.disabled = close.disabled = false;
+        draw();
+        if (change) {
+          ++queueEpoch;
+          queue = null;
+          openStep = '';
+          if (lastDashboard) lastDashboard = { ...lastDashboard, decisionShadow: undefined };
+          render();
+          loadAndRender();
+        }
+      }
+    }
+    close.onclick = () => box.close();
+    box.oncancel = e => { if (close.disabled) e.preventDefault(); };
+    box.onclose = () => {
+      box.remove();
+      root.querySelector('[data-simple-act="toggle-menu"]')?.focus({ preventScroll: true });
+    };
+    box.querySelector('[data-open-review]').onclick = () => {
+      if (!busy && current?.previewEnabled === true) openDecisionReview();
+    };
+    reload.onclick = () => request();
+    controls.onclick = e => {
+      const button = e.target.closest('[data-setting]');
+      if (!button?.isConnected || button.disabled || busy || !current) return;
+      const setting = button.dataset.setting;
+      const enabled = setting === 'preview' ? !current.previewEnabled : !current.startEnabled;
+      request({ revision: current.revision, setting, enabled });
+    };
+    box.showModal();
+    request();
+  }
+
+  // Keep the dialog outside the periodically replaced dashboard DOM. Drafts
+  // live only here and cannot follow a different project or milestone.
+  async function openPilotReview(project) {
+    if (!project?.logicTrialRef || document.querySelector('[data-pilot-review]')) return;
+    const box = document.createElement('dialog');
+    box.dataset.pilotReview = project.id;
+    box.setAttribute('aria-label', '作品自检');
+    box.style.cssText = 'width:min(480px,90vw);max-height:85vh;overflow:auto;border:1px solid #89998e;border-radius:16px;padding:20px';
+    box.innerHTML = `
+      <strong>${escText(project.title)} · 作品自检</strong>
+      <p>个人自报，不代表系统验证。不读文件，不计分，不自动完成阶段。</p>
+      <div data-history style="overflow-wrap:anywhere"></div>
+      <section hidden>
+        <label>作品简述或自定代号（勿填敏感信息）
+          <textarea maxlength="200" rows="3" style="display:block;width:100%" placeholder="例如：配送表第二版，修正了边界误报"></textarea>
+        </label>
+        <p>只勾选本次已核对的项目。未勾选也可保存。</p>
+        <div data-criteria></div>
+        <p>仅保留本项目最近两次，随本地项目备份。关闭会丢弃未保存的内容。</p>
+        <button type="button" class="simple-btn-soft" data-save>保存本次自检</button>
+      </section>
+      <p role="status">正在读取本项目的自检…</p>
+      <div data-retest-slot></div>
+      <button type="button" class="simple-link-btn" data-close>关闭</button>`;
+    document.body.appendChild(box);
+    const form = box.querySelector('section');
+    const note = box.querySelector('textarea');
+    const save = box.querySelector('[data-save]');
+    const status = box.querySelector('[role=status]');
+    const history = box.querySelector('[data-history]');
+    const fields = box.querySelector('[data-criteria]');
+    let latest = null;
+    let busy = false;
+    const request = body => apiJson('/api/projects/pilot-review', {
+      method: 'POST', body: JSON.stringify({ projectId: project.id, ref: project.logicTrialRef, ...body })
+    });
+    const dirty = () => note.value || fields.querySelector('input:checked');
+    const close = () => {
+      if (!busy && (!dirty() || window.confirm('放弃未保存的自检内容？'))) box.close();
+    };
+    box.addEventListener('cancel', event => { event.preventDefault(); close(); });
+    box.addEventListener('close', () => box.remove(), { once: true });
+    box.querySelector('[data-close]').onclick = close;
+    box.showModal();
+
+    function show(snapshot) {
+      latest = snapshot;
+      if (project.logicTrialRef === 'logic-bounds:v1:transfer') {
+        const saveReceipt = async payload => {
+          if (busy || snapshot !== latest) return { ok: false, error: 'stale_review' };
+          busy = save.disabled = true;
+          try {
+            const result = await request({
+              action: 'save-delivery', confirmed: true, milestoneId: snapshot.milestoneId,
+              previousId: snapshot.reviews[0]?.id || '', ...payload
+            });
+            // Do not call show() here: the self-report draft is unrelated.
+            if (result.ok) snapshot.batches = result.batches;
+            return result;
+          } finally {
+            busy = save.disabled = false;
+          }
+        };
+        attachDeliveryRetest(box.querySelector('[data-retest-slot]'), snapshot.batches, snapshot.writable ? saveReceipt : null);
+      }
+      history.innerHTML = snapshot.reviews.map((item, i) => {
+        const done = snapshot.criteria.filter((_, index) => item.checked[index]);
+        return `<p><strong>${i ? '上次' : '最近一次'} · 自报</strong> ${escText(item.note)}<br>
+          已核对：${escText(done.join('；') || '尚未勾选')}<br>
+          ${i ? '当时建议' : '下一步'}：${escText(item.next)}</p>`;
+      }).join('');
+      form.hidden = !snapshot.writable;
+      if (!fields.childElementCount) {
+        fields.innerHTML = snapshot.criteria.map(label =>
+          `<label style="display:block"><input type="checkbox"> ${escText(label)}</label>`).join('');
+      }
+      status.textContent = snapshot.writable ? '' : '当前项目或阶段不可编辑，仅查看记录。';
+    }
+
+    save.onclick = async () => {
+      if (busy || !latest?.writable) return;
+      if (!note.value.trim()) {
+        status.textContent = '先填一个作品代号或简述。';
+        note.focus();
+        return;
+      }
+      busy = save.disabled = note.disabled = true;
+      const inputs = Array.from(fields.querySelectorAll('input'));
+      inputs.forEach(el => { el.disabled = true; });
+      status.textContent = '正在保存…';
+      try {
+        const result = await request({
+          action: 'save', confirmed: true, milestoneId: latest.milestoneId,
+          previousId: latest.reviews[0]?.id || '', note: note.value, checked: inputs.map(el => el.checked)
+        });
+        if (result.ok) {
+          note.value = '';
+          inputs.forEach(el => { el.checked = false; });
+          show(result);
+          status.textContent = '已保存自检。按建议改一处后，可以再记一版。';
+        } else if (result.error === 'stale_review') {
+          const fresh = await request({ action: 'view' });
+          if (fresh.ok && fresh.writable && fresh.milestoneId === latest.milestoneId) {
+            show(fresh);
+            status.textContent = '已有新记录。草稿仍在，请对照最新建议后再决定是否保存。';
+          } else status.textContent = '进度已变化。请先复制草稿，再重新打开。';
+        } else status.textContent = '未保存，请复制草稿后重新核对项目和阶段。';
+      } catch {
+        status.textContent = '未能确认结果，草稿仍在，可重试。';
+      } finally {
+        busy = save.disabled = note.disabled = false;
+        inputs.forEach(el => { el.disabled = false; });
+      }
+    };
+    try {
+      const snapshot = await request({ action: 'view' });
+      if (snapshot.ok) show(snapshot);
+      else status.textContent = '未找到对应小试项目，请刷新。';
+    } catch {
+      status.textContent = '未能读取记录，请稍后再试。';
+    }
   }
 
   root.addEventListener('click', async (e) => {
@@ -1877,10 +2772,135 @@ export function initSimpleMode() {
     const target = e.target.closest('button');
     if (!target) return;
 
+    if (target.hasAttribute('data-shared-tasks')) return openSharedTasks();
+    if (target.hasAttribute('data-local-growth')) return openGrowthLab();
+    if (target.hasAttribute('data-local-pairs')) return openGrowthPairs();
+    if (target.dataset.queueAction) return changeQueue(target, target.dataset.queueAction);
+    const vote = target.getAttribute('data-step-vote');
+    if (vote) {
+      const id = target.closest('[data-step-receipt]')?.dataset.stepReceipt;
+      if (!id || id !== openStep || feedbackByStep.has(id) || !target.isConnected) return;
+      if (vote === 'dismiss') return updateFeedback(id, '本次不记录反馈。');
+      if (vote !== 'helpful' && vote !== 'not_helpful') return;
+      if (mode !== 'simple' || activeTab !== 'today' || restDayActive || breakUntilMs > Date.now() ||
+          resolveStepPreview(lastDashboard, projectsState.activeResume)?.id !== id) {
+        return updateFeedback(id, '建议已更新或过期，本次未保存。');
+      }
+      updateFeedback(id, '正在保存到本机…');
+      try {
+        const response = await fetch('/api/growth/decision-feedback', {
+          method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ previewId: id, feedback: vote })
+        });
+        updateFeedback(id, stepFeedbackMessage(response.status, await response.json(), vote));
+      } catch {
+        updateFeedback(id, '无法确认保存结果，未自动重试。');
+      }
+      return;
+    }
+
+    const choice = target.getAttribute('data-shadow-choice');
+    if (choice) {
+      const card = target.closest('[data-shadow-preview]');
+      if (!card || activeTab !== 'today' || mode !== 'simple') return;
+      const id = card.dataset.shadowPreview;
+      if (choice === 'skip') {
+        skippedSteps.add(id);
+        card.remove();
+        return;
+      }
+      if (choice !== 'open' || target.disabled || queueBusy) return;
+      const revision = queue?.items.find(i => i.previewId === id)?.revision;
+      const epoch = queueEpoch;
+      const current = () => resolveStepPreview(lastDashboard, projectsState.activeResume);
+      const before = current();
+      const unavailable = () => { card.textContent = '暂时无法确认这一步，请以最新清单为准。'; };
+      if (before?.id !== id || skippedSteps.has(id)) return unavailable();
+      target.disabled = true;
+      let fresh;
+      try {
+        // Full dashboard reads can reconcile milestones. Use only the inert decision route.
+        const [response, latest] = await Promise.all([
+          fetch('/api/growth/decision-preview', { cache: 'no-store', signal: AbortSignal.timeout(4000) }),
+          readQueue()
+        ]);
+        if (response.status === 503 && card.isConnected) {
+          card.textContent = '本机服务暂不可用，无法核对这一步。请稍后刷新。';
+          return;
+        }
+        if (response.ok && queueAllowsStep(latest, lastDashboard.decisionShadow, revision)) {
+          fresh = recheckStepPreview(lastDashboard, projectsState.activeResume, await response.json());
+        }
+      } catch { /* Fail closed without switching to another task. */ }
+      if (!card.isConnected || activeTab !== 'today' || skippedSteps.has(id) || mode !== 'simple') return;
+      const row = root.querySelector('[data-shadow-target]');
+      if (queueBusy || epoch !== queueEpoch || !row || fresh?.id !== id || current()?.id !== id || fresh.task.id !== before.task.id ||
+          fresh.step !== before.step || fresh.task.projectId !== before.task.projectId ||
+          fresh.task.milestoneId !== before.task.milestoneId || fresh.task.title !== before.task.title ||
+          breakUntilMs > Date.now() || restDayActive) return unavailable();
+      row.focus({ preventScroll: true });
+      if (document.activeElement !== row) return unavailable();
+      openStep = id;
+      card.remove();
+      const step = row.querySelector('[data-shadow-step]');
+      step.hidden = false;
+      step.insertAdjacentHTML('afterend', navigationReceipt(id));
+      row.scrollIntoView({ block: 'center' });
+      return;
+    }
+
     const tabId = target.getAttribute('data-simple-tab');
     if (tabId && SIMPLE_NAV_TABS.some((t) => t.id === tabId)) {
       activeTab = tabId;
       render();
+      return;
+    }
+
+    const pilotAction = target.getAttribute('data-pilot');
+    const slot = target.closest('[data-pilot-topic]');
+    if (pilotAction && slot && activeTab === 'explore') {
+      const { hypotheses } = buildStrengthHypotheses(lastDashboard || {}, strengthProfile, { corrections: strengthCorrections });
+      const topic = slot.dataset.pilotTopic;
+      if (!Object.hasOwn(pilots, topic)) return;
+      const pilot = pilots[topic];
+      const h = hypotheses[topic];
+      if (!pilot.render(h)) {
+        slot.innerHTML = '';
+        return;
+      }
+      if (pilotAction === 'view-project') {
+        pilotProjectId = savedPilotProjects.get(topic);
+        if (!pilotProjectId) return;
+        activeTab = 'growth';
+        render();
+        root.querySelector('[data-logic-project]')?.scrollIntoView({ block: 'center' });
+        return;
+      }
+      const request = pilot.click(pilotAction);
+      slot.innerHTML = pilot.render(h);
+      if (request?.logicTrial) {
+        let saved = null;
+        try {
+          saved = await apiJson('/api/projects', { method: 'POST', body: JSON.stringify(request) });
+        } catch { /* An ambiguous response is retried using the same reference. */ }
+        pilot.projectResult(saved);
+        if (saved?.ok && saved.project?.logicTrialRef === request.logicTrial.ref) {
+          savedPilotProjects.set(topic, saved.project.id);
+          const others = projectsState.projects.filter(p => p.id !== saved.project.id);
+          projectsState.projects = [saved.project, ...others];
+          // Refresh only the existing local project store, never the AI brief.
+          try {
+            const snapshot = await apiJson('/api/projects');
+            if (snapshot?.ok) projectsState = snapshot;
+          } catch { /* A subsequent dashboard refresh will also reconcile. */ }
+        }
+        render();
+        return;
+      }
+      const controls = Array.from(slot.querySelectorAll('button'));
+      (controls.find(b => b.dataset.pilot === pilotAction) || controls[0] ||
+        root.querySelector('[data-simple-tab="explore"]'))?.focus({ preventScroll: true });
       return;
     }
 
@@ -1890,6 +2910,12 @@ export function initSimpleMode() {
       strengthCorrections[corrId] = { action: corrAct, at: new Date().toISOString() };
       saveStrengthCorrections(strengthCorrections);
       render();
+      return;
+    }
+
+    const reviewId = target.getAttribute('data-review-project');
+    if (reviewId) {
+      await openPilotReview(projectsState.projects.find(p => p.id === reviewId));
       return;
     }
 
@@ -1941,6 +2967,40 @@ export function initSimpleMode() {
       return;
     }
 
+    const draftAction=target.dataset.draftAction;
+    if (draftAction) {
+      if (draftAction==='unpause' && activeTab==='explore' && root.contains(target)) {
+        draftNotice=changeDirectionPause(localStorage,target.dataset.directionId,false) ?
+          '已撤销。符合条件时，此方向草案可再次出现。' : '未能撤销：暂缓可能已过期或本机存储不可用。';
+        render();return;
+      }
+      if (!shownDraft || !draftReady || draftHidden || !root.contains(target)) return;
+      const d=shownDraft;
+      if (draftAction==='pause') {
+        if (!window.confirm('暂缓「'+d.title+'」所属方向的自动草案 7 天？只在本机当前应用档案中生效，可随时撤销。不暂停任务，不安排提醒。')) return;
+        draftNotice=changeDirectionPause(localStorage,d.strengthId,true) ?
+          '已暂缓此方向的自动草案。' : '暂缓未保存。该草案可能仍会显示。';
+        render();return;
+      }
+      if (draftAction==='skip') { draftHidden=true;render();return; }
+      if (draftAction!=='accept' || !window.confirm(d.title+'\n首步：'+d.firstStep+'\n确认创建当前项目和首个 25 分钟主线任务？不启动计时。')) return;
+      draftHidden=true;
+      draftNotice='正在核对立项…';
+      render();
+      try {
+        const r=await apiJson('/api/companion/experiment/launch',{method:'POST',body:JSON.stringify(draftLaunchBody(d))});
+        if (r.ok && r.project?.id && r.quest?.id) {
+          draftNotice='';
+          activeTab='growth';
+          await loadAndRender();
+          return;
+        }
+        draftNotice=r.error==='active'?'已有项目、主线或计时，先回到成长页核对。':r.error==='partial'?'项目已创建，首任务未确认。请到成长页打开项目核对，不要重复立项。':'未确认完整立项，请先查看成长页，避免重复创建。';
+      } catch { draftNotice='无法核对结果，请先查看成长页，避免重复创建。'; }
+      render();
+      return;
+    }
+
     const expIdx = target.getAttribute('data-launch-exp');
     if (expIdx !== null && companionBrief && Array.isArray(companionBrief.directionExperiments)) {
       const ex = companionBrief.directionExperiments[Number(expIdx)];
@@ -1972,14 +3032,31 @@ export function initSimpleMode() {
       return;
     }
 
-    const delayedPassId = target.getAttribute('data-delayed-pass');
-    if (delayedPassId) {
-      const intervalDay = Number(target.getAttribute('data-delayed-day')) || 1;
-      await apiJson('/api/growth/capabilities/check', {
-        method: 'POST',
-        body: JSON.stringify({ artifactId: delayedPassId, intervalDay, passed: true, assistanceLevel: 'independent' }),
-      });
-      await loadAndRender();
+    const delayedPassId = target.getAttribute('data-delayed-pass') || target.getAttribute('data-delayed-fail');
+    const episodeId = target.dataset.reminderId;
+    if (delayedPassId || episodeId) {
+      if (savingFeedback || !target.isConnected || target.disabled) return;
+      savingFeedback = true;
+      target.disabled = true;
+      try {
+        const passed = target.hasAttribute('data-delayed-pass');
+        const payload = episodeId ? { episodeId, response: target.dataset.response } : {
+          artifactId: delayedPassId, intervalDay: Number(target.dataset.delayedDay), passed, assistanceLevel: 'independent',
+        };
+        const result = await apiJson(episodeId ? '/api/evolution/experience' : '/api/growth/capabilities/check', {
+          method: 'POST', body: JSON.stringify(payload), signal: AbortSignal.timeout(8000),
+        });
+        if (!result.ok) throw new Error(result.error || result.msg || '提交失败');
+        if (episodeId) timerNotice = result.alreadyRecorded ? '这次提醒已有反馈，保留原记录。' : '已记录提醒反馈，不会增加学时。';
+        else timerNotice = result.alreadyPassed ? '这项复测已通过。' : (passed ? '已记录独立通过。' : '已记录未通过，可稍后重试。');
+        await loadAndRender();
+      } catch (error) {
+        timerNotice = '请刷新核对反馈结果。' + error.message;
+      } finally {
+        savingFeedback = false;
+        target.disabled = false;
+        render();
+      }
       return;
     }
 
@@ -2012,6 +3089,7 @@ export function initSimpleMode() {
     const obDur = target.getAttribute('data-ob-dur');
     if (obDur) {
       selectedMinutes = Number(obDur) || 25;
+      userPickedDuration = true;
       localStorage.setItem(STORAGE_DURATION_KEY, String(selectedMinutes));
       onboardStep = 3;
       render();
@@ -2025,7 +3103,39 @@ export function initSimpleMode() {
       return;
     }
 
+    const review = target.getAttribute('data-review');
+    if (review) {
+      const id = target.closest('[data-review-id]')?.dataset.reviewId;
+      if (savingReview || !id || dueReview(lastDashboard, dismissedReview)?.artifactId !== id ||
+          restDayActive || breakUntilMs > Date.now()) return;
+      if (review === 'later') dismissedReview = id;
+      else if (review === 'reveal') revealedReview = id;
+      else if (revealedReview === id && /^[1-4]$/.test(review)) {
+        savingReview = true;
+        try {
+          const result = await apiJson('/api/growth/recall', {
+            method: 'POST', body: JSON.stringify({ artifactId: id, rating: Number(review), remembered: review !== '1' }),
+          });
+          if (!result.ok) throw new Error(result.error || result.msg || '复习未保存');
+          dismissedReview = id;
+          timerNotice = result.alreadyDone ? '今天已记录回忆，未重复计分。' : '回忆已记录，下次复习时间已自动安排。';
+          await loadAndRender();
+        } catch (error) {
+          timerNotice = '无法确认复习结果，请刷新核对。' + error.message;
+        } finally {
+          savingReview = false;
+        }
+      }
+      render();
+      return;
+    }
     const dur = target.getAttribute('data-simple-dur');
+    if (dur === 'auto') {
+      userPickedDuration = false;
+      localStorage.removeItem(STORAGE_DURATION_KEY);
+      render();
+      return;
+    }
     if (dur) {
       selectedMinutes = Number(dur) || 25;
       userPickedDuration = true;
@@ -2072,7 +3182,26 @@ export function initSimpleMode() {
     if (menuOpen && act) {
       menuOpen = false;
     }
-    if (act === 'open-pro') {
+    if (act === 'toggle-autopilot') {
+      target.disabled = true;
+      const autopilot = !lastDashboard.autopilot.enabled;
+      try {
+        const result = await apiJson('/api/growth/profile', {
+          method: 'POST', body: JSON.stringify({ rules: { autopilot } }),
+        });
+        if (!result.ok || result.profile?.rules?.autopilot !== autopilot) throw new Error('设置未生效');
+        timerNotice = autopilot ? '已开启自动托管。学习时会自动匹配主线、计时和记账。' : '已关闭自动托管，保留已有记录。';
+      } catch (error) {
+        timerNotice = '无法确认托管设置：' + error.message;
+      }
+      await loadAndRender();
+    } else if (act === 'open-health') {
+      render();
+      await window.openHealthModal();
+    } else if (act === 'decision-settings') {
+      render();
+      openDecisionSettings();
+    } else if (act === 'open-pro') {
       setMode('pro');
     } else if (act === 'open-qr') {
       await openQrSyncModal();
@@ -2110,12 +3239,41 @@ export function initSimpleMode() {
       render();
     } else if (act === 'voice-add') {
       startVoiceTaskCapture();
+    } else if (act === 'open-local-ai') {
+      window.openLocalAiHub();
+    } else if (act === 'wallet') {
+      document.getElementById('budgetBox').click();
     } else if (act === 'toggle-theme') {
       const btn = document.getElementById('themeBtn');
       if (btn) btn.click();
+    } else if (act === 'start-coach') {
+      const coachAction = projectCoachState && projectCoachState.nextCoachAction;
+      if (coachAction && coachAction.projectId) {
+        const estMin = Number(coachAction.durationMin) || selectedMinutes || 25;
+        const result = await apiJson('/api/projects/resume-task', {
+          method: 'POST',
+          body: JSON.stringify({
+            projectId: coachAction.projectId,
+            milestoneId: coachAction.milestoneId || '',
+            nextConcreteStep: coachAction.title,
+            estMin,
+          }),
+        });
+        if (!result.ok) {
+          window.alert(result.error);
+          await loadAndRender();
+          return;
+        }
+        if (!await startFocusTask(result.item, estMin)) return;
+        apiJson('/api/eval/recommendation', {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'coach', event: 'accepted', itemId: coachAction.projectId }),
+        }).catch((err) => console.warn('[SimpleMode] eval coach accept skipped:', err.message));
+      }
     } else if (act === 'start-hero' || act === 'done-hero') {
-      const resume = projectsState.activeResume;
+      const { resume } = focusChoice(lastDashboard, projectsState.activeResume);
       let heroTask = pickTopTasks(lastDashboard)[0];
+      const evalItemId = (resume && resume.projectId) || (heroTask && heroTask.id) || '';
       if (resume && resume.nextConcreteStep) {
         const { projectId, milestoneId, nextConcreteStep } = resume;
         const result = await apiJson('/api/projects/resume-task', {
@@ -2130,35 +3288,32 @@ export function initSimpleMode() {
         heroTask = result.item;
       }
       if (act === 'start-hero') {
-        apiJson('/api/eval/recommendation', {
-          method: 'POST',
-          body: JSON.stringify({ kind: 'hero', event: 'accepted', itemId: (heroTask && heroTask.id) || '' }),
-        }).catch((err) => console.warn('[SimpleMode] eval accept skipped:', err.message));
-        await startFocusTask(heroTask, selectedMinutes || 25);
+        await startFocusTask(heroTask, selectedMinutes || 25, evalItemId ? { kind:'hero', itemId:evalItemId } : null);
       } else if (heroTask) {
-        apiJson('/api/eval/recommendation', {
-          method: 'POST',
-          body: JSON.stringify({ kind: 'hero', event: 'completed', itemId: heroTask.id }),
-        }).catch((err) => console.warn('[SimpleMode] eval complete skipped:', err.message));
         await completeTask(heroTask);
+      }
+    } else if (act === 'dismiss-timer-notice') {
+      timerNotice = '';
+      render();
+    } else if (act === 'stop-timer') {
+      const active = getActiveSessionInfo(lastDashboard);
+      if (active?.decisionTimerOnly && active.sessionId && !target.disabled) {
+        target.disabled = true;
+        const stopped = await apiJson('/api/growth/session/stop', {
+          method: 'POST', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(5000),
+          body: JSON.stringify({ sessionId: active.sessionId })
+        }).catch(() => null);
+        timerNotice = stopped?.ok === true ? '已停止本次计时。' : '无法确认停止结果，请核对当前计时器。';
+        await loadAndRender();
       }
     } else if (act === 'finish-active') {
       const activeSess = getActiveSessionInfo(lastDashboard);
-      if (activeSess) {
+      if (activeSess && !activeSess.decisionTimerOnly) {
         const settled = await apiJson('/api/growth/session/settle', {
           method: 'POST',
           body: JSON.stringify({ sessionId: activeSess.sessionId, questId: activeSess.questId }),
         });
-        if (settled && settled.ok && !settled.alreadySettled) {
-          const rewardMin = Number(settled.rewardMin ?? 15);
-          recordCompletedRound({
-            title: activeSess.title,
-            rewardMin,
-            artifactId: settled.artifact && settled.artifact.id ? settled.artifact.id : null,
-            sessionId: settled.sessionId || activeSess.sessionId || '',
-          });
-          justFinishedRound = { title: activeSess.title, rewardMin };
-        }
+        recordCompletedRound(settled, activeSess.title, activeSess.sessionId);
         await loadAndRender();
       }
     } else if (act === 'stop-active') {
@@ -2172,6 +3327,25 @@ export function initSimpleMode() {
     } else if (act === 'start-break-5') {
       justFinishedRound = null;
       startBreakTimer(5);
+    } else if (act === 'start-break-10') {
+      justFinishedRound = null;
+      startBreakTimer(10);
+    } else if (act === 'start-post-review') {
+      justFinishedRound = null;
+      dismissedReview = '';
+      render();
+      const revEl = root.querySelector('[data-review-id]');
+      if (revEl && typeof revEl.scrollIntoView === 'function') revEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else if (act === 'clear-blocker') {
+      const pid = target.getAttribute('data-project-id') || projectsState.activeResume?.projectId || '';
+      if (pid) {
+        const res = await apiJson('/api/projects/checkpoint', {
+          method: 'POST',
+          body: JSON.stringify({ projectId: pid, currentBlocker: '' }),
+        });
+        if (res && res.ok) timerNotice = '已标记当前卡点为已解决。';
+        await loadAndRender();
+      }
     } else if (act === 'dismiss-finished') {
       justFinishedRound = null;
       render();
@@ -2369,6 +3543,7 @@ export function initSimpleMode() {
   }
 
   async function loadAndRender() {
+    draftReady=false;
     try {
       const [dash, pr, fr, qs, au, pj, mm, sp, cb, ch, tw, ev] = await Promise.all([
         apiJson('/api/growth/dashboard'),
@@ -2417,7 +3592,7 @@ export function initSimpleMode() {
           return null;
         }),
       ]);
-      if (tw && tw.ok) twinState = tw;
+      twinState = tw?.ok ? tw : null;
       if (ev && ev.ok) evalSummary = ev;
       if (pj && pj.ok && pj.activeResume && pj.activeResume.projectId) {
         apiJson(`/api/projects/coach?id=${encodeURIComponent(pj.activeResume.projectId)}`)
@@ -2430,14 +3605,6 @@ export function initSimpleMode() {
           .catch((err) => console.warn('[SimpleMode] project coach skipped:', err.message));
       } else {
         projectCoachState = null;
-      }
-      const heroKey = (pj && pj.activeResume && pj.activeResume.nextConcreteStep) || (dash && dash.quests && dash.quests.main && dash.quests.main[0] && dash.quests.main[0].title) || '';
-      if (heroKey && heroKey !== lastLoggedHeroKey) {
-        lastLoggedHeroKey = heroKey;
-        apiJson('/api/eval/recommendation', {
-          method: 'POST',
-          body: JSON.stringify({ kind: 'hero', event: 'shown', itemId: heroKey.slice(0, 60) }),
-        }).catch((err) => console.warn('[SimpleMode] eval shown skipped:', err.message));
       }
       if (qs && qs.ok) qualitySummary = qs;
       if (au && au.ok) {
@@ -2497,6 +3664,8 @@ export function initSimpleMode() {
         const newestId = newest && newest.id ? String(newest.id) : '';
         const prevSeenId = lastSeenArtifactId;
         lastDashboard = dash;
+        if (mode === 'simple') window.syncDesk(dash);
+        draftReady=Boolean(pj?.ok && Array.isArray(pj.projects) && au?.ok && sp?.ok && pr?.ok && pr.enabled!==false);
         lastSeenArtifactId = newestId;
         // Reconcile ALL unseen valid focus artifacts (works even when page was closed or multiple sessions finished!)
         const curStrength = getCurrentStrength();
@@ -2522,7 +3691,10 @@ export function initSimpleMode() {
       if (pr && pr.ok) {
         lastProactive = pr;
       }
+      if (dash?.ok) await refreshQueue();
+      else queue = null;
     } catch (err) {
+      queue = null;
       console.warn('[SimpleMode] dashboard fetch failed:', err.message);
     }
     render();
@@ -2535,6 +3707,18 @@ export function initSimpleMode() {
 
   const controller = {
     getMode: () => mode,
+    breakEnd: () => breakUntilMs,
+    openSharedTasks,
+    rest(minutes) {
+      activeTab = 'today';
+      if (mode !== 'simple') {
+        mode = 'simple';
+        applyModeClass();
+        loadAndRender();
+      }
+      justFinishedRound = null;
+      startBreakTimer(minutes);
+    },
     setMode,
     openOnboarding: () => { onboardStep = 1; render(); },
     openQrSync: openQrSyncModal,

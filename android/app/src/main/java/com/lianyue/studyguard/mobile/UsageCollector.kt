@@ -9,6 +9,31 @@ import android.os.Process
 import java.util.Calendar
 import java.util.Locale
 
+data class UsageDelta(
+    val day: String,
+    val pkg: String,
+    val label: String,
+    val deltaSec: Long,
+    val launches: Int,
+)
+
+internal fun UsageDelta.lanRows(): List<UsageDelta> {
+    require(deltaSec >= 0 && launches >= 0)
+    val rows = mutableListOf<UsageDelta>()
+    var left = deltaSec
+    while (left > 0) {
+        val part = minOf(left, 7200L)
+        rows += copy(deltaSec = part, launches = if (rows.isEmpty()) launches else 0)
+        left -= part
+    }
+    return rows
+}
+
+data class CollectResult(
+    val totalSec: Long,
+    val deltas: List<UsageDelta>,
+)
+
 class UsageCollector(
     private val context: Context,
     private val prefs: Prefs,
@@ -61,23 +86,40 @@ class UsageCollector(
 
     private data class Acc(var ms: Long = 0L, var launches: Int = 0)
 
-    fun collect(): Long {
-        if (!hasUsageAccess()) return 0L
+    fun collect(): CollectResult {
+        if (!hasUsageAccess()) return CollectResult(0L, emptyList())
         val now = System.currentTimeMillis()
-        val last = prefs.lastCursor
+        val sql = db.writableDatabase
+        sql.execSQL("CREATE TABLE IF NOT EXISTS collection_cursor(id INTEGER PRIMARY KEY, at_ms INTEGER, pkg TEXT, started INTEGER, exits TEXT)")
+        val saved = sql.rawQuery("SELECT at_ms,pkg,started,exits FROM collection_cursor WHERE id=1", null)
+        val last: Long
+        var currentPkg: String?
+        var currentStart: Long
+        val lastExit: MutableMap<String, Long>
+        saved.use {
+            if (it.moveToFirst()) {
+                last = it.getLong(0)
+                currentPkg = it.getString(1)
+                currentStart = it.getLong(2)
+                val exits = org.json.JSONObject(it.getString(3))
+                lastExit = exits.keys().asSequence().associateWith { key -> exits.getLong(key) }.toMutableMap()
+            } else {
+                last = prefs.lastCursor
+                currentPkg = prefs.currentPkg
+                currentStart = prefs.currentStart
+                lastExit = prefs.lastExit()
+            }
+        }
         if (last <= 0L) {
             prefs.lastCursor = now
-            return 0L
+            return CollectResult(0L, emptyList())
         }
 
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val events = usm.queryEvents(last, now) ?: return 0L
+        val events = usm.queryEvents(last, now) ?: return CollectResult(0L, emptyList())
         val event = UsageEvents.Event()
 
-        var currentPkg = prefs.currentPkg
-        var currentStart = prefs.currentStart
         val acc = mutableMapOf<String, Acc>()
-        val lastExit = prefs.lastExit()
 
         fun accFor(ts: Long, pkg: String): Acc {
             val key = dayOf(ts) + "|" + pkg
@@ -138,7 +180,6 @@ class UsageCollector(
             }
         }
 
-        prefs.lastCursor = now
         // 当前仍在最前台的应用也要把“到此刻”的区间入账，避免整段时间要等切走才显示
         if (currentPkg != null && currentStart > 0L && now > currentStart) {
             var end = now
@@ -146,13 +187,12 @@ class UsageCollector(
             addInterval(currentPkg, currentStart, end)
             currentStart = end
         }
-        prefs.currentPkg = currentPkg
-        prefs.currentStart = currentStart
-        prefs.saveLastExit(lastExit)
+
 
         val seconds = mutableMapOf<String, Long>()
         val launches = mutableMapOf<String, Int>()
         val labelsOut = mutableMapOf<String, String>()
+        val deltas = mutableListOf<UsageDelta>()
         for ((key, value) in acc) {
             val parts = key.split('|', limit = 2)
             if (parts.size != 2) continue
@@ -160,11 +200,29 @@ class UsageCollector(
             val pkg = parts[1]
             val sec = Math.round(value.ms / 1000.0)
             val key2 = "$day|$pkg"
+            val lbl = labelOf(pkg)
             if (sec > 0) seconds[key2] = (seconds[key2] ?: 0L) + sec
             if (value.launches > 0) launches[key2] = (launches[key2] ?: 0) + value.launches
-            labelsOut[pkg] = labelOf(pkg)
+            labelsOut[pkg] = lbl
+            if (sec > 0 || value.launches > 0) {
+                deltas += UsageDelta(day = day, pkg = pkg, label = lbl, deltaSec = sec, launches = value.launches)
+            }
         }
-        db.addUsage(seconds, launches, labelsOut)
-        return seconds.values.sum()
+        lastExit.entries.removeAll { it.value < now - 2 * 86400000L }
+        sql.beginTransaction()
+        try {
+            db.addUsage(seconds, launches, labelsOut)
+            if (prefs.serverUrl.isBlank() || prefs.token.isBlank()) {
+                LanDirectClient.enqueueUsageDeltas(context, deltas, db)
+            }
+            sql.execSQL("INSERT OR REPLACE INTO collection_cursor VALUES(1,?,?,?,?)",
+                arrayOf(now, currentPkg, currentStart, org.json.JSONObject(lastExit).toString()))
+            sql.setTransactionSuccessful()
+        } finally {
+            sql.endTransaction()
+        }
+        prefs.currentPkg = currentPkg
+        prefs.lastCursor = now
+        return CollectResult(totalSec = seconds.values.sum(), deltas = deltas)
     }
 }

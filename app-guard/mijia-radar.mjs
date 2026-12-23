@@ -135,7 +135,75 @@ export function createMijiaRadarBridge({
 
   loadCred();
 
-  async function miotPost(uri, dataObj) {
+  function parseMiotError(status, rawText) {
+    const trimmed = String(rawText || '').trim();
+    let parsed = null;
+    if (trimmed.startsWith('{')) {
+      try { parsed = JSON.parse(trimmed); } catch (err) {
+        if (!(err instanceof SyntaxError)) throw err;
+      }
+    }
+    const msg = String((parsed && (parsed.message || parsed.desc)) || trimmed || '').slice(0, 160);
+    const code = parsed && parsed.code !== undefined ? parsed.code : null;
+    const tokenExpired = status === 401
+      || status === 426
+      || code === -8
+      || /SERVICETOKEN_EXPIRED|serviceToken.*expired|unauthorized/i.test(msg);
+    return {
+      code,
+      message: msg || `MIoT HTTP ${status}`,
+      tokenExpired,
+    };
+  }
+
+  async function refreshServiceToken() {
+    if (!cred || !cred.userId || !cred.passToken) {
+      throw new Error('米家登录凭证已过期，请重新扫码授权');
+    }
+    const loginRes = await fetchImpl('https://account.xiaomi.com/pass/serviceLogin?sid=xiaomiio&_json=true', {
+      headers: {
+        'User-Agent': MI_UA,
+        Cookie: `userId=${cred.userId}; passToken=${cred.passToken}`,
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+    const loginText = stripMiPrefix(await loginRes.text());
+    let loginData = null;
+    try { loginData = JSON.parse(loginText); } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
+    }
+    if (!loginRes.ok || !loginData || loginData.code !== 0 || !loginData.location || !loginData.ssecurity) {
+      throw new Error('米家登录凭证已过期，请重新扫码授权');
+    }
+    const stRes = await fetchImpl(loginData.location, {
+      headers: { 'User-Agent': MI_UA },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+    });
+    const setCookies = typeof stRes.headers.getSetCookie === 'function'
+      ? stRes.headers.getSetCookie()
+      : [stRes.headers.get('set-cookie') || ''];
+    let serviceToken = '';
+    for (const c of setCookies) {
+      const m = String(c).match(/serviceToken=([^;]+)/);
+      if (m && m[1]) { serviceToken = m[1]; break; }
+    }
+    if (!serviceToken) {
+      throw new Error('未能刷新米家 serviceToken，请重新扫码授权');
+    }
+    saveCred({
+      ...cred,
+      ssecurity: String(loginData.ssecurity),
+      serviceToken,
+      passToken: String(loginData.passToken || cred.passToken),
+      refreshedAt: new Date().toISOString(),
+    });
+    backoffUntilMs = 0;
+    log('MIJIA-TOKEN-REFRESH', '', '自动刷新米家 serviceToken 成功');
+    return true;
+  }
+
+  async function miotPost(uri, dataObj, { allowRefresh = true } = {}) {
     if (!cred || !cred.ssecurity || !cred.serviceToken || !cred.userId) {
       throw new Error('未授权米家账号');
     }
@@ -164,15 +232,43 @@ export function createMijiaRadarBridge({
       signal: AbortSignal.timeout(12000),
     });
     const rawText = await res.text();
-    if (!res.ok) throw new Error(`MIoT HTTP ${res.status}`);
+    if (!res.ok) {
+      const errInfo = parseMiotError(res.status, rawText);
+      if (errInfo.tokenExpired) {
+        if (allowRefresh && cred.passToken) {
+          try {
+            await refreshServiceToken();
+            return miotPost(uri, dataObj, { allowRefresh: false });
+          } catch (refreshErr) {
+            backoffUntilMs = Date.now() + 5 * 60_000;
+            throw refreshErr;
+          }
+        }
+        backoffUntilMs = Date.now() + 5 * 60_000;
+        throw new Error('米家登录凭证已过期，请重新扫码授权');
+      }
+      throw new Error(`MIoT HTTP ${res.status}: ${errInfo.message}`);
+    }
     const trimmed = rawText.trim();
     const decrypted = trimmed.startsWith('{')
       ? trimmed
       : rc4Crypt(Buffer.from(signedNonce, 'base64'), Buffer.from(trimmed, 'base64')).toString('utf8');
     const parsed = JSON.parse(decrypted);
     if (parsed.code !== 0 && parsed.code !== undefined) {
+      const errInfo = parseMiotError(res.status, decrypted);
+      if (errInfo.tokenExpired && allowRefresh && cred.passToken) {
+        try {
+          await refreshServiceToken();
+          return miotPost(uri, dataObj, { allowRefresh: false });
+        } catch (refreshErr) {
+          backoffUntilMs = Date.now() + 5 * 60_000;
+          throw refreshErr;
+        }
+      }
+      if (errInfo.tokenExpired) backoffUntilMs = Date.now() + 5 * 60_000;
       throw new Error(`MIoT code ${parsed.code}: ${parsed.message || '请求失败'}`);
     }
+    backoffUntilMs = 0;
     return parsed.result || parsed;
   }
 
@@ -286,8 +382,11 @@ export function createMijiaRadarBridge({
     return { ok: true, qrUrl: data.qr, loginUrl: data.loginUrl || '', timeoutSec: qrSession.timeoutSec };
   }
 
-  async function pollNow() {
+  async function pollNow({ force = false } = {}) {
     if (pollingBusy || !cred || !cred.selectedDid) return { ok: false, skipped: true };
+    if (!force && backoffUntilMs > Date.now()) {
+      return { ok: false, skipped: true, backoff: true, error: lastError };
+    }
     pollingBusy = true;
     try {
       const did = cred.selectedDid;
@@ -371,6 +470,7 @@ export function createMijiaRadarBridge({
     qrSession = null;
     lastReading = null;
     lastError = '';
+    backoffUntilMs = 0;
     try { unlinkSync(credPath); } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }

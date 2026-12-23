@@ -1,0 +1,30 @@
+{
+  "notes": "Exact ESM closure from dist/ (srs-kit: dist/esm/). Changed only srs-kit bare specifiers to relative paths and .js extension to .mjs. Original licenses included.",
+  "upstream": [
+    {
+      "url": "https://registry.npmjs.org/ts-fsrs/-/ts-fsrs-6.0.1.tgz",
+      "integrity": "sha512-0p24HPUDf1THvanl/pyq2p0jfst111BKl9lB9p7NiByHhwkEPtNOkBUd6YV2jxiucI8cD/X9DnrQs1PbcrOFmQ=="
+    },
+    {
+      "url": "https://registry.npmjs.org/@open-spaced-repetition/srs-kit/-/srs-kit-1.0.1.tgz",
+      "integrity": "sha512-3lByXcLQjnsfoovEQabKLrGQVmjEDjbJMF7f8/d8Zeak/kqCSLtPBKrmYdT8ZxDTqBIZ37lYBbKRcStse57a5Q=="
+    }
+  ],
+  "sha256": {
+    "vendor/ts-fsrs-6.0.1/models/fsrs-7.mjs": "5eae7cec99ed21ddf27e98ced354d77aece4e8a54836dac7f22b4691340a3039",
+    "vendor/ts-fsrs-6.0.1/error.mjs": "29efe9ded86d441c49e8bbf229c983f5d3132be54b5ffa8417107401561e8a0a",
+    "vendor/ts-fsrs-6.0.1/schema-utils-D3LyFZWY.mjs": "413b1aa555313e6dd7fd2e82cd1aa7200c17574dd930ea71aeb796874d3f363d",
+    "vendor/srs-kit-1.0.1/index.mjs": "050b9688f86f582d54fa82a756ce67c60aaa82212a4bc53023f0c5cc69452c88",
+    "vendor/srs-kit-1.0.1/schema-DqIdTp8W.mjs": "29d7a8be2e51c61f64771d38cd8c8621f39b68de0d041ceb7d0b8c9fa4947452",
+    "vendor/srs-kit-1.0.1/define-chrono-C3QDeBIF.mjs": "cecd0a40e7ecb3e8ad7e59bb5d5ce11aa9919ff2e92c01b0e6fcacc2ac57de65",
+    "vendor/srs-kit-1.0.1/chrono/index.mjs": "226a6758b498ee0998123cdc00bfd8b27035bc09350ea66339b6a98d7ed0fde3",
+    "vendor/srs-kit-1.0.1/middleware-DRu8gnqy.mjs": "0ce7e2d6233f0ee069b696d77d2ae9213fbb55986b0e178b62d35967af67dcca",
+    "vendor/srs-kit-1.0.1/state-NPwq38gs.mjs": "c88adf7c2871c0b63dd5ef223cfea92e69b09170fffe278d54f9b394ebf37414",
+    "vendor/srs-kit-1.0.1/model/index.mjs": "cc05d37802d9c4511ddad3a83d1497f25b16cc88d811b476140d39859f1c720d",
+    "vendor/srs-kit-1.0.1/status-aJAVjOeP.mjs": "ee3531a396615bdcab7f6d2c92974166e5a53dafb963ed4f0435731c8a995eca",
+    "vendor/srs-kit-1.0.1/primitives/index.mjs": "9ba9d849c1b62b92b0df56d6878069338f51d2aa8a551db9ea66ffa7fabe328e",
+    "vendor/srs-kit-1.0.1/scheduler-B7ow3Zw2.mjs": "4f85cce61108876539851a5e3d79f610cf08e79fa550bbd3a6bb19bec4996ba5",
+    "vendor/ts-fsrs-6.0.1/LICENSE": "8b83a73dd2894ff553d6de6113064b3ad9dfad3f839837b61f3b183881131d01",
+    "vendor/srs-kit-1.0.1/LICENSE": "1bd3352cb6ec47b95dad26b70c152537f4f877f5e790ca00b2dd74df7a0c587c"
+  }
+}

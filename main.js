@@ -3,7 +3,7 @@
 // 为什么不直接开浏览器：守护进程必须在，界面可以关。
 // 所以关窗口只是隐藏，守护继续计时；只有托盘里「退出」才真的停。
 
-const { app, BrowserWindow, Tray, Menu, shell, dialog, nativeImage, globalShortcut, screen, utilityProcess } = require('electron');
+const { app, BrowserWindow, Tray, Menu, shell, dialog, nativeImage, nativeTheme, globalShortcut, screen, utilityProcess } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -106,6 +106,21 @@ function startupPreflight() {
 
 
 // 把扩展拷到固定位置，这样 Chrome 里加载的路径不会因为临时解压目录变化而失效
+function configureExtension(dir, env, platform) {
+  if (!dir) return;
+  const win = platform === 'win32';
+  const location = win ? dir.replace(/^[a-z]:/, drive => drive.toUpperCase()) : dir;
+  const id = env.STUDYGUARD_EXTENSION_ID ?? env.STUDYGUARD_EXTENSION_ORIGIN?.replace(/^chrome-extension:\/\//, '') ??
+    require('node:crypto').createHash('sha256').update(location, win ? 'utf16le' : 'utf8')
+      .digest('hex').slice(0, 32).replace(/./g, c => String.fromCharCode(97 + parseInt(c, 16)));
+  const origin = 'chrome-extension://' + id;
+  if (!/^[a-p]{32}$/.test(id) || (env.STUDYGUARD_EXTENSION_ORIGIN !== undefined && env.STUDYGUARD_EXTENSION_ORIGIN !== origin)) {
+    throw new Error('浏览器扩展 ID 或来源配置无效');
+  }
+  env.STUDYGUARD_EXTENSION_ID = id;
+  env.STUDYGUARD_EXTENSION_ORIGIN = origin;
+}
+
 function syncExtension() {
   const p = paths();
   try {
@@ -250,6 +265,15 @@ async function ensureGuard() {
   return { ok: false, err: '守护进程 15 秒内没有响应端口 ' + PORT };
 }
 
+function syncWindowTheme(target) {
+  target.webContents.on('ipc-message', (event, channel, mode) => {
+    if (event.senderFrame !== target.webContents.mainFrame || channel !== 'sg-theme') return;
+    if (!['dark', 'light', 'system'].includes(mode)) return;
+    nativeTheme.themeSource = mode;
+    target.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0e0f12' : '#f5f4ef');
+  });
+}
+
 function createWindow() {
   const p = paths();
   win = new BrowserWindow({
@@ -257,12 +281,13 @@ function createWindow() {
     height: 866,
     minWidth: 880,
     minHeight: 600,
-    backgroundColor: '#0b0e13',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e0f12' : '#f5f4ef',
     title: '学习系统',
     icon: fs.existsSync(p.icon) ? p.icon : undefined,
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
+      preload: path.join(__dirname, 'theme-preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -273,6 +298,7 @@ function createWindow() {
     },
   });
 
+  syncWindowTheme(win);
   win.loadURL(HOMEPAGE);
 
   win.once('ready-to-show', () => win.show());
@@ -375,7 +401,7 @@ function toggleHudWindow() {
     return;
   }
   const wa = screen.getPrimaryDisplay().workArea;
-  const w = 336, h = 84;
+  const w = 352, h = 92;
   hudWin = new BrowserWindow({
     width: w,
     height: h,
@@ -459,8 +485,76 @@ function stopGuard() {
   guardProc = null;
 }
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
+// An isolated packaging check. Even a partial request must never fall through
+// to the singleton, live profile, guard, tray, shortcuts or normal UI.
+const smokeFlag = process.argv.includes('--studyguard-packaged-smoke');
+const smokeEnv = process.env.STUDYGUARD_PACKAGED_SMOKE;
+const smokeRequested = smokeFlag || smokeEnv !== undefined;
+
+async function packagedSmoke() {
+  if (!app.isPackaged || !smokeFlag || smokeEnv !== '1') return app.exit(2);
+  const root = fs.mkdtempSync(path.join(app.getPath('temp'), 'StudyGuard-check-'));
+  for (const name of ['userData', 'sessionData', 'crashDumps']) app.setPath(name, root);
+  app.setAppLogsPath(root);
+  app.commandLine.appendSwitch('disable-background-networking');
+  app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
+  app.disableHardwareAcceleration();
+  setTimeout(() => app.exit(3), 20000).unref();
+  await app.whenReady();
+  const isolated = require('electron').session.fromPartition('sg-packaging-check', { cache: false });
+  isolated.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
+  isolated.setPermissionCheckHandler(() => false);
+  isolated.webRequest.onBeforeRequest((details, answer) => answer({ cancel: !details.url.startsWith('data:') }));
+  const check = new BrowserWindow({ show: false, webPreferences: {
+    preload: path.join(__dirname, 'theme-preload.js'),
+    session: isolated, contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false,
+  } });
+  check.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  syncWindowTheme(check);
+  check.webContents.on('will-navigate', event => event.preventDefault());
+  const moduleSource = fs.readFileSync(path.join(rootDir(), 'app-guard', 'ui-modules', 'decision-review-ui.mjs'), 'utf8');
+  // Static synthetic data in an opaque origin. No local service or real data.
+  const script = `
+    let reads = 0;
+    window.fetch = async (url, opts) => {
+      if (url !== '/api/growth/decision-review' || opts.method || ++reads !== 1) throw Error('unexpected request');
+      return { ok: true, json: async () => ({
+        ok: true, evidence: [], dispatch: { scope: 'process', receipts: [] },
+        decision: { source: 'coordinator', nextAction: 'none', reason: 'quiet', attentionVeto: 'quiet' },
+        attention: { workMode: 'unknown', used: 0, remaining: 0, cooldownRemainingSec: 0,
+          dailyOptIn: false, mobileOptIn: false, hourlyLimit: 0, cooldownMin: 12 }
+      }) };
+    };
+    ${moduleSource}
+    openDecisionReview();
+    window.fixtureReads = () => reads;`;
+  const html = `<!doctype html><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+    <body><script type="module" src="data:text/javascript;base64,${Buffer.from(script).toString('base64')}"></script>`;
+  await check.loadURL('data:text/html;base64,' + Buffer.from(html).toString('base64'));
+  const ok = await check.webContents.executeJavaScript(`Boolean(
+    typeof require === 'undefined' && typeof process === 'undefined' && window.fixtureReads() === 1 &&
+    document.querySelector('dialog[data-growth-review][open] [data-decision]')?.textContent &&
+    document.querySelector('[data-gap]')?.value === '12' &&
+    document.querySelector('[data-mobile]')?.checked === false
+  )`);
+  if (!ok || check.isVisible()) return app.exit(4);
+  for (const [color, mode] of [['#0e0f12', 'dark'], ['#f5f4ef', 'light']]) {
+    const changed = require('node:events').once(check.webContents, 'ipc-message');
+    await check.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent('sg-theme', {detail: '${mode}'}))`);
+    await changed;
+    if (nativeTheme.themeSource !== mode || check.getBackgroundColor().toLowerCase() !== color) return app.exit(5);
+  }
+  fs.writeFileSync(path.join(root, 'smoke-result.json'), JSON.stringify({
+    status: 'passed', version: app.getVersion(), scope: 'packaged-review-renderer', synthetic: true,
+  }), { flag: 'wx' });
+  app.exit(0);
+}
+
+const gotLock = !smokeRequested && app.requestSingleInstanceLock();
+if (smokeRequested) {
+  packagedSmoke().catch(() => app.exit(5));
+} else if (!gotLock) {
   // 注意：ready 之前 app.quit() 不一定立刻生效（会留一个没有窗口的空进程），
   // 用 app.exit() 才是真正马上退。第二个实例只负责把已有窗口叫到前面。
   app.exit(0);
@@ -472,7 +566,7 @@ if (!gotLock) {
       app.quit();
       return;
     }
-    syncExtension();
+    configureExtension(syncExtension(), process.env, process.platform);
     const r = await ensureGuard();
     if (!r.ok) {
       dialog.showMessageBoxSync({

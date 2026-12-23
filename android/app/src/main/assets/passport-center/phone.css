@@ -1,0 +1,36 @@
+@media(max-width:800px){html,body{width:100%!important;min-width:0!important;height:100dvh!important;overflow:hidden!important}.titlebar,#windowControls,#titlebar{display:none!important}.app-body,.shell,.workspace{min-width:0;flex-direction:column}.sidebar{width:auto!important;min-width:0!important;max-height:92px!important;flex:0 0 auto!important;padding:4px!important;overflow:auto!important}.sidebar .device-card,.sidebar-footer,.device-summary,.sidebar-header{display:none!important}.nav-list{display:flex!important;flex-direction:row!important;gap:3px;overflow:auto}.nav-item{flex:0 0 auto;min-height:42px;white-space:nowrap}.main-pane{padding:10px 9px 40px!important;min-height:0;overflow:auto}.metrics-grid{grid-template-columns:1fr 1fr}.two-col,.studio-grid,.fw-grid{grid-template-columns:1fr!important}.app-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.bt-row,.row{flex-wrap:wrap}input,textarea,select{font-size:16px!important;max-width:100%}body>*{max-width:100vw}.floating-pill{display:none!important}}
+@media(max-width:800px){.window-body{flex-direction:column!important;min-height:0}.studio-window{height:100dvh!important;min-height:0!important;min-width:0!important}.sidebar{flex-direction:row!important;align-items:center!important;width:100%!important;box-sizing:border-box}.sidebar>div:first-child{flex:1;min-width:0}.sidebar .device-presence{display:none!important}.sidebar .sidebar-appearance{font-size:0;padding:0 4px;display:flex;align-items:center}.sidebar .sidebar-appearance label{display:none}.sidebar .nav-list{margin:0!important;overflow:auto!important;overscroll-behavior-x:contain}.main-pane{flex:1;min-height:0;overflow-y:auto!important}.nav-item{width:auto!important}.panel,.card,.grouped-list{max-width:100%;box-sizing:border-box}}
+
+/* All nine active tabs are visible together on a phone. Keep appearance outside the touch grid. */
+@media(max-width:600px){.sidebar{display:grid!important;grid-template-columns:minmax(0,1fr) 39px!important;gap:4px;align-items:center;max-height:none!important}.sidebar .nav-list{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;overflow:visible!important;gap:2px!important}.sidebar .nav-item{display:flex;justify-content:center;align-items:center;width:100%!important;min-width:0;min-height:41px!important;height:41px;padding:1px 2px!important;font-size:12px!important;overflow:hidden;text-overflow:ellipsis}.sidebar .nav-item[data-tab=muse]{display:none!important}.sidebar .nav-badge,.sidebar .nav-ico,.sidebar .nav-item .dot{display:none!important}.sidebar .nav-item-left{display:inline!important}.sidebar .sidebar-appearance{justify-self:center!important;justify-content:center!important;padding:0!important;overflow:hidden}.sidebar .sidebar-appearance .apple-switch{max-width:36px!important}.sidebar>div:first-child{width:100%}}
+
+/* StudyGuard companion surfaces */
+#studioWindow[data-appearance="light"] { background:linear-gradient(145deg,#e5eaff,#fff6fb 53%,#dbefff); color:#202133 }
+#studioWindow[data-appearance="light"] :is(.main-pane,.sidebar) { background:transparent!important }
+#studioWindow[data-appearance="light"] .card { background:#ffffffbd; border:1px solid #ffffffed; border-radius:22px; box-shadow:0 12px 34px #3f5db212 }
+#studioWindow[data-appearance="light"] .nav-item.active { color:#4058ca; background:white; box-shadow:0 4px 12px #284d9621 }
+#studioWindow .page-heading { font-weight:700; letter-spacing:-.035em }
+#studioWindow .page-heading::before { content:""; display:inline-block; vertical-align:middle; margin-right:.42em; width:1.55em; height:1.55em; border-radius:50%; background:radial-gradient(ellipse at 36% 62%,#fff,#b0deff 27%,#8794ff 62%,#ffddef); box-shadow:0 6px 18px #637efc38 }
+@media(prefers-reduced-motion:no-preference) {
+  #studioWindow .page-heading::before { animation:sg-drift 5s ease-in-out infinite alternate }
+  @keyframes sg-drift { to { transform:rotate(70deg); border-radius:53% 47% 42% 58% } }
+}
+
+@media(prefers-reduced-motion:no-preference) {
+  button:enabled { transition:scale .22s cubic-bezier(.18,.9,.3,1.45),box-shadow .2s,background-color .18s,color .18s }
+  button:enabled:active { scale:.94; transition-duration:65ms }
+  button:focus-visible { outline:2px solid #758aff; outline-offset:2px }
+  @media(hover:hover) {
+    button:enabled:hover { box-shadow:0 4px 14px #576ed52e }
+    button:hover svg { rotate:-7deg; scale:1.1 }
+  }
+  button svg { transition:rotate .25s,scale .25s }
+}
+
+@media(prefers-reduced-motion:no-preference) {
+  #studioWindow .nav-item.active .nav-ico { animation:sg-select .35s ease-out }
+  @keyframes sg-select { 45% { scale:1.16; rotate:-7deg } }
+  #studioWindow .card { transition:box-shadow .2s,border-color .2s }
+  #studioWindow .card:focus-within { box-shadow:0 8px 26px #526cda24; border-color:#869dff }
+  #studioWindow .nav-item:active { scale:.96 }
+}

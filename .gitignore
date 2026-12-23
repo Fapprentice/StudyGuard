@@ -43,8 +43,18 @@ app-guard/backups/
 app-guard/vault/
 app-guard/state.sqlite*
 app-guard/proactive-state.json
+app-guard/cloud-chat.json
+app-guard/local-cli-agents.json
+app-guard/copilot-journal.json
+app-guard/ai-usage.json
+app-guard/cli-usage.json
 app-guard/*.lock
 app-guard/*.tmp.*
+
+# Local UI design preview artifacts
+StudyGuard-UI-preview/
+StudyGuard-1280.png
+StudyGuard-390.png
 
 # Relay runtime DB
 relay/*.sqlite

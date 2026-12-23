@@ -1,6 +1,8 @@
 // StudyGuard 4.8 · 个人成长数字孪生状态模型（Personal Growth Digital Twin）
 // 聚合精力状态、能力画像、行为习惯与长期项目，每条判断均附证据来源、置信度与更新时间。
 
+import { REWARD_VERSION } from './evolution-engine.mjs';
+
 export function buildDigitalTwinSnapshot({
   GROWTH = null,
   MEMORY_STORE = null,
@@ -12,6 +14,9 @@ export function buildDigitalTwinSnapshot({
 } = {}) {
   if (!Number.isFinite(nowMs)) throw new TypeError('nowMs must be a finite timestamp');
   const updatedAt = new Date(nowMs).toISOString();
+  const latest = EVOLUTION?.pendingFeedback?.()
+    .filter(ep => ep.dispatchedAtMs <= nowMs && nowMs - ep.dispatchedAtMs < 86_400_000)
+    .sort((a,b) => b.dispatchedAtMs - a.dispatchedAtMs)[0];
   const watchStatus = WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {};
   const vitalState = watchStatus.hostVitalState || { code: 'unavailable', label: '未接入体征' };
 
@@ -20,7 +25,7 @@ export function buildDigitalTwinSnapshot({
     : {};
   const capSummary = GROWTH && typeof GROWTH.getCapabilitySummary === 'function'
     ? GROWTH.getCapabilitySummary({ days: 30 })
-    : { total: 0, independentCount: 0, crossSceneCount: 0, aiAssistedCount: 0, pendingDelayedChecks: [], byLevel: {} };
+    : { total: 0, independentCount: 0, crossSceneCount: 0, aiAssistedCount: 0, pendingDelayedChecks: [], dueCheckCount: 0, byLevel: {} };
   const growthQuality = GROWTH && typeof GROWTH.getGrowthQualitySummary === 'function'
     ? GROWTH.getGrowthQualitySummary({ days: 30 })
     : { total: 0, realGrowthRatePct: 0, avgScore: 0, counts: {} };
@@ -74,11 +79,12 @@ export function buildDigitalTwinSnapshot({
 
   // 3) 行为习惯与干预灵敏度
   const ins = dash.insights || {};
+  const overall = causalLift?.overall;
   const behaviorEvidence = [
     `近 7 日活跃 ${ins.activeDays7 || 0}/7 天，连击 ${ins.streak || 0} 天`,
-    causalLift && causalLift.overall && causalLift.overall.status === 'sufficient'
-      ? `MRT 因果净增益 ${Math.round(causalLift.overall.netLift * 100)}%（${causalLift.overall.verdict}）`
-      : 'MRT 因果对照样本积累中（暂以静默保守策略为主）',
+    overall?.status === 'sufficient' && overall.rewardVersion === REWARD_VERSION && Number.isFinite(overall.ipwLift)
+      ? `分配至干预组与静默组的加权差值：${Math.round(overall.ipwLift * 1000) / 10} 个百分点（不代表实际阅读或干预效果）`
+      : '加权差值：暂无估计（可用对照样本不足）',
   ];
 
   // 4) 下一步行动推演（严格附证据、置信度与更新时间）
@@ -102,7 +108,7 @@ export function buildDigitalTwinSnapshot({
       title: `独立复测（第 ${dueCheck.intervalDay} 天）：${dueCheck.title}`,
       artifactId: dueCheck.artifactId,
       durationMin: 10,
-      rationale: `该成果已到第 ${dueCheck.intervalDay} 天延迟验证窗口，脱离资料复测一次即可认证长期掌握。`,
+      rationale: `已到第 ${dueCheck.intervalDay} 天。请先收起资料和 AI 提示，独立复述或重做，再记录结果。`,
       evidence: [`待验证成果 ${dueCheck.artifactId}`, `到期时间 ${dueCheck.dueAt}`],
       confidence: 0.9,
       updatedAt,
@@ -153,11 +159,13 @@ export function buildDigitalTwinSnapshot({
       byLevel: capSummary.byLevel,
       realGrowthRatePct: growthQuality.realGrowthRatePct,
       pendingDelayedChecks: capSummary.pendingDelayedChecks || [],
+      dueCheckCount: capSummary.dueCheckCount,
       attributes: attrs,
       confidence: capabilityConfidence,
       updatedAt,
     },
     behaviorState: {
+      reminderFeedback: latest ? { id: latest.id, actionName: latest.actionName, dispatchedAtMs: latest.dispatchedAtMs } : null,
       streakDays: ins.streak || 0,
       activeDays7: ins.activeDays7 || 0,
       goldenSlot: chrono.goldenSlot || null,

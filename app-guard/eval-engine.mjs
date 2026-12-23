@@ -3,6 +3,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { eligibleMrt, REWARD_VERSION } from './evolution-engine.mjs';
 
 const VALID_REC_EVENTS = new Set(['shown', 'accepted', 'completed', 'dismissed']);
 const MAX_SAMPLES = 400;
@@ -20,6 +21,125 @@ function percentile(sortedNums, p) {
   if (!sortedNums.length) return 0;
   const idx = Math.min(sortedNums.length - 1, Math.max(0, Math.ceil(sortedNums.length * p) - 1));
   return sortedNums[idx];
+}
+
+// StudyGuard 5.0 · 离线反事实策略评估（OPE: IPS / SNIPS / Doubly Robust）
+export function evaluateOfflinePolicy(episodes, targetPolicyFn, { minSamples = 3, clipWeight = 10 } = {}) {
+  if (!Array.isArray(episodes)) {
+    throw new TypeError('episodes must be an array');
+  }
+  if (typeof targetPolicyFn !== 'function') {
+    throw new TypeError('targetPolicyFn must be a function');
+  }
+  if (!Number.isInteger(minSamples) || minSamples < 1) {
+    throw new RangeError('minSamples must be a positive integer');
+  }
+  if (typeof clipWeight !== 'number' || !Number.isFinite(clipWeight) || clipWeight <= 0) {
+    throw new RangeError('clipWeight must be a positive finite number');
+  }
+
+  const valid = [];
+  for (const ep of episodes) {
+    if (!ep || typeof ep !== 'object') {
+      throw new TypeError('each episode must be an object');
+    }
+    if (typeof ep.propensity !== 'number' || !Number.isFinite(ep.propensity) || ep.propensity <= 0 || ep.propensity > 1) {
+      throw new RangeError('episode.propensity must be a finite number in (0, 1]');
+    }
+    if (typeof ep.reward !== 'number' || !Number.isFinite(ep.reward)) {
+      throw new TypeError('episode.reward must be a finite number');
+    }
+    const targetProb = targetPolicyFn(ep);
+    if (typeof targetProb !== 'number' || !Number.isFinite(targetProb) || targetProb < 0 || targetProb > 1) {
+      throw new RangeError('targetPolicyFn must return a finite probability in [0, 1]');
+    }
+    valid.push({ ep, targetProb });
+  }
+
+  const n = valid.length;
+  if (n < minSamples) {
+    return {
+      ok: true,
+      status: 'insufficient_data',
+      sampleCount: n,
+      loggedMeanReward: n > 0 ? Math.round((valid.reduce((s, x) => s + x.ep.reward, 0) / n) * 1000) / 1000 : null,
+      ipsEstimate: null,
+      snipsEstimate: null,
+      drEstimate: null,
+      estimatedLift: null,
+      effectiveSampleSize: 0,
+    };
+  }
+
+  // In-sample, finite-action diagnostic only. A logged-action callback can
+  // identify the direct term only if its probabilities are stable within each
+  // (context, action) and exhaust the target distribution on observed actions.
+  const contexts = new Map();
+  let drUnavailableReason = null;
+  let totalReward = 0;
+  for (const { ep, targetProb } of valid) {
+    totalReward += ep.reward;
+    const ctx = String(ep.contextKey || 'default');
+    const action = String(ep.armId || '');
+    const actions = contexts.get(ctx) || new Map();
+    const bucket = actions.get(action) || { sum: 0, count: 0, targetProb };
+    if (Math.abs(bucket.targetProb - targetProb) > 1e-12) drUnavailableReason = 'inconsistent_target_policy';
+    bucket.sum += ep.reward;
+    bucket.count++;
+    actions.set(action, bucket);
+    contexts.set(ctx, actions);
+  }
+  const globalMean = totalReward / n;
+  const direct = new Map();
+  for (const [ctx, actions] of contexts) {
+    let mass = 0;
+    let value = 0;
+    for (const bucket of actions.values()) {
+      mass += bucket.targetProb;
+      value += bucket.targetProb * (bucket.sum / bucket.count);
+    }
+    if (Math.abs(mass - 1) > 1e-9) drUnavailableReason ||= 'unsupported_target_distribution';
+    direct.set(ctx, value);
+  }
+
+  let ipsSum = 0;
+  let drSum = 0;
+  let wSum = 0;
+  let wSqSum = 0;
+
+  for (const { ep, targetProb } of valid) {
+    const ctx = String(ep.contextKey || 'default');
+    const bucket = contexts.get(ctx).get(String(ep.armId || ''));
+    const qHat = bucket.sum / bucket.count;
+
+    const rawW = targetProb / ep.propensity;
+    const w = Math.min(clipWeight, rawW);
+    wSum += w;
+    wSqSum += w * w;
+    ipsSum += w * ep.reward;
+
+    drSum += direct.get(ctx) + w * (ep.reward - qHat);
+  }
+
+  const loggedMeanReward = Math.round(globalMean * 1000) / 1000;
+  const ipsEstimate = Math.round((ipsSum / n) * 1000) / 1000;
+  const snipsEstimate = wSum > 0 ? Math.round((ipsSum / wSum) * 1000) / 1000 : 0;
+  const drEstimate = drUnavailableReason ? null : Math.round((drSum / n) * 1000) / 1000;
+  const estimatedLift = drUnavailableReason ? null : Math.round((drSum / n - globalMean) * 1000) / 1000;
+  const effectiveSampleSize = wSqSum > 0 ? Math.round(((wSum * wSum) / wSqSum) * 100) / 100 : 0;
+
+  return {
+    ok: true,
+    status: 'sufficient',
+    sampleCount: n,
+    loggedMeanReward,
+    ipsEstimate,
+    snipsEstimate,
+    drEstimate,
+    ...(drUnavailableReason ? { drUnavailableReason } : {}),
+    estimatedLift,
+    effectiveSampleSize,
+  };
 }
 
 export function createEvalEngine({
@@ -58,13 +178,16 @@ export function createEvalEngine({
     renameSync(tmp, filePath);
   }
 
-  function recordRecommendationOutcome({ kind = 'task', event, itemId = '' } = {}) {
+  function recordRecommendationOutcome({ kind = 'task', event, itemId = '', sessionId } = {}) {
     if (typeof event !== 'string' || !VALID_REC_EVENTS.has(event)) {
       throw new TypeError(`event must be one of ${[...VALID_REC_EVENTS].join(', ')}`);
     }
+    if (sessionId !== undefined && (event !== 'accepted' || typeof sessionId !== 'string' || !/^sess_[a-f0-9]{10}$/.test(sessionId)))
+      throw new TypeError('invalid recommendation sessionId');
     const cleanKind = typeof kind === 'string' && kind.trim() ? kind.trim().slice(0, 40) : 'task';
     const entry = {
       kind: cleanKind,
+      ...(sessionId === undefined ? {} : { sessionId }),
       event,
       itemId: typeof itemId === 'string' ? itemId.trim().slice(0, 80) : '',
       at: nowFn().toISOString(),
@@ -75,6 +198,34 @@ export function createEvalEngine({
     }
     saveState();
     return { ok: true, entry };
+  }
+
+  function recordCompletedIfAccepted({ itemId = '', sessionId = '' } = {}) {
+    if (typeof itemId !== 'string') throw new TypeError('itemId must be a string');
+    if (typeof sessionId !== 'string') throw new TypeError('sessionId must be a string');
+    const cleanItem = itemId.trim().slice(0, 80);
+    const cleanSess = sessionId.trim();
+    if (!cleanItem && !cleanSess) return { ok: true, recorded: false };
+    let matchIdx = -1;
+    for (let i = state.recommendations.length - 1; i >= 0; i -= 1) {
+      const rec = state.recommendations[i];
+      if (!rec || rec.event !== 'accepted') continue;
+      if (rec.sessionId && rec.sessionId !== cleanSess) continue;
+      if (cleanItem && rec.itemId !== cleanItem) continue;
+      if (rec.sessionId || cleanItem) { matchIdx = i; break; }
+    }
+    if (matchIdx < 0) return { ok: true, recorded: false };
+    const accepted = state.recommendations[matchIdx];
+    const alreadyCompleted = state.recommendations.slice(matchIdx + 1).some(
+      (rec) => rec && rec.event === 'completed' && rec.kind === accepted.kind && rec.itemId === accepted.itemId,
+    );
+    if (alreadyCompleted) return { ok: true, recorded: false };
+    const out = recordRecommendationOutcome({
+      kind: accepted.kind,
+      event: 'completed',
+      itemId: accepted.itemId,
+    });
+    return { ok: true, recorded: true, entry: out.entry };
   }
 
   function recordInferenceLatency({ route = '', model = '', local = true, latencyMs, ok = true } = {}) {
@@ -105,11 +256,33 @@ export function createEvalEngine({
       throw new RangeError('days must be a positive finite number');
     }
     const cutoff = nowFn().getTime() - days * 86_400_000;
-    const recentRecs = state.recommendations.filter((r) => (Date.parse(r.at || '') || 0) >= cutoff);
-    const shown = recentRecs.filter((r) => r.event === 'shown').length;
-    const accepted = recentRecs.filter((r) => r.event === 'accepted').length;
-    const completed = recentRecs.filter((r) => r.event === 'completed').length;
-    const dismissed = recentRecs.filter((r) => r.event === 'dismissed').length;
+    const recentRecs = state.recommendations.filter(r => Date.parse(r.at) >= cutoff && Date.parse(r.at) <= cutoff + days * 86400000);
+    const seenItems = new Set(), starts = new Set(), finishes = new Set(), sessions = new Map();
+    for (const rec of recentRecs) {
+      if (!rec.itemId) continue;
+      const key = JSON.stringify([rec.kind, rec.itemId]);
+      if (rec.event === 'shown') seenItems.add(key);
+      if (rec.event === 'accepted' && seenItems.has(key)) {
+        starts.add(key);
+        if (rec.sessionId) sessions.set(rec.sessionId, key);
+      }
+      if (rec.event === 'completed' && starts.has(key)) finishes.add(key);
+    }
+    const countDistinctEvent = (eventName) => {
+      const seen = new Set();
+      let anon = 0;
+      for (const r of recentRecs) {
+        if (r.event !== eventName) continue;
+        const id = typeof r.itemId === 'string' ? r.itemId.trim() : '';
+        if (id) seen.add(`${r.kind || ''}:${id}`);
+        else anon += 1;
+      }
+      return seen.size + anon;
+    };
+    const shown = countDistinctEvent('shown');
+    const accepted = countDistinctEvent('accepted');
+    const completed = countDistinctEvent('completed');
+    const dismissed = countDistinctEvent('dismissed');
 
     const recentInf = state.inferences.filter((i) => (Date.parse(i.at || '') || 0) >= cutoff);
     const latencies = recentInf.map((i) => i.latencyMs).sort((a, b) => a - b);
@@ -125,6 +298,9 @@ export function createEvalEngine({
       if (typeof GROWTH.loadQuests === 'function') {
         const q = GROWTH.loadQuests();
         const arts = (q.artifacts || []).filter((a) => a && (Date.parse(a.ts || '') || 0) >= cutoff);
+        for (const art of arts) {
+          if (art.status === 'verified' && art.trustTier !== 'self_report' && sessions.has(art.sessionId)) finishes.add(sessions.get(art.sessionId));
+        }
         totalArtifacts = arts.length;
         revokedCount = arts.filter((a) => a.status === 'revoked').length;
       }
@@ -158,8 +334,9 @@ export function createEvalEngine({
         accepted,
         completed,
         dismissed,
-        acceptanceRate: shown > 0 ? Math.round((accepted / shown) * 1000) / 1000 : null,
-        completionRate: accepted > 0 ? Math.round((completed / accepted) * 1000) / 1000 : null,
+        matched: { shown: seenItems.size, started: starts.size, finished: finishes.size },
+        acceptanceRate: seenItems.size ? Math.round(starts.size / seenItems.size * 1000) / 1000 : null,
+        completionRate: starts.size ? Math.round(finishes.size / starts.size * 1000) / 1000 : null,
       },
       safety: {
         totalArtifacts,
@@ -180,6 +357,48 @@ export function createEvalEngine({
     };
   }
 
+  function evaluateCandidatePolicy(targetPolicyFn, { minSamples = 3, clipWeight = 10, policyScope = 'action' } = {}) {
+    if (!EVOLUTION || typeof EVOLUTION.getSettledEpisodes !== 'function') {
+      throw new Error('EVOLUTION.getSettledEpisodes is required for offline policy evaluation');
+    }
+    // MRT logs the probability of assignment to the group, not the chosen
+    // Thompson arm. Keep the generic evaluator independent of this log schema.
+    const history = EVOLUTION.getSettledEpisodes();
+    const episodes = history.filter(eligibleMrt).map(({ contextKey, isControl, propensity, reward }) => ({
+      contextKey, isControl, propensity, reward,
+      armId: isControl ? 'silent_observe' : 'active_intervention',
+    }));
+    const controlCount = episodes.filter((ep) => ep.isControl).length;
+    const diagnostics = {
+      rewardVersion: REWARD_VERSION,
+      propensityScope: 'assignment_group',
+      estimand: 'randomized_assignment',
+      excludedCount: history.length - episodes.length,
+      controlCount,
+      treatmentCount: episodes.length - controlCount,
+    };
+    if (typeof targetPolicyFn !== 'function') throw new TypeError('targetPolicyFn must be a function');
+    // Never silently reinterpret an existing concrete-action policy as a group policy.
+    const groupPolicy = policyScope === 'assignment_group';
+    const report = evaluateOfflinePolicy(groupPolicy ? episodes : [], targetPolicyFn, { minSamples, clipWeight });
+    if (!groupPolicy) {
+      return {
+        ...report, ...diagnostics, reason: 'action_propensities_unavailable',
+        excludedCount: history.length,
+      };
+    }
+    const reason = episodes.length < minSamples ? 'too_few_eligible_samples'
+      : controlCount === 0 || controlCount === episodes.length ? 'missing_assignment_group'
+        : report.effectiveSampleSize === 0 ? 'no_target_support' : null;
+    if (reason) {
+      return {
+        ...report, ...diagnostics, status: 'insufficient_data', reason,
+        ipsEstimate: null, snipsEstimate: null, drEstimate: null, estimatedLift: null,
+      };
+    }
+    return { ...report, ...diagnostics };
+  }
+
   function reload() {
     state = loadState();
     return getEvalSummary();
@@ -187,8 +406,10 @@ export function createEvalEngine({
 
   return {
     recordRecommendationOutcome,
+    recordCompletedIfAccepted,
     recordInferenceLatency,
     getEvalSummary,
+    evaluateCandidatePolicy,
     reload,
     filePath,
   };

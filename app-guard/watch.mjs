@@ -13,6 +13,28 @@ export const WATCH_DEFAULT = {
   timeoutMs: 10000,
 };
 
+export function verifiedWatchSleepHours(watchSt, nowMs = Date.now()) {
+  if (!Number.isFinite(nowMs)) throw new TypeError('invalid watch clock');
+  if (!watchSt || typeof watchSt !== 'object' || !watchSt.latest || typeof watchSt.latest !== 'object') {
+    return null;
+  }
+  const latest = watchSt.latest;
+  if (latest.metrics && typeof latest.metrics === 'object') {
+    if (watchSt.enabled !== true) return null;
+    const meta = latest.metricMeta && latest.metricMeta.sleep;
+    const stamp = latest.metricTimes && latest.metricTimes.sleep;
+    if (!meta || meta.quality !== 'ok' || meta.stale !== false || meta.fromFallback !== false) return null;
+    if (typeof stamp !== 'string' || stamp !== meta.measuredAt || !(Date.parse(stamp) <= nowMs)) return null;
+    const raw = Number(latest.metrics.sleep && latest.metrics.sleep.hours);
+    return Number.isFinite(raw) && raw > 0 && raw <= 24 ? Math.round(raw * 10) / 10 : null;
+  }
+  if (latest.sleepHours !== undefined && latest.sleepHours !== null) {
+    const raw = Number(latest.sleepHours);
+    return Number.isFinite(raw) && raw > 0 && raw <= 24 ? Math.round(raw * 10) / 10 : null;
+  }
+  return null;
+}
+
 function signatureHeaders({ token, device, body }) {
   const timestamp = Math.floor(Date.now() / 1000);
   const nonce = randomUUID().replace(/-/g, '');
@@ -48,11 +70,12 @@ export function createWatchSync({
       return {
         lastCapturedAt: typeof raw.lastCapturedAt === 'string' ? raw.lastCapturedAt : '',
         lastSyncAt: Number(raw.lastSyncAt) || 0,
+        lanSyncedAt: Number(raw.lanSyncedAt) || 0,
         lastError: typeof raw.lastError === 'string' ? raw.lastError : '',
         snapshots: Array.isArray(raw.snapshots) ? raw.snapshots : [],
       };
     } catch {
-      return { lastCapturedAt: '', lastSyncAt: 0, lastError: '', snapshots: [] };
+      return { lastCapturedAt: '', lastSyncAt: 0, lanSyncedAt: 0, lastError: '', snapshots: [] };
     }
   }
 
@@ -95,7 +118,8 @@ export function createWatchSync({
     const base = relayBase(cfg);
     const token = loadPcToken();
     const device = String(cfg.device || '').trim();
-    if (!base || !token || !device) return { ok: false, msg: '手表同步未配置 relay 或 PC token' };
+    if (!base) return { ok: false, skipped: true, msg: '云端 Relay 未配置（可使用局域网同步）' };
+    if (!token || !device) return { ok: false, msg: '手表同步未配置 relay 或 PC token' };
 
     const currentNowMs = () => {
       const v = nowFn();
@@ -125,7 +149,7 @@ export function createWatchSync({
       const rows = Array.isArray(data.rows) ? data.rows : [];
       const map = new Map(state.snapshots.map((s) => [s.batchId, s]));
       for (const row of rows) {
-        if (row && row.batchId) map.set(row.batchId, row);
+        if (row?.batchId && (!row.device || row.device === device) && Date.parse(row.capturedAt) <= currentNowMs()) map.set(row.batchId, row);
       }
       const tsOf = (s) => {
         const ms = Date.parse(String((s && s.capturedAt) || ''));
@@ -145,7 +169,7 @@ export function createWatchSync({
       state.lastError = '';
       saveState();
       if (rows.length) log('WATCH-SYNC', device, `${rows.length} snapshots`);
-      return { ok: true, rows: rows.length, latest: merged[merged.length - 1] || null };
+      return { ok: true, rows: rows.length, latest: mergeLatest() };
     } catch (e) {
       state.lastError = e.message || String(e);
       state.lastSyncAt = currentNowMs();
@@ -207,7 +231,8 @@ export function createWatchSync({
     const stress = fresh('stress') ? Number(m.stress) : NaN;
     const hr = fresh('hr') ? Number(m.hr) : NaN;
 
-    const anyFresh = ['sleep', 'stress', 'hr', 'spo2', 'skinTempC'].some(fresh);
+    const mostRecent = ['sleep', 'stress', 'hr'].filter(fresh).map((k) => meta[k].measuredAt).sort().at(-1) || '';
+    const anyFresh = ['sleep', 'stress', 'hr'].some(fresh);
     if (!anyFresh) {
       return {
         code: 'unavailable',
@@ -215,7 +240,7 @@ export function createWatchSync({
         reason: '所有指标均超过有效新鲜度窗口',
         suggestion: '可点击同步刷新体征，不影响主线与奖励',
         confidence: 'stale',
-        updatedAt: latest.capturedAt || '',
+        updatedAt: '',
       };
     }
     if (Number.isFinite(sleepHours) && sleepHours < 6) {
@@ -225,7 +250,7 @@ export function createWatchSync({
         reason: `最近睡眠仅 ${sleepHours.toFixed(1)} 小时`,
         suggestion: '建议开启低耗模式：缩短单次专注时长，优先完成一个轻量主线并早点休息',
         confidence: 'high',
-        updatedAt: meta.sleep.measuredAt || latest.capturedAt || '',
+        updatedAt: meta.sleep.measuredAt,
       };
     }
     if (Number.isFinite(sleepScore) && sleepScore > 0 && sleepScore < 60) {
@@ -235,7 +260,7 @@ export function createWatchSync({
         reason: `睡眠评分偏低（${sleepScore}）`,
         suggestion: '建议优先推进低阻力任务，避免高强度透支',
         confidence: 'medium',
-        updatedAt: meta.sleep.measuredAt || latest.capturedAt || '',
+        updatedAt: meta.sleep.measuredAt,
       };
     }
     if (Number.isFinite(stress) && stress >= 60) {
@@ -245,7 +270,7 @@ export function createWatchSync({
         reason: `当前压力值 ${stress}`,
         suggestion: '建议先做 5 分钟放松或散步支线，再回到主线',
         confidence: 'medium',
-        updatedAt: meta.stress.measuredAt || latest.capturedAt || '',
+        updatedAt: meta.stress.measuredAt,
       };
     }
     if (Number.isFinite(hr) && hr >= 100) {
@@ -255,7 +280,7 @@ export function createWatchSync({
         reason: `当前心率 ${hr} bpm`,
         suggestion: '若非运动后，建议短暂休整后再继续专注',
         confidence: 'medium',
-        updatedAt: meta.hr.measuredAt || latest.capturedAt || '',
+        updatedAt: meta.hr.measuredAt,
       };
     }
     if (Number.isFinite(sleepHours) && sleepHours >= 7 && (!Number.isFinite(stress) || stress < 45)) {
@@ -265,7 +290,7 @@ export function createWatchSync({
         reason: `睡眠 ${sleepHours.toFixed(1)} 小时，压力平稳`,
         suggestion: '适合攻坚高价值主线任务',
         confidence: 'high',
-        updatedAt: latest.capturedAt || '',
+        updatedAt: meta.sleep.measuredAt,
       };
     }
     return {
@@ -274,7 +299,7 @@ export function createWatchSync({
       reason: '体征读数处于常规区间',
       suggestion: '按计划稳步推进主线',
       confidence: 'medium',
-      updatedAt: latest.capturedAt || '',
+      updatedAt: mostRecent,
     };
   }
 
@@ -284,7 +309,7 @@ export function createWatchSync({
     const meta = latest.metricMeta || {};
     const fresh = (k) => !meta[k] ? true : (meta[k].quality === 'ok' && !meta[k].stale);
     const hasMeta = Object.keys(meta).length > 0;
-    if (hasMeta && !['sleep', 'stress', 'hr', 'spo2', 'skinTempC'].some((k) => meta[k] && meta[k].quality === 'ok' && !meta[k].stale)) {
+    if (hasMeta && !['sleep', 'stress', 'hr'].some((k) => meta[k] && meta[k].quality === 'ok' && !meta[k].stale)) {
       return '体征已过期';
     }
     const sleepHours = fresh('sleep') ? Number(m.sleep && m.sleep.hours) : NaN;
@@ -298,85 +323,153 @@ export function createWatchSync({
     return '状态平稳';
   }
 
+  function measuredTime(row, key, device, nowMs) {
+    const raw = row.metricTimes?.[key];
+    const captured = Date.parse(row.capturedAt);
+    return device && row.device === device && Number.isSafeInteger(raw)
+      && raw >= 946684800000 && raw <= captured && captured <= nowMs;
+  }
+
   function status() {
     const cfg = watchCfg();
     const latest = mergeLatest();
     const hostVitalState = buildVitalState(latest);
+    const device = String(cfg.device || "").trim();
+    const nowMs = Number(nowFn());
     return {
       ok: true,
       enabled: !!cfg.enabled,
+      sourceConfigured: !!(String(cfg.device || '').trim() && (relayBase(cfg) || state.lanSyncedAt > 0)),
       device: cfg.device || '',
       lastSyncAt: state.lastSyncAt,
+      lanSyncedAt: state.lanSyncedAt || 0,
       lastError: state.lastError,
       count: state.snapshots.length,
+      heartTrend: [...new Map(state.snapshots
+        .filter(row => metricValid('hr', row.metrics?.hr) && measuredTime(row, 'hr', device, nowMs))
+        .map(row => [row.metricTimes.hr, row.metrics.hr]))].sort(([a],[b]) => a-b).slice(-8),
       latest,
       studyState: studyState(latest),
       hostVitalState,
     };
   }
 
-  function mergeLatest() {
-    const n = state.snapshots.length;
-    if (!n) return null;
-    const nowMs = nowFn();
-    const latest = state.snapshots[n - 1];
-    const metrics = {};
-    const metricMeta = {};
+  function ingestSnapshot(packet) {
+    if (!packet || typeof packet !== 'object' || Array.isArray(packet)) {
+      throw new TypeError('watch snapshot must be an object');
+    }
+    if (!packet.metrics || typeof packet.metrics !== 'object' || Array.isArray(packet.metrics)) {
+      throw new TypeError('watch snapshot metrics must be an object');
+    }
+    const cfg = watchCfg();
+    const nowRaw = nowFn();
+    const now = nowRaw instanceof Date ? nowRaw.getTime() : Number(nowRaw);
+    if (!Number.isFinite(now)) throw new TypeError('invalid watch clock');
 
-    for (const key of ['hr', 'spo2', 'stress', 'skinTempC', 'sleep', 'bp']) {
-      let foundVal = null;
-      let measuredAt = '';
-      let fromFallback = false;
+    const rawCapturedAt = typeof packet.capturedAt === 'string' ? packet.capturedAt.trim() : '';
+    const captureMs = Date.parse(rawCapturedAt);
+    if (!rawCapturedAt || !Number.isFinite(captureMs)) {
+      throw new TypeError('watch snapshot capturedAt must be a valid ISO timestamp');
+    }
+    if (captureMs > now + 60_000) {
+      throw new RangeError('watch snapshot capturedAt cannot be in the future');
+    }
+    const device = String(packet.device || cfg.device || '').trim();
+    if (!device) throw new TypeError('watch snapshot device is required');
+    const configuredDevice = String(cfg.device || '').trim();
+    if (configuredDevice && device !== configuredDevice) {
+      throw new RangeError('watch snapshot device does not match configured watch device');
+    }
 
-      const curVal = latest.metrics && latest.metrics[key];
-      if (metricValid(key, curVal)) {
-        foundVal = curVal;
-        measuredAt = String(
-          (latest.metricTimes && latest.metricTimes[key])
-          || latest.capturedAt
-          || ''
-        );
-      } else {
-        for (let i = n - 2; i >= 0; i--) {
-          const snap = state.snapshots[i];
-          const v = snap.metrics && snap.metrics[key];
-          if (metricValid(key, v)) {
-            foundVal = v;
-            measuredAt = String(
-              (snap.metricTimes && snap.metricTimes[key])
-              || snap.capturedAt
-              || ''
-            );
-            fromFallback = true;
-            break;
-          }
+    const batchId = String(packet.batchId || '').trim() || randomUUID();
+    const metricTimes = {};
+    if (packet.metricTimes && typeof packet.metricTimes === 'object' && !Array.isArray(packet.metricTimes)) {
+      for (const [k, v] of Object.entries(packet.metricTimes)) {
+        const ms = typeof v === 'number' ? v : (typeof v === 'string' ? Date.parse(v) : NaN);
+        if (Number.isSafeInteger(ms) && ms >= 946684800000 && ms <= captureMs) {
+          metricTimes[k] = ms;
         }
       }
-
-      if (foundVal != null) {
-        metrics[key] = foundVal;
-        const tsMs = Date.parse(measuredAt);
-        const ageMin = Number.isFinite(tsMs) ? Math.max(0, Math.round((nowMs - tsMs) / 60000)) : null;
-        const limit = STALE_MIN[key] || 180;
-        metricMeta[key] = {
-          measuredAt,
-          fromFallback,
-          ageMin,
-          stale: ageMin != null ? ageMin > limit : false,
-          quality: 'ok',
-        };
-      } else {
-        metricMeta[key] = {
-          measuredAt: '',
-          fromFallback: false,
-          ageMin: null,
-          stale: true,
-          quality: key === 'bp' ? 'unsupported' : 'missing',
-        };
-      }
     }
-    return { ...latest, metrics, metricMeta };
+    const row = {
+      device,
+      batchId,
+      capturedAt: new Date(captureMs).toISOString(),
+      receivedAt: new Date(now).toISOString(),
+      transport: 'lan',
+      metrics: packet.metrics,
+      ...(Object.keys(metricTimes).length ? { metricTimes } : {}),
+      ...(packet.metricMeta && typeof packet.metricMeta === 'object' && !Array.isArray(packet.metricMeta) ? { metricMeta: packet.metricMeta } : {}),
+      ...(packet.quota && typeof packet.quota === 'object' && !Array.isArray(packet.quota) ? { quota: packet.quota } : {}),
+    };
+
+    const map = new Map(state.snapshots.map((s) => [s.batchId, s]));
+    map.set(batchId, row);
+    const tsOf = (s) => {
+      const ms = Date.parse(String((s && s.capturedAt) || ''));
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    const cutoffMs = now - 14 * 86400_000;
+    const merged = [...map.values()]
+      .filter((s) => tsOf(s) >= cutoffMs)
+      .sort((a, b) => tsOf(a) - tsOf(b))
+      .slice(-160);
+    state.snapshots = merged;
+    const newest = merged.length ? String(merged[merged.length - 1].capturedAt || '') : '';
+    if (newest && (!state.lastCapturedAt || (Date.parse(newest) || 0) > (Date.parse(state.lastCapturedAt) || 0))) {
+      state.lastCapturedAt = newest;
+    }
+    state.lastSyncAt = now;
+    state.lanSyncedAt = now;
+    state.lastError = '';
+    saveState();
+    log('WATCH-LAN-SYNC', device, `batch=${batchId}`);
+    return { ok: true, accepted: 1, batchId, latest: mergeLatest() };
   }
 
-  return { sync, status };
+  function mergeLatest() {
+    const device = String(watchCfg().device || '').trim();
+    const snapshots = state.snapshots.filter((row) => row && (!row.device || row.device === device));
+    if (!snapshots.length) return null;
+    const nowMs = Number(nowFn());
+    const latest = snapshots.at(-1);
+    const metrics = {};
+    const metricTimes = {};
+    const metricMeta = {};
+
+    for (const key of Object.keys(STALE_MIN)) {
+      // Match value, measurement time and metadata to one packet. A newer
+      // reading without its own timestamp must not inherit an older timestamp.
+      const owner = snapshots.findLast((row) => metricValid(key, row.metrics?.[key]));
+      if (!owner) {
+        metricMeta[key] = {
+          measuredAt: '', fromFallback: false, ageMin: null, stale: true,
+          quality: key === 'bp' ? 'unsupported' : 'missing',
+        };
+        continue;
+      }
+      metrics[key] = owner.metrics[key];
+      const raw = owner.metricTimes?.[key];
+      const measured = measuredTime(owner, key, device, nowMs);
+      const measuredAt = measured ? new Date(raw).toISOString() : '';
+      if (measured) metricTimes[key] = measuredAt;
+      const info = owner.metricMeta?.[key];
+      metricMeta[key] = {
+        measuredAt,
+        fromFallback: owner !== latest,
+        ageMin: measured ? Math.round((nowMs - raw) / 60000) : null,
+        stale: !measured || nowMs - raw > STALE_MIN[key] * 60000,
+        quality: measured ? 'ok' : 'unverified',
+      };
+      for (const field of ['unit', 'source']) {
+        const label = info?.[field];
+        if (measured && typeof label === 'string' && /^[A-Za-z0-9._:/%\u00b0-]{1,48}$/.test(label)) {
+          metricMeta[key][field] = label;
+        }
+      }
+    }
+    return { ...latest, metrics, metricTimes, metricMeta };
+  }
+
+  return { sync, ingestSnapshot, status };
 }

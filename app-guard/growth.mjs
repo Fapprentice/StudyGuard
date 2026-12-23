@@ -7,7 +7,7 @@
 //   4. 全部持久化使用原子写入（tmp + rename），不强依赖外部 AI。
 
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   latestMtimeOfTarget,
@@ -37,6 +37,7 @@ import {
   fsrsRetention,
   fsrsNextState,
   fsrs7Retention,
+  SHADOW_PREDICTOR_VERSION,
   evaluateFsrsShadow,
   cosineSimilarity,
   fuseHybridRanking,
@@ -127,6 +128,72 @@ function atomicWriteJson(file, data) {
   renameSync(tmp, file);
 }
 
+// Only a unique match may attach passive work to a task. Never persist a
+// guessed link or reorder the user's task list to make a recommendation.
+export function focusTarget(main, contextUrl, contextLabel) {
+  if (!Array.isArray(main) || typeof contextUrl !== 'string' || typeof contextLabel !== 'string') {
+    throw new TypeError('invalid focus context');
+  }
+  const candidates = main.filter(q => !q.doneToday && (!q.status || q.status === 'active'));
+  const active = candidates.length > 1 ? candidates.filter(q => q.id !== 'main_default_1') : candidates;
+  const exact = active.filter(q => contextUrl && q.resumeTarget === contextUrl);
+  if (exact.length) return exact.length === 1 ? { task: exact[0], basis: 'url' } : null;
+  const label = contextLabel.trim().toLowerCase();
+  const matches = active.filter(q => {
+    const title = q.title.trim().toLowerCase();
+    return title.length >= 4 && label.includes(title) && !(contextUrl && /^https?:\/\//i.test(q.resumeTarget));
+  });
+  if (matches.length === 1) return { task: matches[0], basis: 'title' };
+  if (active.length === 1 && !(contextUrl && /^https?:\/\//i.test(active[0].resumeTarget))) {
+    return { task: active[0], basis: 'only' };
+  }
+  return null;
+}
+
+export function deviceSession(session, nowMs) {
+  if (!Number.isFinite(nowMs)) throw new TypeError('invalid session clock');
+  if (!session) return null;
+  const { questId, title, startedAt, endAt, estMin } = session;
+  if (!questId || !title || !(Date.parse(startedAt) <= nowMs && nowMs < Date.parse(endAt))) return null;
+  return { running: true, questId, title, startedAt, endAt, estMin };
+}
+
+export function deviceTask(q, project, page, nowMs) {
+  const activeSession = deviceSession(q.activeSession, nowMs);
+  const target = focusTarget(q.main, page?.url ?? '', page?.title ?? '');
+  const resume = !activeSession && (!target || target.basis === 'only') && project?.nextConcreteStep;
+  const main = q.main.filter(t => !t.doneToday && (!t.status || t.status === 'active'));
+  const task = activeSession || target?.task || main.find(t => t.id !== 'main_default_1') || main[0];
+  const context = resume || !task ? project : null;
+  const title = context?.title || task?.title || '';
+  return {
+    title, activeSession,
+    projectId: context?.projectId || '',
+    milestoneTitle: context?.milestoneTitle || '',
+    milestoneProgress: context?.milestoneProgress || '',
+    lastProgress: context?.lastProgress || '',
+    currentBlocker: context?.currentBlocker || '',
+    nextConcreteStep: context?.nextConcreteStep || title,
+    todayQuests: [...q.main, ...q.daily].slice(0, 6).map(({ id, title, estMin, status, doneToday }) => ({
+      id, title, estMin, done: !!doneToday || status === 'done' || status === 'verified',
+    })),
+  };
+}
+
+export function readyForAutoFocus(valid, nowMs) {
+  if (!Number.isSafeInteger(nowMs) || !Array.isArray(valid.minutes) || !Number.isFinite(valid.sessionSec)) {
+    throw new TypeError('invalid focus samples');
+  }
+  if (valid.resting || valid.sessionSec < 300) return false;
+  const end = Math.floor(nowMs / 60_000);
+  const recent = valid.minutes.filter(row => row.m >= end - 6 && row.m < end && row.ok);
+  if (recent.some(row => !Number.isInteger(row.validSec) || row.validSec < 0)) {
+    throw new TypeError('invalid focus seconds');
+  }
+  return recent.some(row => row.m === end - 1) &&
+    recent.reduce((sum, row) => sum + row.validSec, 0) >= 300;
+}
+
 export function createGrowthEngine({
   dataDir,
   nowFn = () => new Date(),
@@ -136,7 +203,23 @@ export function createGrowthEngine({
   const profilePath = path.join(dataDir, 'profile.json');
   const questsPath = path.join(dataDir, 'quests.json');
 
+  // Resolve the deadline before every consumer reads the shared autopilot switch.
+  // This also covers a restart or sleep that spans the scheduled resume time.
   function loadProfile() {
+    const profile = readStoredProfile();
+    const rules = profile.rules;
+    if (!Object.hasOwn(rules, 'autopilotResumeAt')) return profile;
+    if (rules.autopilot !== false || !Number.isSafeInteger(rules.autopilotResumeAt) ||
+        rules.autopilotResumeAt <= 0 || rules.autopilotResumeAt > 8640000000000000) {
+      throw new TypeError('自动托管暂停状态无效');
+    }
+    if (nowFn().getTime() < rules.autopilotResumeAt) return profile;
+    delete rules.autopilotResumeAt;
+    rules.autopilot = true;
+    return saveProfile(profile);
+  }
+
+  function readStoredProfile() {
     try {
       const raw = JSON.parse(readFileSync(profilePath, 'utf8'));
       const style = (raw.persona && PERSONA_PRESETS[raw.persona.style]) ? raw.persona.style : DEFAULT_PROFILE.persona.style;
@@ -228,6 +311,10 @@ export function createGrowthEngine({
         recallReviewLogs: Array.isArray(raw.recallReviewLogs) ? raw.recallReviewLogs.slice(-1000) : [],
         lastRecallDate: String(raw.lastRecallDate || ''),
         lastNeuralResetDate: String(raw.lastNeuralResetDate || ''),
+        quickRechargeDate: String(raw.quickRechargeDate || today),
+        quickRechargeCount: String(raw.quickRechargeDate || '') === today
+          ? Math.max(0, Math.floor(Number(raw.quickRechargeCount) || 0))
+          : 0,
         autoSettledDate: String(raw.autoSettledDate || today),
         autoSettledValidSec: Math.max(0, Number(raw.autoSettledValidSec) || 0),
         autoSettledSeq: raw.autoSettledSeq === undefined
@@ -268,7 +355,8 @@ export function createGrowthEngine({
       }
       return q;
     } catch (error) {
-      if (error.code === 'INVALID_TRIAL_MATCHES') throw error;
+      // Only a missing file is a new profile. Never replace unreadable or corrupt data.
+      if (error.code !== 'ENOENT') throw error;
       const q = defaultQuests(today);
       try { atomicWriteJson(questsPath, q); } catch (e) { log('QUESTS-INIT', '', e.message); }
       return q;
@@ -353,16 +441,21 @@ export function createGrowthEngine({
     return { dormant: false, daysIdle, message: '' };
   }
 
-  function addShopItem({ title = '', costCoins = 60, note = '' } = {}) {
+  function addShopItem({ title = '', costCoins = 60, note = '', grantMinutes = 0 } = {}) {
     const cleanTitle = String(title || '').trim();
     if (!cleanTitle) return { ok: false, error: '请输入奖励名称' };
     const cost = Math.max(5, Math.min(5000, Math.round(Number(costCoins) || 60)));
+    const rawGrant = grantMinutes === undefined || grantMinutes === null || grantMinutes === '' ? 0 : Number(grantMinutes);
+    if (!Number.isFinite(rawGrant) || !Number.isInteger(rawGrant) || rawGrant < 0 || rawGrant > 180) {
+      throw new RangeError('grantMinutes must be an integer between 0 and 180');
+    }
     const q = loadQuests();
     if (!Array.isArray(q.shop)) q.shop = [];
     const item = {
       id: 'shop_' + randomUUID().replace(/-/g, '').slice(0, 8),
       title: cleanTitle.slice(0, 60),
       costCoins: cost,
+      ...(rawGrant > 0 ? { grantMinutes: rawGrant } : {}),
       note: String(note || '').trim().slice(0, 80),
       createdAt: nowFn().toISOString(),
     };
@@ -392,20 +485,129 @@ export function createGrowthEngine({
     }
     p.coins = curCoins - cost;
     saveProfile(p);
+    const grantMinutes = Math.max(0, Math.min(180, Math.round(Number(item.grantMinutes) || 0)));
     const entry = {
       id: 'rdm_' + randomUUID().replace(/-/g, '').slice(0, 8),
       itemId: item.id,
       title: item.title,
       costCoins: cost,
+      ...(grantMinutes > 0 ? { grantMinutes } : {}),
       note: item.note || '',
       ts: nowFn().toISOString(),
     };
     if (!Array.isArray(q.shopLog)) q.shopLog = [];
     q.shopLog.unshift(entry);
-    pushFeed(q, p, `已兑换现实奖励「${item.title}」（-${cost} 成长币，余额 ${p.coins} 币），去安心享受吧！`, 'reward');
-    recordChronicle(q, `兑换现实奖励：${item.title}`, `消耗 ${cost} 成长币，真实努力换来的无罪恶感奖赏`, 'reward');
+    pushFeed(
+      q,
+      p,
+      `已兑换现实奖励「${item.title}」（-${cost} 成长币${grantMinutes > 0 ? ` · +${grantMinutes} 分自由额度` : ''}，余额 ${p.coins} 币），去安心享受吧！`,
+      'reward',
+    );
+    recordChronicle(q, `兑换现实奖励：${item.title}`, `消耗 ${cost} 成长币${grantMinutes > 0 ? `，立刻到账 +${grantMinutes} 分钟自由额度` : '，真实努力换来的无罪恶感奖赏'}`, 'reward');
     saveQuests(q);
-    return { ok: true, item, entry, coins: p.coins };
+    return { ok: true, item, entry, coins: p.coins, grantMinutes };
+  }
+
+  function quickRecharge({ kind = '', artifactId = '', remembered = true, rating = null, title = '', answer = '', gradeFn = null } = {}) {
+    if (kind !== 'recall' && kind !== 'feynman') {
+      throw new TypeError('quickRecharge kind must be "recall" or "feynman"');
+    }
+    const DAILY_LIMIT = 3;
+    const now = nowFn();
+    const today = ymd(now);
+    const q0 = loadQuests();
+    const usedToday = q0.quickRechargeDate === today ? Math.max(0, Number(q0.quickRechargeCount) || 0) : 0;
+    if (usedToday >= DAILY_LIMIT) {
+      return {
+        ok: false,
+        code: 'DAILY_LIMIT_REACHED',
+        error: `今日 2 分钟速充次数已用完（每日最多 ${DAILY_LIMIT} 次），继续专注可继续按比例兑换额度`,
+        remainingToday: 0,
+      };
+    }
+
+    if (kind === 'recall') {
+      const cleanId = String(artifactId || '').trim();
+      if (!cleanId) throw new TypeError('artifactId is required for recall quickRecharge');
+      const rec = completeRecall(cleanId, { remembered: remembered !== false, rating, allowMultiple: true });
+      if (!rec || !rec.ok) return { ok: false, error: (rec && rec.error) || '复习卡片不存在' };
+      if (rec.alreadyDone) {
+        return { ok: false, error: '这张卡片今日已复习过多次，换一张或去专注 10 分钟吧', remainingToday: DAILY_LIMIT - usedToday };
+      }
+      const q = loadQuests();
+      const nextCount = (q.quickRechargeDate === today ? Number(q.quickRechargeCount) || 0 : 0) + 1;
+      q.quickRechargeDate = today;
+      q.quickRechargeCount = nextCount;
+      const effRating = rating != null ? Number(rating) : (remembered !== false ? 3 : 1);
+      const rewardMin = effRating >= 3 ? 10 : 5;
+      const p = loadProfile();
+      pushFeed(q, p, `⚡ 2 分钟速充完成（复习卡片）：+${rewardMin} 分钟自由额度已到账`, 'reward');
+      saveQuests(q);
+      return {
+        ok: true,
+        kind: 'recall',
+        rewardMin,
+        rewardExp: Number(rec.rewardExp) || 0,
+        remainingToday: Math.max(0, DAILY_LIMIT - nextCount),
+        eventId: `quick_recall:${today}:${cleanId}:${nextCount}`,
+        recall: rec,
+      };
+    }
+
+    const cleanAnswer = String(answer || '').trim();
+    const cleanTitle = String(title || '').trim() || '今日关键收获';
+    if (!isSubstantiveNote(cleanAnswer, 10)) {
+      return {
+        ok: false,
+        error: '请用自己的话写满至少 10 个有效字，就能立刻到账 +12 分钟自由额度',
+        remainingToday: DAILY_LIMIT - usedToday,
+      };
+    }
+    if (typeof gradeFn !== 'function') {
+      throw new TypeError('gradeFn is required for feynman quickRecharge');
+    }
+    const grade = gradeFn({ title: cleanTitle, note: cleanTitle, userAnswer: cleanAnswer });
+    const score = Number(grade && grade.score) || 0;
+    const acceptedFeynman = Boolean(
+      grade
+      && grade.ok
+      && (
+        grade.passed
+        || (score >= 38 && isSubstantiveNote(cleanAnswer, 16))
+        || (score >= 24 && isSubstantiveNote(cleanAnswer, 24))
+      ),
+    );
+    if (!acceptedFeynman) {
+      return {
+        ok: false,
+        error: (grade && (grade.feedback || grade.error)) || '表述还不够具体，再补一句“为什么/怎么用”就能立刻通过',
+        remainingToday: DAILY_LIMIT - usedToday,
+      };
+    }
+    const q = loadQuests();
+    const p = loadProfile();
+    const nextCount = (q.quickRechargeDate === today ? Number(q.quickRechargeCount) || 0 : 0) + 1;
+    q.quickRechargeDate = today;
+    q.quickRechargeCount = nextCount;
+    const rewardExp = 20;
+    const rewardCoins = 10;
+    const rewardMin = 12;
+    addAttributeExp('output', rewardExp, `2分钟费曼速充：${cleanTitle}`, q);
+    const coins = addCoins(rewardCoins);
+    pushFeed(q, p, `⚡ 2 分钟费曼速充通过「${cleanTitle.slice(0, 24)}」：+${rewardMin} 分钟自由额度 · +${rewardExp} EXP · +${rewardCoins} 币`, 'reward');
+    saveQuests(q);
+    const ansHash = createHash('sha256').update(`${today}|${cleanTitle}|${cleanAnswer}`).digest('hex').slice(0, 12);
+    return {
+      ok: true,
+      kind: 'feynman',
+      rewardMin,
+      rewardExp,
+      rewardCoins,
+      coins,
+      remainingToday: Math.max(0, DAILY_LIMIT - nextCount),
+      eventId: `quick_feynman:${today}:${ansHash}:${nextCount}`,
+      feedback: grade.feedback || '表述清晰，速充额度已到账！',
+    };
   }
 
   // 跨界顿悟结算：宿主写下连接两个未关联概念的实质洞察（>= 12 字），永久焊入知识星图并奖励 +45 EXP / +25 成长币
@@ -525,8 +727,27 @@ export function createGrowthEngine({
         };
       });
     }
+    if (Object.hasOwn(patch, 'pauseAutopilotMin')) {
+      if (patch.pauseAutopilotMin !== 30 || Object.hasOwn(patch, 'rules')) {
+        throw new TypeError('暂停托管须单独指定 30 分钟');
+      }
+      if (p.rules.autopilot !== true) throw new Error('仅可暂停运行中的自动托管');
+      p.rules = { ...p.rules, autopilot: false, autopilotResumeAt: nowFn().getTime() + patch.pauseAutopilotMin * 60000 };
+    }
     if (patch.rules && typeof patch.rules === 'object') {
-      p.rules = { ...p.rules, ...patch.rules };
+      const changes = patch.rules;
+      if (Object.hasOwn(changes, 'autopilot') && typeof changes.autopilot !== 'boolean') {
+        throw new TypeError('自动托管开关必须是布尔值');
+      }
+      if (Object.hasOwn(changes, 'autopilotResumeAt') &&
+          (!Object.hasOwn(p.rules, 'autopilotResumeAt') || changes.autopilotResumeAt !== p.rules.autopilotResumeAt)) {
+        throw new TypeError('不可直接设置自动托管恢复时间');
+      }
+      p.rules = { ...p.rules, ...changes };
+      // An explicit toggle cancels the timer. Existing full-rule updates echo the deadline.
+      if (changes.autopilot === true || (changes.autopilot === false && !Object.hasOwn(changes, 'autopilotResumeAt'))) {
+        delete p.rules.autopilotResumeAt;
+      }
     }
     if (patch.sensors && typeof patch.sensors === 'object') {
       p.sensors = { ...p.sensors, ...patch.sensors };
@@ -776,7 +997,7 @@ export function createGrowthEngine({
     let matchIdx = -1;
     for (let i = valid.length - 1; i >= 0; i -= 1) {
       const entry = valid[i];
-      if (entry.questId === qid && entry.token === tok) {
+      if (!entry.usedAt && entry.questId === qid && entry.token === tok) {
         matchIdx = i;
         break;
       }
@@ -794,9 +1015,27 @@ export function createGrowthEngine({
     return true;
   }
 
-  function startSession(questId, { validSec = 0, durationMin, source = 'user' } = {}) {
+  function startSession(questId, { validSec = 0, durationMin, source = 'user', decisionCheck, decisionClaimId } = {}) {
     if (source !== 'user' && source !== 'automatic') throw new TypeError('invalid session source');
-    const q = loadQuests();
+    // Never repair or replace missing data on the protected execution path.
+    const guarded = decisionCheck !== undefined || decisionClaimId !== undefined;
+    if (guarded && (typeof decisionCheck !== 'function' || durationMin !== 5 || source !== 'user'
+      || typeof decisionClaimId !== 'string' || !/^[a-f0-9]{32}$/.test(decisionClaimId))) {
+      return { ok: false, error: 'decision_unavailable' };
+    }
+    const before = guarded ? readFileSync(questsPath, 'utf8') : null;
+    const q = guarded ? JSON.parse(before) : loadQuests();
+    if (source === 'automatic' && (q.activeSession || loadProfile().rules.autopilot === false ||
+        q.sessionStarts.some(row => Date.parse(row.startedAt) > nowFn().getTime() - 3600_000))) {
+      return { ok: false, error: 'automatic_focus_blocked' };
+    }
+    if (q.activeSession && !guarded) return { ok: false, error: 'active_session' };
+    const decisionClaimHash = guarded ? createHash('sha256').update(decisionClaimId).digest('hex') : null;
+    if (guarded && (q.activeSession || (q.sessionStarts !== undefined && (!Array.isArray(q.sessionStarts)
+      || q.sessionStarts.some(row => !Number.isFinite(Date.parse(row?.startedAt))
+        || row.decisionClaimHash === decisionClaimHash))) || decisionCheck(q) !== true)) {
+      return { ok: false, error: 'decision_unavailable' };
+    }
     const hit = findQuest(q, questId);
     if (!hit) return { ok: false, error: 'quest not found' };
     const { item } = hit;
@@ -816,21 +1055,38 @@ export function createGrowthEngine({
       endAt: new Date(now.getTime() + estMin * 60_000).toISOString(),
       startValidSec: Math.max(0, Math.round(Number(validSec) || 0)),
       startResumeTarget: String(item.resumeTarget || '').trim(),
-      startFileMtimeMs: latestMtimeOfTarget(item.resumeTarget),
+      ...(source === 'automatic' ? { automatic: true } : {}),
+      startFileMtimeMs: guarded ? 0 : latestMtimeOfTarget(item.resumeTarget),
+      ...(guarded ? { decisionTimerOnly: true } : {}),
     };
     const cutoff = now.getTime() - 14 * 86_400_000;
+    if (guarded && q.sessionStarts === undefined) q.sessionStarts = [];
     q.sessionStarts = q.sessionStarts.filter((entry) => Date.parse(entry.startedAt) >= cutoff);
-    q.sessionStarts.push({ sessionId: session.sessionId, startedAt: session.startedAt, source });
+    // Only the private start record carries the digest. It survives a stop or
+    // expiry and is committed by the same atomic JSON rename as activeSession.
+    q.sessionStarts.push({
+      sessionId: session.sessionId, startedAt: session.startedAt, source,
+      ...(guarded ? { decisionClaimHash, decisionTimerOnly: true, estMin } : {}),
+    });
     q.activeSession = session;
+    if (guarded && readFileSync(questsPath, 'utf8') !== before) {
+      return { ok: false, error: 'decision_unavailable' };
+    }
     saveQuests(q);
     return { ok: true, session };
   }
 
-  function clearSession() {
+  function clearSession(expectedId) {
     const q = loadQuests();
+    if (expectedId !== undefined && (!expectedId || q.activeSession?.sessionId !== expectedId)) {
+      return { ok: false, error: 'session_mismatch' };
+    }
+    const timerOnly = q.activeSession?.decisionTimerOnly === true;
+    const started = q.sessionStarts.find(entry => entry.sessionId === q.activeSession?.sessionId);
+    if (started && !timerOnly) started.stoppedAt = nowFn().toISOString();
     q.activeSession = null;
     saveQuests(q);
-    return { ok: true };
+    return timerOnly ? { ok: true, decisionTimerOnly: true } : { ok: true };
   }
 
   function settleSession(opts = {}) {
@@ -854,9 +1110,11 @@ export function createGrowthEngine({
     if (opts && opts.questId && String(opts.questId) !== active.questId) {
       return { ok: false, error: 'quest_mismatch' };
     }
+    if (active.decisionTimerOnly) return { ok: false, error: 'timer_only' };
     const effectiveSessionId = active.sessionId || sid;
     // 严格隔离客户端伪造证据：实测学习时长、文件变更与奖励倍率一律由服务端观测决定
     const r = completeQuest(active.questId, {
+      sessionId: effectiveSessionId,
       evidenceType: opts.evidenceType,
       note: opts.note,
       resumeTarget: opts.resumeTarget,
@@ -865,6 +1123,7 @@ export function createGrowthEngine({
       watchSleepHours: opts.watchSleepHours,
       remainMin: opts.remainMin,
       feynmanPassed: opts.feynmanPassed === true,
+      feynmanToken: opts.feynmanToken,
     });
     if (!r.ok) return r;
     const q2 = loadQuests();
@@ -898,6 +1157,10 @@ export function createGrowthEngine({
         remainSec: Number.isFinite(endMs) ? Math.max(0, Math.ceil((endMs - nowMs) / 1000)) : 0,
       };
     }
+    if (active.decisionTimerOnly) {
+      const stopped = clearSession(active.sessionId);
+      return { ...stopped, settled: false, reason: 'timer_only' };
+    }
     const r = settleSession({
       sessionId: active.sessionId,
       questId: active.questId,
@@ -909,17 +1172,47 @@ export function createGrowthEngine({
     return { ...r, settled: Boolean(r.ok && !r.alreadySettled) };
   }
 
-  function deleteQuest(id) {
+  let deletedQuest;
+  function restoreQuest(token) {
+    if (!deletedQuest || token !== deletedQuest.token || nowFn().getTime() >= deletedQuest.expires) {
+      return {ok:false,error:'撤销已过期'};
+    }
+    const {item,bucket,index} = deletedQuest;
     const q = loadQuests();
-    let removed = false;
+    if (findQuest(q,item.id)) return {ok:false,error:'任务已经存在'};
+    q[bucket].splice(index,0,item);
+    saveQuests(q);
+    deletedQuest = undefined;
+    return {ok:true};
+  }
+
+  function reorderMain(ids) {
+    const q = loadQuests();
+    const items = new Map(q.main.map(m => [m.id,m]));
+    if (!Array.isArray(ids) || ids.length !== q.main.length || new Set(ids).size !== ids.length ||
+        !ids.every(id => items.has(id))) return {ok:false,error:'任务列表已改变，请刷新后再排序'};
+    q.main = ids.map(id => items.get(id));
+    saveQuests(q);
+    return {ok:true};
+  }
+
+  function deleteQuest(id, allowUndo = false) {
+    const q = loadQuests();
+    let removed;
     for (const bucket of ['main', 'daily', 'events']) {
-      const before = q[bucket].length;
-      q[bucket] = q[bucket].filter((x) => x.id !== id);
-      if (q[bucket].length !== before) removed = true;
+      const index = q[bucket].findIndex(x => x.id === id);
+      if (index !== -1) {
+        const [item] = q[bucket].splice(index,1);
+        removed = {bucket,index,item};
+      }
     }
     if (!removed) return { ok: false, error: 'quest not found' };
     if (q.activeSession && q.activeSession.questId === id) q.activeSession = null;
     saveQuests(q);
+    if (allowUndo) {
+      deletedQuest = {...removed,token:randomUUID(),expires:nowFn().getTime()+30000};
+      return {ok:true,undoToken:deletedQuest.token};
+    }
     return { ok: true };
   }
 
@@ -944,6 +1237,19 @@ export function createGrowthEngine({
       return { ok: true, alreadyDone: true, item, rewardMin: 0, rewardExp: 0 };
     }
 
+    if (opts.feynmanToken !== undefined && opts.feynmanToken !== '') {
+      const pass = q.verifiedFeynmanPasses.find(entry => entry.questId === id && entry.token === opts.feynmanToken);
+      if (!pass || !(pass.expiresAtMs > nowFn().getTime()) || typeof opts.feynmanToken !== 'string') {
+        return { ok: false, error: 'invalid_feynman_token' };
+      }
+      if (pass.usedAt) {
+        if (opts.sessionId) return { ok:false, error:'feynman_token_used' };
+        return { ok:true, alreadyDone:true, rewardMin:0, rewardExp:0 };
+      }
+      // Commit the one-time claim in the same quests write as the artifact.
+      pass.usedAt = nowFn().toISOString();
+      opts = { ...opts, feynmanPassed: true };
+    }
     const evidenceType = ['process', 'artifact', 'check'].includes(opts.evidenceType) ? opts.evidenceType : 'process';
     const note = String(opts.note || '').trim();
     const resumeTarget = opts.resumeTarget != null ? String(opts.resumeTarget).trim() : item.resumeTarget;
@@ -1115,6 +1421,12 @@ export function createGrowthEngine({
       estMin: Math.max(0, Math.round(Number(item.estMin) || 0)),
       durationMin: autoDurationMin,
       status: pendingReview ? 'pending_review' : 'verified',
+      ...(!pendingReview && ev.trustTier !== 'self_report' ? {
+        memoryStability: 2,
+        memoryDifficulty: 5,
+        recallCount: 0,
+        nextRecallAt: new Date(nowMs + 86_400_000).toISOString(),
+      } : {}),
       rewardMin,
       rewardExp,
       rewardCoins,
@@ -1147,6 +1459,12 @@ export function createGrowthEngine({
       q.autoSettledValidSec = Math.min(curSec, alreadyAccountedValidSec + Math.floor(sessionValidSec));
     }
     if (q.activeSession && q.activeSession.questId === item.id) {
+      const finishedSessionId = String(q.activeSession.sessionId || '').trim();
+      if (!pendingReview && finishedSessionId) {
+        const settledIds = Array.isArray(q.settledSessionIds) ? q.settledSessionIds : [];
+        if (!settledIds.includes(finishedSessionId)) settledIds.push(finishedSessionId);
+        q.settledSessionIds = settledIds.slice(-200);
+      }
       q.activeSession = null;
     }
     saveQuests(q);
@@ -1412,6 +1730,67 @@ export function createGrowthEngine({
     return { ok: true, profile: nextProfile, quests: q };
   }
 
+  function resetGrowthData({ confirm = false, keepIdentity = true } = {}) {
+    if (confirm !== true) {
+      throw new TypeError('resetGrowthData requires confirm: true');
+    }
+    if (typeof keepIdentity !== 'boolean') {
+      throw new TypeError('keepIdentity must be a boolean');
+    }
+    const now = nowFn();
+    const today = ymd(now);
+    const stamp = now.toISOString().replace(/[:.]/g, '-');
+    const backupDir = path.join(dataDir, 'backups', `pre-reset-${stamp}`);
+    mkdirSync(backupDir, { recursive: true });
+    const prevProfile = loadProfile();
+    const prevQuests = loadQuests();
+    atomicWriteJson(path.join(backupDir, 'profile.json'), prevProfile);
+    atomicWriteJson(path.join(backupDir, 'quests.json'), prevQuests);
+
+    const baseAttrs = (keepIdentity && Array.isArray(prevProfile.attributes) && prevProfile.attributes.length
+      ? prevProfile.attributes
+      : DEFAULT_PROFILE.attributes
+    ).map((a) => ({
+      id: a.id,
+      name: a.name,
+      icon: a.icon || '◆',
+      ...computeAttrLevel(0),
+    }));
+
+    const freshProfile = {
+      ...DEFAULT_PROFILE,
+      hostName: keepIdentity ? (prevProfile.hostName || DEFAULT_PROFILE.hostName) : DEFAULT_PROFILE.hostName,
+      onboarded: false,
+      persona: keepIdentity ? { ...DEFAULT_PROFILE.persona, ...(prevProfile.persona || {}) } : { ...DEFAULT_PROFILE.persona },
+      rules: keepIdentity ? { ...DEFAULT_PROFILE.rules, ...(prevProfile.rules || {}) } : { ...DEFAULT_PROFILE.rules },
+      sensors: keepIdentity ? { ...DEFAULT_PROFILE.sensors, ...(prevProfile.sensors || {}) } : { ...DEFAULT_PROFILE.sensors },
+      attributes: baseAttrs,
+      coins: 0,
+      unlockedMilestones: [],
+      lastRealmName: '',
+      genome: { ...DEFAULT_PROFILE.genome },
+      updatedAt: now.toISOString(),
+    };
+
+    const freshQuests = defaultQuests(today);
+    freshQuests.feed = [{
+      id: 'feed_' + randomUUID().replace(/-/g, '').slice(0, 8),
+      ts: now.toISOString(),
+      text: '已重置全部成长数据，从第 1 天重新开始（原数据已自动备份）',
+      type: 'system',
+    }];
+
+    saveProfile(freshProfile);
+    saveQuests(freshQuests);
+    return {
+      ok: true,
+      resetAt: now.toISOString(),
+      backupDir,
+      profile: freshProfile,
+      quests: freshQuests,
+    };
+  }
+
   function computeInsights(quests, profile) {
     const now = nowFn();
     const verified = (quests.artifacts || []).filter((a) => a.status !== 'dismissed' && a.status !== 'revoked');
@@ -1534,16 +1913,20 @@ export function createGrowthEngine({
     };
   }
 
-  function completeRecall(artifactId, { remembered = true, rating = null } = {}) {
+  function completeRecall(artifactId, { remembered = true, rating = null, allowMultiple = false } = {}) {
     const q = loadQuests();
     const p = loadProfile();
     const now = nowFn();
     const today = ymd(now);
-    if (q.lastRecallDate === today) {
+    if (!allowMultiple && q.lastRecallDate === today) {
       return { ok: true, alreadyDone: true, rewardExp: 0 };
     }
     const art = (q.artifacts || []).find((a) => a.id === artifactId && a.status === 'verified');
     if (!art) return { ok: false, error: 'artifact not found' };
+    if (allowMultiple && art.lastRecalledDate === today && (Number(art.sameDayRecallCount) || 0) >= 3) {
+      return { ok: true, alreadyDone: true, rewardExp: 0 };
+    }
+    const alreadyRewardedToday = art.lastRecalledDate === today;
 
     // FSRS-6 DSR 必要难度与个性化遗忘曲线状态转移（兼容二元 remembered 与四档 rating 1..4）
     const prevS = Math.max(0.5, Number(art.memoryStability) || 2);
@@ -1566,10 +1949,12 @@ export function createGrowthEngine({
     q.recallReviewLogs.push({
       artifactId: art.id,
       memoryType,
+      predictorVersion: SHADOW_PREDICTOR_VERSION,
       elapsedDays: Math.round(elapsedDays * 1000) / 1000,
       sameDayCount,
       stabilityDays: prevS,
       fsrs6Prob,
+      shadowProb: fsrs7Prob,
       fsrs7Prob,
       rating: effectiveRating,
       actual: effectiveRating >= 2 ? 1 : 0,
@@ -1600,19 +1985,21 @@ export function createGrowthEngine({
       });
     }
 
-    // 主动回忆巩固奖励：记住了 +10 EXP；模糊但重新温习了 +15 EXP；已觉醒「记忆回响」额外 +5 EXP
+    // 主动回忆巩固奖励：记住了 +10 EXP；模糊但重新温习了 +15 EXP；已觉醒「记忆回响」额外 +5 EXP（同卡同日只发一次 EXP 防刷）
     const curInsights = computeInsights(q, p);
     const perks = evaluatePerks({ profile: p, quests: q, artifacts: q.artifacts || [], insights: curInsights });
     const echoBonus = perks.some((x) => x.id === 'streak-echo' && x.active) ? 5 : 0;
-    const rewardExp = (remembered ? 10 : 15) + echoBonus;
-    const attrResult = addAttributeExp(art.attrId, rewardExp, `FSRS 间隔回忆：${art.questTitle}`, q);
+    const rewardExp = alreadyRewardedToday ? 0 : ((remembered ? 10 : 15) + echoBonus);
+    const attrResult = rewardExp > 0
+      ? addAttributeExp(art.attrId, rewardExp, `FSRS 间隔回忆：${art.questTitle}`, q)
+      : { attr: { name: art.attrId || '' } };
     const attrName = (attrResult.attr && attrResult.attr.name) || art.attrId;
     pushFeed(
       q,
       p,
       remembered
-        ? `FSRS 回忆通过「${art.questTitle}」（稳定度提升至 ${art.memoryStability} 天）｜+${rewardExp} ${attrName} EXP`
-        : `重温遗忘临界点「${art.questTitle}」（已再巩固）｜+${rewardExp} ${attrName} EXP`,
+        ? `FSRS 回忆通过「${art.questTitle}」（稳定度提升至 ${art.memoryStability} 天）${rewardExp > 0 ? `｜+${rewardExp} ${attrName} EXP` : ''}`
+        : `重温遗忘临界点「${art.questTitle}」（已再巩固）${rewardExp > 0 ? `｜+${rewardExp} ${attrName} EXP` : ''}`,
       'reward'
     );
     saveQuests(q);
@@ -1817,7 +2204,8 @@ export function createGrowthEngine({
     const art = (q.artifacts || []).find((a) => a && a.id === aid && a.status === 'verified');
     if (!art) return { ok: false, error: 'artifact not found' };
     const nowIso = nowFn().toISOString();
-    const createdMs = Date.parse(art.ts || '') || nowFn().getTime();
+    const createdMs = Date.parse(art.ts);
+    if (!Number.isFinite(createdMs)) throw new RangeError('invalid artifact timestamp');
     if (!Array.isArray(art.delayedChecks) || !art.delayedChecks.length) {
       art.delayedChecks = DELAYED_CHECK_DAYS.map((day) => ({
         intervalDay: day,
@@ -1835,7 +2223,10 @@ export function createGrowthEngine({
       art.delayedChecks.push(slot);
     }
     const nowMs = nowFn().getTime();
-    const dueMs = Date.parse(slot.dueAt || '') || (createdMs + intervalDay * 86_400_000);
+    const dueMs = Date.parse(slot.dueAt);
+    if (!Number.isFinite(dueMs) || dueMs < createdMs + intervalDay * 86_400_000) {
+      throw new RangeError('invalid delayed check deadline');
+    }
     if (nowMs < dueMs) {
       return {
         ok: false,
@@ -1844,7 +2235,9 @@ export function createGrowthEngine({
         dueAt: new Date(dueMs).toISOString(),
       };
     }
-    if (slot.status === 'passed') {
+    const checkedMs = Date.parse(slot.checkedAt || '');
+    const isValidPriorPass = slot.status === 'passed' && slot.passed === true && checkedMs >= dueMs && checkedMs <= nowMs;
+    if (isValidPriorPass) {
       return {
         ok: true,
         alreadyPassed: true,
@@ -1886,11 +2279,8 @@ export function createGrowthEngine({
     const q = loadQuests();
     const nowMs = nowFn().getTime();
     const cutoff = nowMs - days * 86_400_000;
-    const recent = (q.artifacts || []).filter((a) => {
-      if (!a || a.status !== 'verified') return false;
-      const ts = Date.parse(a.ts || '');
-      return !Number.isFinite(ts) || ts >= cutoff;
-    });
+    const verified = q.artifacts.filter(a => a?.status === 'verified' && Date.parse(a.ts) <= nowMs);
+    const recent = verified.filter(a => Date.parse(a.ts) >= cutoff);
     const byLevel = { L1: 0, L2: 0, L3: 0, L4: 0, L5: 0 };
     let independentCount = 0;
     let crossSceneCount = 0;
@@ -1910,13 +2300,18 @@ export function createGrowthEngine({
       if (proof.needsIndependentRetest) {
         aiAssistedCount += 1;
       }
+    }
+    // A 30-day check remains actionable after its artifact leaves the reporting window.
+    for (const a of verified) {
       for (const chk of (Array.isArray(a.delayedChecks) ? a.delayedChecks : [])) {
-        if (chk && chk.status === 'pending' && Date.parse(chk.dueAt || '') <= nowMs) {
+        if (chk && DELAYED_CHECK_DAYS.includes(chk.intervalDay) && (chk.status === 'pending' || chk.status === 'retry')
+          && Date.parse(chk.dueAt) >= Date.parse(a.ts) + chk.intervalDay * 86_400_000 && Date.parse(chk.dueAt) <= nowMs) {
           pendingDelayedChecks.push({
             artifactId: a.id,
             title: a.questTitle || a.title || '',
             intervalDay: chk.intervalDay,
             dueAt: chk.dueAt,
+            retry: chk.status === 'retry',
           });
         }
       }
@@ -1930,7 +2325,8 @@ export function createGrowthEngine({
       independentCount,
       crossSceneCount,
       aiAssistedCount,
-      pendingDelayedChecks: pendingDelayedChecks.slice(0, 20),
+      dueCheckCount: pendingDelayedChecks.length,
+      pendingDelayedChecks: pendingDelayedChecks.sort((a,b) => Number(a.retry) - Number(b.retry) || Date.parse(a.dueAt) - Date.parse(b.dueAt)).slice(0, 20),
       summaryText,
     };
   }
@@ -2495,7 +2891,7 @@ export function createGrowthEngine({
     const blockIndex = q.autoSettledSeq;
     const eventId = `auto_deep:${today}:${blockIndex}`;
 
-    const mainTop = (q.main || [])[0] || null;
+    const mainTop = focusTarget(q.main, contextUrl, contextLabel)?.task;
     const strat = computeLearningStrategy(q, p);
     const attrId = (mainTop && mainTop.attrId)
       || (strat.mode === 'interleave' && strat.suggestedAttrId)
@@ -3105,13 +3501,20 @@ export function createGrowthEngine({
     return true;
   }
 
-  function searchArtifacts({ query = '', attrId = '', includeRevoked = false, limit = 50 } = {}) {
+  function searchArtifacts({ day, questId, query = '', attrId = '', includeRevoked = false, limit = 50 } = {}) {
     const q = loadQuests();
+    if (day !== undefined && (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+        !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0,10) !== day)) {
+      return { ok: false, error: 'invalid_day' };
+    }
+    if (questId !== undefined && (typeof questId !== 'string' || !questId.trim())) return { ok: false, error: 'invalid_quest' };
     const kw = String(query || '').trim().toLowerCase();
     const attr = String(attrId || '').trim();
     const list = (q.artifacts || []).filter((a) => {
       if (!a) return false;
       if (!includeRevoked && (a.status === 'revoked' || a.status === 'dismissed')) return false;
+      if (day && (!a.ts || ymd(new Date(a.ts)) !== day)) return false;
+      if (questId && a.questId !== questId) return false;
       if (attr && a.attrId !== attr) return false;
       if (kw) {
         const hay = `${a.questTitle || ''} ${a.note || ''} ${a.resumeTarget || ''}`.toLowerCase();
@@ -3857,7 +4260,7 @@ export function createGrowthEngine({
     };
   }
 
-  function getDashboard({ vitalState = null, quotaSummary = null, attentionCoherence = null } = {}) {
+  function getDashboard({ vitalState = null, quotaSummary = null, attentionCoherence = null, studyPage = null } = {}) {
     if (vitalState) syncVitalEvents(vitalState);
     const profile = loadProfile();
     const quests = loadQuests();
@@ -3917,8 +4320,12 @@ export function createGrowthEngine({
     const archetype = computeHostArchetype({ profile, quests, chronobiology, insights });
     const cognitiveFingerprint = computeCognitiveFingerprint({ quests, profile, calibration, chronobiology, insights });
     const dopamineBaseline = computeDopamineBaseline({ quotaSummary, attentionCoherence, todayAutoStats, quests, today: todayKey });
+    const target = profile.rules.autopilot !== false && focusTarget(quests.main, studyPage?.url ?? '', studyPage?.title ?? '');
+    if (target && (!Number.isInteger(target.task.estMin) || target.task.estMin < 1 || target.task.estMin > 180)) {
+      throw new TypeError('invalid focus task duration');
+    }
     const nextBestAction = computeNextBestAction({
-      quests,
+      quests: target ? { ...quests, main: [target.task] } : quests,
       vitalState,
       flowChannel,
       chronobiology,
@@ -4017,6 +4424,11 @@ export function createGrowthEngine({
       shopLog: (quests.shopLog || []).slice(0, 15),
       todayAutoStats,
       nextBestAction,
+      focusPlan: target ? {
+        questId: target.task.id, basis: target.basis,
+        durationMin: Math.min(target.task.estMin, nextBestAction.action === 'start_main'
+          ? nextBestAction.durationMin : flowChannel.recommendedMin),
+      } : null,
       insights,
       dailyBriefing,
       perks,
@@ -4057,6 +4469,7 @@ export function createGrowthEngine({
     awaken,
     exportTemplate,
     importTemplate,
+    resetGrowthData,
     exportBundle,
     exportMarkdownAlmanac,
     addAttributeExp,
@@ -4077,6 +4490,7 @@ export function createGrowthEngine({
     addShopItem,
     deleteShopItem,
     redeemShopItem,
+    quickRecharge,
     completeEpiphanyBridge,
     acceptHiddenQuest,
     computeBudgetOverflow,
@@ -4087,6 +4501,8 @@ export function createGrowthEngine({
     createReentryQuest,
     updateQuest,
     deleteQuest,
+    restoreQuest,
+    reorderMain,
     startSession,
     clearSession,
     settleSession,

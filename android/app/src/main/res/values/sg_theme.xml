@@ -1,0 +1,20 @@
+<resources>
+    <style name="StudyGuardButton" parent="@android:style/Widget.Material.Light.Button">
+        <item name="android:stateListAnimator">@animator/sg_button_press</item>
+    </style>
+    <style name="StudyGuardTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/sg_sky</item>
+        <item name="android:buttonStyle">@style/StudyGuardButton</item>
+        <item name="android:colorAccent">#465FCA</item>
+        <item name="android:colorButtonNormal">#EDF0FF</item>
+        <item name="android:textColorPrimary">#202133</item>
+        <item name="android:textColorSecondary">#52617E</item>
+        <item name="android:alertDialogTheme">@style/StudyGuardDialog</item>
+    </style>
+    <style name="StudyGuardDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/sg_sheet</item>
+        <item name="android:buttonStyle">@style/StudyGuardButton</item>
+        <item name="android:colorAccent">#4058CA</item>
+        <item name="android:colorButtonNormal">#E6EBFF</item>
+    </style>
+</resources>

@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createEvolutionEngine } from './evolution-engine.mjs';
+import { handleAiRoutes } from './routes-ai.mjs';
 import { fsrsRetention, dreyfusStageOf, computeFlowChannel, computeCalibration, computeActiveBuffs } from './growth-science.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -62,6 +64,21 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     }
     assert.equal(ready, true, 'guard.mjs HTTP server did not start in time');
 
+    const cloudUrl = base+'/api/ai/cloud-chat';
+    assert.equal((await (await fetch(cloudUrl)).json()).configured,false);
+    const cloudPost = {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'clear',revision:null})};
+    assert.equal((await fetch(cloudUrl,cloudPost)).status,403);
+    assert.equal((await fetch(cloudUrl,{...cloudPost,headers:{...cloudPost.headers,Origin:base}})).status,200);
+    const ext = await (await fetch(base + '/api/agentpanel/ext')).json();
+    assert.equal(ext.ext.dir, path.join(dataDir,'extension'));
+    const behavior = await (await fetch(base + '/api/behavior')).json();
+    assert.equal(behavior.desktopExperiments,false);
+    assert.ok(Array.isArray(behavior.guidance.alerts));
+    assert.equal(behavior.guidance.experiment.lift,null);
+    for (const action of ['desktop-on','desktop-off']) {
+      const changed = await fetch(base + '/api/behavior',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});
+      assert.equal((await changed.json()).desktopExperiments, action === 'desktop-on');
+    }
     // 1. Selfcheck + Backup + Security headers
     const scRes = await fetch(`${base}/api/growth/selfcheck`);
     assert.equal(scRes.headers.get('x-content-type-options'), 'nosniff');
@@ -87,6 +104,12 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     // 2. Dashboard returns full scientific & autopilot payload
     const dash = await (await fetch(`${base}/api/growth/dashboard`)).json();
     assert.equal(dash.ok, true);
+    const unverified = await fetch(`${base}/api/eval/recommendation`, {
+      method:'POST', headers:{'Content-Type':'application/json', Origin:base},
+      body:JSON.stringify({kind:'hero',event:'completed',itemId:dash.quests.main[0].id}),
+    });
+    assert.equal(unverified.status, 400);
+    assert.equal((await unverified.json()).error, 'completion_requires_verified_artifact');
     assert.ok(dash.flowChannel && dash.readiness && dash.autopilot && dash.nextBestAction);
 
     const sessionResponse = await fetch(`${base}/api/growth/session/start`, {
@@ -97,7 +120,17 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     assert.equal(sessionResponse.status, 200);
     const session = (await sessionResponse.json()).session;
     assert.equal(Date.parse(session.endAt) - Date.parse(session.startedAt), 30 * 60_000);
-    await fetch(`${base}/api/growth/session/stop`, { method: 'POST' });
+    const stop = sessionId => fetch(`${base}/api/growth/session/stop`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({sessionId}),
+    });
+    assert.equal((await stop(undefined)).status, 400);
+    assert.equal((await stop('stale')).status, 409);
+    assert.equal((await stop(session.sessionId)).status, 200);
+    assert.equal((await stop(session.sessionId)).status, 409);
+    const saved = JSON.parse(readFileSync(path.join(dataDir, 'quests.json'), 'utf8'));
+    assert.ok(Date.parse(saved.sessionStarts.find(s => s.sessionId === session.sessionId).stoppedAt));
+    assert.equal(saved.settledSessionIds.includes(session.sessionId), false);
 
     const feynmanAsk = await (await fetch(`${base}/api/growth/feynman/ask`, {
       method: 'POST',
@@ -224,6 +257,10 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     const confirmedDashboard = await (await fetch(`${base}/api/growth/dashboard`)).json();
     assert.equal(confirmedDashboard.trials.find((item) => item.id === trial.trial.id).steps[0].done, true);
 
+    const getLift = async () => (await (await fetch(base + '/api/evolution/causal-lift')).json()).overall;
+    const getEvolution = async () => (await (await fetch(base + '/api/evolution/state')).json());
+    const beforeState = await getEvolution();
+    const beforeLift = await getLift();
     const evolutionPick = await (await fetch(`${base}/api/evolution/select-action`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: base },
@@ -234,7 +271,13 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
       headers: { 'Content-Type': 'application/json', Origin: base },
       body: JSON.stringify({ episodeId: evolutionPick.episodeId, response: 'planned_rest' }),
     });
-    assert.equal(experience.status, 200);
+    assert.match(evolutionPick.episodeId, /^preview_/);
+    assert.equal(evolutionPick.previewOnly, true);
+    assert.equal(evolutionPick.recorded, false);
+    assert.deepEqual(await getLift(), beforeLift);
+    assert.deepEqual(await getEvolution(), beforeState);
+    assert.equal(experience.status, 409);
+    assert.equal((await experience.json()).ok, false);
     const invalidExperience = await fetch(`${base}/api/evolution/experience`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: base },
@@ -429,4 +472,37 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     await new Promise((r) => setTimeout(r, 250));
     rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('manual active and silent previews never reserve windows, even for legacy explicit recording', async (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sg-preview-only-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  let draw = 0.1;
+  let reads = 0;
+  const evo = createEvolutionEngine({ dataDir, rng: () => draw, getStudySecAt: () => { reads++; return 0; } });
+  const before = evo.getSnapshot();
+  for (const control of [true, false]) {
+    draw = control ? 0.1 : 0.8;
+    for (const body of [{}, { recordEpisode: true }, { recordEpisode: false }]) {
+      let result;
+      await handleAiRoutes({ method: 'POST' }, {
+        writeHead(code) { assert.equal(code, 200); },
+        end(payload) { result = JSON.parse(payload); },
+      }, {
+        url: '/api/evolution/select-action', originOk: () => true, readBody: async () => body, EVOLUTION: evo,
+      });
+      assert.equal(result.isControl, control);
+      assert.equal(result.previewOnly, true);
+      if (body.recordEpisode === false) assert.equal(result.episodeId, '');
+      else assert.match(result.episodeId, /^preview_/);
+    }
+  }
+  assert.equal(reads, 0);
+  assert.equal(evo.settlePendingEpisodes(Date.now() + 600000).settled, 0);
+  assert.deepEqual(evo.getSnapshot(), before);
+  assert.equal(evo.computeCausalLift().overall.treatmentCount, 0);
+  assert.equal(evo.computeCausalLift().overall.controlCount, 0);
+  assert.equal(existsSync(path.join(dataDir, 'evolution-state.json')), false);
+  assert.equal(existsSync(path.join(dataDir, 'evolution-log.jsonl')), false);
+  assert.match(evo.selectAction().episodeId, /^ep_/);
 });

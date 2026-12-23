@@ -108,7 +108,7 @@ export function recordBatch(db, batchId, deviceId, rows) {
 }
 
 export function pullUsage(db, { since, until, device }) {
-  const base = `SELECT device_id, date, package, epoch, label, foreground_sec, launches, last_event_at
+  const base = `SELECT device_id, date, package, epoch, label, foreground_sec, launches, last_event_at, updated_at
                 FROM usage WHERE date >= ? AND date <= ?`;
   const stmt = device
     ? db.prepare(base + ' AND device_id = ? ORDER BY date, device_id, package LIMIT 5000')
@@ -123,6 +123,7 @@ export function pullUsage(db, { since, until, device }) {
     foregroundSec: Number(r.foreground_sec),
     launches: Number(r.launches),
     lastEventAt: r.last_event_at,
+    uploadedAt: r.updated_at,
   }));
 }
 
@@ -172,6 +173,9 @@ export function pullHealth(db, { since, until, device, limit = 200 }) {
       capturedAt: r.captured_at,
       receivedAt: r.received_at,
       metrics: payload.metrics || {},
+      // Additive JSON extension: legacy rows have no per-reading evidence.
+      ...(payload.metricTimes ? { metricTimes: payload.metricTimes } : {}),
+      ...(payload.metricMeta ? { metricMeta: payload.metricMeta } : {}),
       quota: payload.quota || null,
     };
   });
@@ -183,7 +187,7 @@ export function enqueueCommand(db, { id, cmd, payload, deviceId, tsMs }) {
     .run(id, cmd, JSON.stringify(payload), deviceId, tsMs);
   db.prepare('INSERT INTO command_status (id, device_id, action, status, created_at) VALUES (?, ?, ?, ?, ?)')
     .run(id, deviceId, cmd, 'queued', createdAt);
-  const overflow = db.prepare('SELECT id FROM pending_commands ORDER BY ts_ms DESC, rowid DESC LIMIT -1 OFFSET 50').all();
+  const overflow = db.prepare("SELECT id FROM pending_commands WHERE id IN (SELECT id FROM command_status WHERE status = 'queued') ORDER BY ts_ms DESC, rowid DESC LIMIT -1 OFFSET 50").all();
   const failOverflow = db.prepare("UPDATE command_status SET status = 'failed', completed_at = ?, result = ? WHERE id = ? AND status = 'queued'");
   const dropCommand = db.prepare('DELETE FROM pending_commands WHERE id = ?');
   const failedAt = new Date().toISOString();

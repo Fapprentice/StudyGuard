@@ -77,6 +77,10 @@ export default [
     },
   },
   {
+    files: ['theme-preload.js'],
+    languageOptions: { sourceType: 'commonjs' },
+  },
+  {
     files: ['main.js'],
     languageOptions: {
       sourceType: 'script',

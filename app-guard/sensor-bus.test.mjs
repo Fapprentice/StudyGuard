@@ -216,3 +216,113 @@ test('sensor-bus: local MiBeacon 0xFE95 BLE packet decoding and direct ingest', 
   assert.equal(bus.fuse().presence.present, true);
   assert.equal(bus.fuse().environment.ambientLuma, 100);
 });
+
+test('mijia-radar: auto-refreshes expired serviceToken via passToken on HTTP 426 and retries poll', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-mijia-refresh-'));
+  try {
+    const oldSsec = Buffer.from('old_ssecurity_16').toString('base64');
+    const newSsec = Buffer.from('new_ssecurity_16').toString('base64');
+    writeFileSync(path.join(dir, 'mijia.json'), JSON.stringify({
+      userId: '10001',
+      ssecurity: oldSsec,
+      serviceToken: 'expired_token',
+      passToken: 'valid_pass_token',
+      selectedDid: 'es3_did_1',
+      selectedName: '领普人体存在传感器ES3',
+      selectedModel: 'linp.sensor_occupy.es2',
+      devices: [{ did: 'es3_did_1', name: '领普人体存在传感器ES3', model: 'linp.sensor_occupy.es2', isOnline: true }],
+    }));
+
+    const calls = [];
+    const mockFetch = async (url, opts) => {
+      calls.push({ url: String(url), cookie: opts?.headers?.Cookie || '' });
+      if (String(url).includes('/miotspec/prop/get') && String(opts?.headers?.Cookie || '').includes('expired_token')) {
+        return {
+          ok: false,
+          status: 426,
+          text: async () => JSON.stringify({ code: 0, message: 'SERVICETOKEN_EXPIRED' }),
+        };
+      }
+      if (String(url).includes('/pass/serviceLogin')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => '&&&START&&&' + JSON.stringify({
+            code: 0,
+            ssecurity: newSsec,
+            location: 'https://sts.api.io.mi.com/sts?ticket=ok',
+            passToken: 'rotated_pass_token',
+          }),
+        };
+      }
+      if (String(url).includes('sts.api.io.mi.com')) {
+        return {
+          ok: false,
+          status: 302,
+          headers: {
+            getSetCookie: () => ['serviceToken=fresh_token_123; Path=/; HttpOnly'],
+            get: () => 'serviceToken=fresh_token_123; Path=/; HttpOnly',
+          },
+          text: async () => '',
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          result: [
+            { did: 'es3_did_1', siid: 2, piid: 1078, code: 0, value: 1 },
+            { did: 'es3_did_1', siid: 2, piid: 1079, code: 0, value: 0 },
+            { did: 'es3_did_1', siid: 2, piid: 1005, code: 0, value: 64 },
+            { did: 'es3_did_1', siid: 4, piid: 1003, code: 0, value: 98 },
+          ],
+        }),
+      };
+    };
+
+    const bus = createSensorBus({ dataDir: dir });
+    const bridge = createMijiaRadarBridge({ dataDir: dir, sensorBus: bus, fetchImpl: mockFetch });
+    const r = await bridge.pollNow();
+    assert.equal(r.ok, true);
+    assert.equal(r.reading.present, true);
+    assert.equal(r.reading.lux, 64);
+    assert.equal(r.reading.battery, 98);
+    assert.equal(bridge.status().lastError, '');
+    assert.equal(calls.filter((c) => c.url.includes('/pass/serviceLogin')).length, 1);
+    assert.ok(calls.some((c) => c.url.includes('/miotspec/prop/get') && c.cookie.includes('fresh_token_123')));
+    assert.equal(bus.fuse().presence.present, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mijia-radar: expired token without passToken fails with clear error and enters backoff', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-mijia-expired-'));
+  try {
+    writeFileSync(path.join(dir, 'mijia.json'), JSON.stringify({
+      userId: '10001',
+      ssecurity: Buffer.from('old_ssecurity_16').toString('base64'),
+      serviceToken: 'expired_token',
+      selectedDid: 'es3_did_1',
+    }));
+    let fetchCount = 0;
+    const bridge = createMijiaRadarBridge({
+      dataDir: dir,
+      fetchImpl: async () => {
+        fetchCount += 1;
+        return { ok: false, status: 426, text: async () => '{"code":0,"message":"SERVICETOKEN_EXPIRED"}' };
+      },
+    });
+    const first = await bridge.pollNow();
+    assert.equal(first.ok, false);
+    assert.match(first.error, /重新扫码/);
+    const second = await bridge.pollNow();
+    assert.equal(second.ok, false);
+    assert.equal(second.skipped, true);
+    assert.equal(second.backoff, true);
+    assert.equal(fetchCount, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

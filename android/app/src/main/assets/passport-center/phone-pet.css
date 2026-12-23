@@ -1,0 +1,22 @@
+.phone-pet body {background: radial-gradient(ellipse at 50% 45%, #f8faf0, #dceae2) !important; color:#173b47}
+.phone-pet #stage {touch-action:none}
+.phone-pet #ctxMenu {display:none !important}
+.phone-pet #statusBadge {bottom:126px}
+.phone-pet #phone-pet-tools,.phone-pet #phone-pet-actions {position:fixed; z-index:105; padding:8px 10px; box-sizing:border-box; left:6px; right:6px; border-radius:12px; border:1px solid #b7cec1; background:#f7faf4ed}
+.phone-pet #phone-pet-tools {top:6px; display:grid; grid-template-columns:1fr 1fr; gap:5px 8px}
+.phone-pet #phone-pet-tools label {display:flex; flex-wrap:wrap; align-items:center; gap:4px; font-size:13px; min-width:0}
+.phone-pet #phone-pet-tools select,.phone-pet #phone-pet-name {width:100%; min-width:0; padding:3px 5px; min-height:30px; box-sizing:border-box; color:inherit; border:1px solid #a5c0af; border-radius:6px; background:#fff}
+.phone-pet #phone-pet-sound-label {align-self:end; min-height:32px}
+.phone-pet #phone-pet-sound {margin:3px; width:19px; height:19px; accent-color:#146b57}
+.phone-pet #phone-pet-actions {bottom:6px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 6px}
+.phone-pet #phone-pet-info {grid-column:1/-1; margin:0 0 2px; font-size:12px}
+.phone-pet #phone-pet-actions button {font:inherit; font-size:13px; color:#173b47; min-height:39px; border:1px solid #b1c9bb; border-radius:7px; background:#e3efe6}
+.phone-pet #phone-pet-actions button:active {background:#c7e4d1}
+.phone-pet #phone-pet-actions button:disabled {opacity:.48}
+.phone-pet #phone-pet-fallback {position:fixed; z-index:4; top:48%; left:50%; transform:translate(-50%,-50%); width:min(48vw,40vh,160px); aspect-ratio:1; border:1px solid #a5c0af; border-radius:16px; background:#e7f1e8 url('/assets/pet/portraits.webp') no-repeat; background-size:500% 400%}
+.phone-pet [hidden] {display:none!important}
+@media (min-width:500px) and (max-height:480px) {
+  .phone-pet #phone-pet-tools {right:auto; width:min(29vw,220px); grid-template-columns:1fr}
+  .phone-pet #phone-pet-actions {left:auto; width:min(28vw,220px)}
+  .phone-pet #statusBadge {bottom:8px}
+}

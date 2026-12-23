@@ -8,6 +8,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { AUTONOMY_STAGES } from './autonomy-metrics.mjs';
 
 const VALID_FEEDBACK_ACTIONS = new Set(['engaged', 'accepted', 'dismissed', 'ignored', 'snoozed']);
@@ -67,6 +68,7 @@ export function isSleepWindow({ idleSec = 0, hour = 12, activeSession = null } =
 export function createProactiveEngine({
   dataDir,
   stateDb = null,
+  attentionGuard = null,
   nowFn = () => new Date(),
   log = () => {},
 } = {}) {
@@ -177,6 +179,124 @@ export function createProactiveEngine({
   }
 
   // 门控入口：统一走 arbitrateIntervention（休息日/深度专注/连拒冷静期/成熟期安静门控 + 可打断性评分）
+  // Count engine emissions, not acknowledgements. Reuse the existing timestamp
+  // window; duplicate protection retains kind only, never message contents.
+  const recentKinds = new Map();
+  function attentionUsage(nowMs = nowFn().getTime()) {
+    const recent = (state.recentPulseTimes || []).filter(t => Number.isFinite(t) && t <= nowMs);
+    return {
+      reserved: livePermit(nowMs) ? 1 : 0,
+      used: recent.filter(t => t > nowMs - 3600000).length,
+      lastAt: Math.max(0, ...recent.slice(-40)),
+      hourlyBudget: currentStage().hourlyBudget,
+      declinedUntil: Number(state.silenceCooldownUntilMs) || 0,
+    };
+  }
+
+  function guardFor(nowMs, context) {
+    if (!attentionGuard) return null;
+    try { return attentionGuard(attentionUsage(nowMs), nowMs, context); }
+    catch { return { veto: 'unavailable' }; }
+  }
+
+  // Local diagnostics only: no payloads, IDs, timestamps or receipt history.
+  const receipts = new Map();
+  function dispatchSnapshot() {
+    return { scope: 'process', receipts: [...receipts.values()].reverse().map(row => ({ ...row })) };
+  }
+  function clearDispatch() {
+    clearMobilePermit();
+    receipts.clear();
+    recentKinds.clear();
+  }
+  function remember(source, status, reason = status) {
+    if (!source) return;
+    const safe = ['quiet', 'working', 'work_status_unknown', 'break', 'deep_focus', 'hourly_limit',
+      'cooldown', 'disabled', 'unavailable', 'attention_veto', 'duplicate', 'no_receiver', 'failed', 'channel_accepted', 'reserved', 'expired'];
+    receipts.delete(source);
+    receipts.set(source, { source, channel: source === 'phone' ? 'phone' : source === 'notifier' ? 'inbox' : 'sse',
+      status, reason: safe.includes(reason) ? reason : 'attention_veto' });
+  }
+  // Fixed equivalence classes, independent of wording or personal identifiers.
+  function eventFamily(kind) {
+    if (['streak_guard', 'streak_risk'].includes(kind)) return 'streak_risk';
+    if (['evolution_nudge', 'entertain', 'offdesk_phone_trap'].includes(kind)) return 'entertain';
+    if (['morning_awaken', 'not_start'].includes(kind)) return 'not_start';
+    return kind;
+  }
+
+  function deliver(dispatch, gate, source) {
+    if (!dispatch) return gate;
+    let outcome;
+    try { outcome = dispatch(gate); } catch { outcome = false; }
+    if (outcome === true) {
+      remember(source, 'channel_accepted');
+      return { ...gate, dispatchAccepted: true };
+    }
+    const status = ['duplicate', 'no_receiver'].includes(outcome) ? outcome : 'failed';
+    remember(source, status);
+    return { delivered: false, deferred: false, reason: status === 'failed' ? 'dispatch_failed' : status };
+  }
+
+  // A single process-local lease serializes ordinary prompts across both
+  // channels. No pairing hash, claim ID or request ID is ever serialized.
+  let permit = null;
+  const seenRequests = new Map();
+  function clearMobilePermit() {
+    permit = null;
+    receipts.delete('phone');
+  }
+  function livePermit(nowMs) {
+    if (permit && (nowMs < permit.issued || nowMs >= permit.issued + 15000)) {
+      permit = null;
+      remember('phone', 'expired');
+    }
+    return permit;
+  }
+  function mobilePermit(action, body, binding, context = {}) {
+    const fail = error => ({ ok: false, error });
+    if (typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding) ||
+        !body || typeof body !== 'object' || Array.isArray(body)) return fail('invalid');
+    const nowMs = context.nowMs ?? nowFn().getTime();
+    const active = livePermit(nowMs);
+    const keys = Object.keys(body).sort().join(',');
+    if (action === 'ack') {
+      if (keys !== 'claimId,displayed' || typeof body.displayed !== 'boolean' ||
+          typeof body.claimId !== 'string' || !/^[a-f0-9]{32}$/.test(body.claimId)) return fail('invalid');
+      if (!active || active.binding !== binding || active.claimId !== body.claimId) return fail('expired');
+      permit = null;
+      const status = body.displayed ? 'channel_accepted' : 'failed';
+      remember('phone', status);
+      if (body.displayed) {
+        recentKinds.set('learning_tip', nowMs);
+        state.recentPulseTimes.push(nowMs);
+        try { saveState(); } catch { log('PROACTIVE-STATE', 'post-dispatch persistence failed'); }
+      }
+      return { ok: true, status };
+    }
+    if (action !== 'claim' || keys !== 'nudgeId,requestId' || body.nudgeId !== 'learning_tip' ||
+        typeof body.requestId !== 'string' ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(body.requestId)) return fail('invalid');
+    for (const [id, at] of seenRequests) if (nowMs - at >= 3600000) seenRequests.delete(id);
+    if (seenRequests.has(body.requestId)) return fail('duplicate');
+    if (active || seenRequests.size >= 128) return fail('denied');
+    const check = { nowMs, reminder: true, attentionCoherence: context.attentionCoherence, inspectOnly: true };
+    if (!attentionGuard) return fail('unavailable');
+    const gate = gatePulse('learning_tip', 'inspect', {}, { ...check, phone: true });
+    if (!gate.inspected) return fail(gate.reason === 'duplicate' ? 'duplicate' : 'denied');
+    const claimId = randomBytes(16).toString('hex');
+    permit = { binding, claimId, issued: nowMs };
+    seenRequests.set(body.requestId, nowMs);
+    remember('phone', 'reserved');
+    return { ok: true, claimId, ttlMs: 15000, status: 'reserved' };
+  }
+
+  function gateInbox(kind, context, dispatch) {
+    return gatePulse(kind || 'idle', 'inbox', {}, {
+      ...context, inbox: true, hasReceiver: true, inspectOnly: !dispatch, dispatch,
+    });
+  }
+
   function gatePulse(kind, message, meta = {}, context = {}) {
     if (typeof kind !== 'string' || !kind.trim()) {
       throw new TypeError('gatePulse requires a non-empty kind');
@@ -185,12 +305,35 @@ export function createProactiveEngine({
     const priority = String((meta && meta.priority) || 'normal');
     // 传感器心跳或静默状态同步不消耗注意力预算，直接透传
     if (kind === 'sensor_update' || !String(message || '').trim()) {
-      return { delivered: true, deferred: false, bypass: true, pulseId: '' };
+      return deliver(context.dispatch, { delivered: true, deferred: false, bypass: true, pulseId: '' }, null);
     }
     const pulseId = `p_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
     const userInitiated = Boolean((meta && meta.userInitiated === true) || USER_INITIATED_KINDS.has(kind));
+    const policy = !userInitiated && priority !== 'critical' ? guardFor(nowMs, context) : null;
+    if (context.phone && !policy) return { delivered: false, reason: 'disabled' };
+    const source = policy && (context.phone ? 'phone' : context.inbox ? 'notifier' : kind === 'evolution_nudge' ? 'evolution' :
+      context.reminder ? 'proactive' : null);
+    const event = eventFamily(kind);
+    if (context.inbox && !policy && !context.disabled && !context.unavailable) {
+      // With the feature off, keep the existing notifier's own checks only.
+      return deliver(context.dispatch, { delivered: true, deferred: false }, null);
+    }
+    const reject = reason => {
+      const status = ['duplicate', 'no_receiver'].includes(reason) ? reason : 'veto';
+      remember(source, status, reason);
+      return { delivered: false, deferred: false, silent: true, reason, pulseId: '' };
+    };
+    if (context.unavailable) return reject('unavailable');
+    if (context.disabled) return reject('disabled');
+    if (policy) {
+      for (const [key, at] of recentKinds) if (nowMs - at >= 60_000) recentKinds.delete(key);
+      if (recentKinds.has(event)) return reject('duplicate');
+      if (policy.veto) return reject(policy.veto);
+    }
+    if (context.hasReceiver === false && !userInitiated && priority !== 'critical') return reject('no_receiver');
     const arb = arbitrateIntervention({ kind, priority, userInitiated }, { ...context, nowMs });
 
+    if (arb.decision !== 'deliver' && (source || kind === 'evolution_nudge')) return reject(arb.reason);
     if (arb.decision === 'silent') {
       return {
         delivered: false,
@@ -203,18 +346,21 @@ export function createProactiveEngine({
     }
 
     if (arb.decision === 'deliver') {
+      if (context.inspectOnly) return { delivered: true, inspected: true };
+      const result = deliver(context.dispatch, {
+        delivered: true, deferred: false, reason: arb.reason, pulseId,
+        ...(policy ? { countable: true } : {}),
+        interruptibility: arb.interruptibility || null,
+      }, source);
+      if (!result.delivered) return result;
       if (!userInitiated) {
+        if (policy) recentKinds.set(event, nowMs);
         state.recentPulseTimes.push(nowMs);
         state.deliveredInterventions = (Number(state.deliveredInterventions) || 0) + 1;
       }
-      saveState();
-      return {
-        delivered: true,
-        deferred: false,
-        reason: arb.reason,
-        pulseId,
-        interruptibility: arb.interruptibility || null,
-      };
+      // A downstream bookkeeping error must not retry an accepted message.
+      try { saveState(); } catch { log('PROACTIVE-STATE', 'post-dispatch persistence failed'); }
+      return result;
     }
 
     // 去重：同类延迟脉冲更新为最新一条，避免收件箱刷屏
@@ -241,7 +387,9 @@ export function createProactiveEngine({
   function flushDeferred({ maxItems = 3, nowMs = nowFn().getTime() } = {}) {
     const inbox = state.deferredInbox || [];
     if (!inbox.length) return [];
-    const lim = Math.max(1, Math.min(10, Number(maxItems) || 3));
+    const policy = guardFor(nowMs, {});
+    if (policy?.veto) return [];
+    const lim = policy ? 1 : Math.max(1, Math.min(10, Number(maxItems) || 3));
     const released = inbox.slice(-lim);
     state.deferredInbox = inbox.slice(0, Math.max(0, inbox.length - lim));
     state.recentPulseTimes.push(nowMs);
@@ -422,10 +570,11 @@ export function createProactiveEngine({
     const distractHosts = new Map();
     const distractHours = new Map();
     for (const ev of ledgerEvents || []) {
-      if (!ev || ev.kind !== 'consume') continue;
-      const ts = Date.parse(ev.at || ev.ts || '');
+      const isConsume = Boolean(ev && (ev.kind === 'consume' || (typeof ev.type === 'string' && ev.type.startsWith('consume'))));
+      if (!isConsume) continue;
+      const ts = Date.parse(ev.at || ev.ts || ev.occurredAt || '');
       if (Number.isFinite(ts) && ts < windowCutoff) continue;
-      const src = String(ev.app || ev.source || ev.host || '').trim();
+      const src = String(ev.app || (ev.meta && (ev.meta.pkg || ev.meta.device)) || ev.source || ev.host || '').trim();
       if (src) distractHosts.set(src, (distractHosts.get(src) || 0) + Math.max(1, Number(ev.deltaSec || 60)));
       if (Number.isFinite(ts)) {
         const h = new Date(ts).getHours();
@@ -562,7 +711,7 @@ export function createProactiveEngine({
     if (state.lastPresence === false && radarPresent === true && radarAwayMin >= 8 && cooldownOk('desk_return', 15 * 60_000)) {
       state.lastCompositeEvents.desk_return = nowMs;
       const resumeCard = buildResumeCard({ activeMain, artifacts, awayMin: radarAwayMin, nowMs });
-      const released = flushDeferred({ maxItems: 3, nowMs });
+      const released = guardFor(nowMs, { attentionCoherence }) ? [] : flushDeferred({ maxItems: 3, nowMs });
       triggers.push({
         kind: 'desk_return',
         priority: 'normal',
@@ -632,6 +781,12 @@ export function createProactiveEngine({
 
   return {
     evaluateInterruptibility,
+    attentionUsage,
+    mobilePermit,
+    clearMobilePermit,
+    dispatchSnapshot,
+    clearDispatch,
+    gateInbox,
     gatePulse,
     arbitrateIntervention,
     setRestDay,

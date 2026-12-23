@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { chatText } from './pagebrain.mjs';
 import { computeCausalInsights, gradeFeynmanOffline } from './causal-insights.mjs';
-import { diagnoseKnowledgeBlindspots, draftStudyNoteFromContext, explainSelectionToNote, extractVisionNote, generateDynamicAdventure, generateEpiphanyQuest, generateFeynmanQuiz, generatePersonaBriefing, generateRelapseIcebreaker, gradeFeynmanAnswer, proposeAdaptiveTuning, suggestSemanticLinks, summarizeLocalChangeTrace } from './local-ai.mjs';
+import { diagnoseKnowledgeBlindspots, draftStudyNoteFromContext, explainSelectionToNote, extractVisionNote, generateDynamicAdventure, generateEpiphanyQuest, generateFeynmanQuiz, generatePersonaBriefing, generateRelapseIcebreaker, gradeFeynmanAnswer, proposeAdaptiveTuning, suggestSemanticLinks, summarizeLocalChangeTrace, transcribeLocalAudio } from './local-ai.mjs';
 
 import { existsSync, statSync, readFileSync, appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -12,7 +13,11 @@ export function isPathInsideVault(vaultPath, targetPath) {
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-export async function handleAiRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, GROWTH, QUOTA2, MOBILE, WATCH, SECRET_STORE, AI_AUTOPILOT = null, EVOLUTION = null, dataDir, projectRoot, getAiModelCfg, quotaAudit, pollMijiaAndBroadcast, LEARNING_PATH, getLearningModels, spawnProcess, platform = process.platform }) {
+export async function handleAiRoutes(req, res, { url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse, AGENT, SENSOR_BUS, MIJIA, OBSIDIAN, HEALTH, GROWTH, QUOTA2, MOBILE, WATCH, SECRET_STORE, AI_AUTOPILOT = null, LOCAL_AI_RUNTIME = null, EVOLUTION = null, dataDir, projectRoot, getAiModelCfg, aiDispatch = null, quotaAudit, pollMijiaAndBroadcast, LEARNING_PATH, getLearningModels, spawnProcess, platform = process.platform }) {
+    const hasModel = (mcfg) => Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+    const canUseAi = (mcfg) => hasModel(mcfg) || Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
+    const fetchOpts = (deep = false) => (aiDispatch ? { fetchPost: aiDispatch.createFetchPost({ scope: 'modules', deep }) } : undefined);
+
     // 5) 本地多模态识图入库 & AI 费曼考官路由（面向本地 STRATA / OpenAI 兼容模型）
     if (url === '/api/ai/vision-note' && req.method === 'POST') {
       if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
@@ -21,7 +26,8 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       const cloudMcfg = typeof getLearningModels === 'function' ? (getLearningModels().cloud || null) : null;
       const preferCloudVision = body.useCloud !== false && cloudMcfg && !cloudMcfg.local && cloudMcfg.apiKey && cloudMcfg.baseUrl && cloudMcfg.model;
       const mcfg = preferCloudVision ? cloudMcfg : localMcfg;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      const useDispatch = !preferCloudVision && Boolean(aiDispatch && body.useCloud !== false);
+      if (!hasModel(mcfg) && !(useDispatch && canUseAi(mcfg))) {
         return sendJson(res, 400, { ok: false, error: '未配置可用的本地/云端多模态模型' }, cors);
       }
       try {
@@ -29,7 +35,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           imageDataUrl: body.imageDataUrl || '',
           hint: body.hint || '',
           folder: body.folder || '视觉摘录',
-        });
+        }, useDispatch ? fetchOpts(false) : undefined);
         if (!ext.ok) return sendJson(res, 400, ext, cors);
   
         let written = null;
@@ -93,11 +99,11 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
         }, cors);
       }
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
       }
       try {
-        const qz = await generateFeynmanQuiz(mcfg, { title: art.questTitle, note: art.note });
+        const qz = await generateFeynmanQuiz(mcfg, { title: art.questTitle, note: art.note }, fetchOpts(false));
         if (!qz.ok) return sendJson(res, 400, qz, cors);
         GROWTH.setArtifactQuiz(art.id, { quizQuestion: qz.question, quizCheckpoints: qz.checkpoints });
         return sendJson(res, 200, {
@@ -122,7 +128,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       const art = (q.artifacts || []).find((a) => a && a.id === artifactId);
       if (!art) return sendJson(res, 404, { ok: false, error: '未找到对应成果卡片' }, cors);
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
       }
       try {
@@ -132,7 +138,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           question: String(body.question || art.quizQuestion || ''),
           checkpoints: Array.isArray(art.quizCheckpoints) ? art.quizCheckpoints : [],
           userAnswer: answer,
-        });
+        }, fetchOpts(false));
         if (!grade.ok) return sendJson(res, 400, grade, cors);
         const recall = GROWTH.completeRecall(art.id, { remembered: grade.passed });
         if (recall && recall.ok && recall.rewardMin > 0 && QUOTA2 && typeof QUOTA2.addEarned === 'function') {
@@ -148,7 +154,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
   
     // 6) 「费曼考题换娱乐」解锁闭环（结合当前主线进度由 AI 实时生成实战题 + 无模型纯离线兜底）
     if (url === '/api/ai/feynman/unlock-candidate' && req.method === 'GET') {
-      if (!originOk(req, port) && !tokenOk(req, AGENT.token)) {
+      if (!originOk(req, port) && !tokenOk(req, AGENT.token) && !tokenOk(req, AGENT.lanToken)) {
         return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
       }
       const u = new URL(req.url, 'http://127.0.0.1');
@@ -192,14 +198,14 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       let generatedByAi = false;
   
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      const canUseAi = !!(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
-      if (canUseAi && (forceRefresh || !pick.quizContextualized)) {
+      const canUseModel = canUseAi(mcfg);
+      if (canUseModel && (forceRefresh || !pick.quizContextualized)) {
         try {
           const qz = await generateFeynmanQuiz(mcfg, {
             title: pick.questTitle,
             note: pick.note,
             progressContext,
-          });
+          }, fetchOpts(false));
           if (qz && qz.ok && qz.question) {
             question = qz.question;
             checkpoints = Array.isArray(qz.checkpoints) ? qz.checkpoints : checkpoints;
@@ -247,12 +253,12 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
     }
   
     if (url === '/api/ai/feynman/unlock' && req.method === 'POST') {
-      if (!originOk(req, port) && !tokenOk(req, AGENT.token)) {
+      if (!originOk(req, port) && !tokenOk(req, AGENT.token) && !tokenOk(req, AGENT.lanToken)) {
         return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
       }
       const body = await readBody(req);
       const artifactId = String((body && body.artifactId) || '').trim();
-      const answer = String((body && body.answer) || '').trim();
+      const answer = String((body && (body.answer || body.userAnswer)) || '').trim();
       const rewardMin = Math.max(5, Math.min(15, Number((body && body.rewardMin) || 10) || 10));
   
       const q = GROWTH.loadQuests();
@@ -271,7 +277,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
   
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
       let grade = null;
-      if (mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model) {
+      if (canUseAi(mcfg)) {
         try {
           grade = await gradeFeynmanAnswer(mcfg, {
             title: art.questTitle,
@@ -279,7 +285,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
             question: String((body && body.question) || art.quizQuestion || ''),
             checkpoints: Array.isArray(art.quizCheckpoints) ? art.quizCheckpoints : [],
             userAnswer: answer,
-          });
+          }, fetchOpts(false));
         } catch {
           grade = null;
         }
@@ -330,6 +336,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           EVOLUTION.recordFeedback({ contextKey: `${vKey}_${slot}`, armId: 'feynman_unlock', reward: 1, reason: '费曼解锁通关' });
         }
         emitSystemPulse('feynman_unlock', `🔓 费曼解锁通关「${art.questTitle}」（${grade.score}分）→ 已放行 +${unlockedMin || rewardMin} 分钟娱乐额度`, { priority: 'high' });
+        if (MOBILE && typeof MOBILE.publishQuota === 'function') MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
       }
       return sendJson(res, 200, {
         ok: true,
@@ -379,7 +386,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
       }
       const q = GROWTH.loadQuests();
@@ -420,7 +427,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           targetPath: rawTarget,
           diffText,
           mainTitle: (activeMain && activeMain.title) || '',
-        });
+        }, fetchOpts(false));
         return sendJson(res, 200, r, cors);
       } catch (e) {
         return sendJson(res, 500, { ok: false, error: e.message || String(e) }, cors);
@@ -437,7 +444,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       }
       const body = await readBody(req);
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
       }
       try {
@@ -445,7 +452,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           selectionText: String((body && body.selectionText) || ''),
           pageTitle: String((body && body.pageTitle) || ''),
           pageUrl: String((body && body.pageUrl) || ''),
-        });
+        }, fetchOpts(false));
         if (!r.ok) return sendJson(res, 400, r, cors);
         let committed = null;
         if (body && body.commit) {
@@ -504,13 +511,13 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
         return sendJson(res, 200, { ok: true, applied: true, linkToken, relPath }, cors);
       }
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
       }
       const q = GROWTH.loadQuests();
       const pool = (q.artifacts || []).filter((a) => a && a.status !== 'revoked' && String(a.note || '').trim().length >= 10);
       try {
-        const r = await suggestSemanticLinks(mcfg, { artifacts: pool });
+        const r = await suggestSemanticLinks(mcfg, { artifacts: pool }, fetchOpts(true));
         if (r.ok && AI_AUTOPILOT) AI_AUTOPILOT.updateCachedField('semanticLinks', { ...r, sig: `${pool.length}`, generatedAt: new Date().toISOString() });
         return sendJson(res, r.ok ? 200 : 400, r, cors);
       } catch (e) {
@@ -522,7 +529,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
     if (url === '/api/ai/adventure' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
       }
       const profile = GROWTH.getProfile();
@@ -537,7 +544,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           vitalLabel: (wSt.hostVitalState && wSt.hostVitalState.label) || '平稳',
           recentArtifacts: (q.artifacts || []).slice(0, 3),
           persona: profile.persona || {},
-        });
+        }, fetchOpts(false));
         if (r.ok && AI_AUTOPILOT) AI_AUTOPILOT.updateCachedField('adventure', { ...r, generatedAt: new Date().toISOString() });
         return sendJson(res, 200, r, cors);
       } catch (e) {
@@ -579,8 +586,12 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       const body = await readBody(req);
       const wSt = WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {};
       const vitalState = String((body && body.vitalState) || (wSt.hostVitalState && wSt.hostVitalState.state) || 'steady');
-      const r = EVOLUTION.selectAction({ vitalState, recordEpisode: body ? body.recordEpisode !== false : true });
-      return sendJson(res, 200, r, cors);
+      // No dispatch on this endpoint. A preview (including a silent draw)
+      // must never reserve an observation window or enter assignment analysis.
+      const r = EVOLUTION.selectAction({ vitalState, recordEpisode: false });
+      // Compatibility only: legacy consumers echo this value to /experience.
+      const episodeId = body?.recordEpisode === false ? '' : 'preview_' + randomUUID();
+      return sendJson(res, 200, { ...r, episodeId, previewOnly: true, recorded: false }, cors);
     }
   
     if (url === '/api/evolution/feedback' && req.method === 'POST') {
@@ -588,7 +599,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
     }
 
     if (url === '/api/evolution/experience' && req.method === 'POST') {
-      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用或局域网配对令牌' }, cors);
       if (!EVOLUTION) return sendJson(res, 503, { ok: false, error: '进化引擎未初始化' }, cors);
       const body = await readBody(req);
       try {
@@ -630,7 +641,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
     if (url === '/api/ai/epiphany' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
       }
       const q = GROWTH.loadQuests();
@@ -646,7 +657,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           artifactA: a,
           artifactB: b,
           mainTitle: (activeMain && activeMain.title) || '',
-        });
+        }, fetchOpts(true));
         return sendJson(res, 200, {
           ...r,
           fromTitles: [a.questTitle, b.questTitle],
@@ -660,7 +671,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
       }
       const q = GROWTH.loadQuests();
@@ -672,7 +683,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           lastTrace: String((body && body.lastTrace) || (activeMain && activeMain.lastTrace) || ''),
           recentPages,
           durationMin: Number((body && body.durationMin) || 25) || 25,
-        });
+        }, fetchOpts(false));
         let committed = null;
         if (body && body.commit && draft.ok) {
           let written = null;
@@ -707,7 +718,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
       }
       const profile = GROWTH.getProfile();
@@ -729,7 +740,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           remainMin: Math.round(Number(qSum.remainMin || 0)),
           ambientLux: mj && mj.lastReading && mj.lastReading.lux != null ? mj.lastReading.lux : null,
           recentArtifacts: (q.artifacts || []).slice(0, 4),
-        });
+        }, fetchOpts(false));
         return sendJson(res, 200, r, cors);
       } catch (e) {
         return sendJson(res, 500, { ok: false, error: e.message || String(e) }, cors);
@@ -746,7 +757,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       const activeMain = (q.main || []).find((m) => m && m.status !== 'done') || (q.main || [])[0] || null;
       const qSum = QUOTA2.summary() || {};
       const siteName = String((body && body.siteName) || '娱乐站点').slice(0, 40);
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 200, {
           ok: true,
           offline: true,
@@ -761,13 +772,146 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           lastTrace: (activeMain && activeMain.lastTrace) || '',
           siteName,
           remainMin: Math.round(Number(qSum.remainMin || 0)),
-        });
+        }, fetchOpts(false));
         return sendJson(res, 200, r, cors);
       } catch (e) {
         return sendJson(res, 500, { ok: false, error: e.message || String(e) }, cors);
       }
     }
   
+    if (url === '/api/ai/runtime/status' && req.method === 'GET') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!LOCAL_AI_RUNTIME) return sendJson(res, 503, { ok: false, error: 'local AI runtime unavailable' }, cors);
+      const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
+      const status = await LOCAL_AI_RUNTIME.getStatus(mcfg);
+      return sendJson(res, 200, status, cors);
+    }
+
+    if (url === '/api/ai/runtime/config' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!LOCAL_AI_RUNTIME) return sendJson(res, 503, { ok: false, error: 'local AI runtime unavailable' }, cors);
+      const body = await readBody(req);
+      try {
+        const saved = LOCAL_AI_RUNTIME.saveRuntimeConfig({
+          executable: body && body.executable,
+          args: (body && body.args) ?? [],
+          cwd: (body && body.cwd) ?? '',
+        });
+        return sendJson(res, 200, saved, cors);
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e.message || String(e) }, cors);
+      }
+    }
+
+    if (url === '/api/ai/runtime/start' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!LOCAL_AI_RUNTIME) return sendJson(res, 503, { ok: false, error: 'local AI runtime unavailable' }, cors);
+      const body = await readBody(req);
+      const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
+      try {
+        const override = body && typeof body.executable === 'string' && body.executable.trim()
+          ? { executable: body.executable, args: body.args ?? [], cwd: body.cwd ?? '' }
+          : null;
+        const result = await LOCAL_AI_RUNTIME.start(mcfg, override);
+        emitSystemPulse('local_ai_start', '🤖 本地 AI 模型服务已触发启动', { priority: 'low' });
+        return sendJson(res, 200, result, cors);
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e.message || String(e) }, cors);
+      }
+    }
+
+    if (url === '/api/ai/runtime/stop' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      if (!LOCAL_AI_RUNTIME) return sendJson(res, 503, { ok: false, error: 'local AI runtime unavailable' }, cors);
+      const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
+      const result = await LOCAL_AI_RUNTIME.stop(mcfg);
+      if (result.ok) emitSystemPulse('local_ai_stop', '⏹ 本地 AI 模型服务已停止', { priority: 'low' });
+      return sendJson(res, result.ok ? 200 : 409, result, cors);
+    }
+
+    if (url === '/api/ai/mobile-voice-note' && req.method === 'POST') {
+      if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) {
+        return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
+      }
+      const body = await readBody(req, 10 * 1024 * 1024);
+      let text = String((body && body.text) || '').trim();
+      if (!text && body && body.audioBase64) {
+        const baseCfg = typeof getAiModelCfg === 'function' ? (getAiModelCfg() || {}) : {};
+        const asrCfg = {
+          ...baseCfg,
+          asrBaseUrl: String(body.asrBaseUrl || baseCfg.asrBaseUrl || baseCfg.baseUrl || '').trim(),
+          asrModel: String(body.asrModel || baseCfg.asrModel || 'whisper-1').trim(),
+        };
+        if (!asrCfg.asrBaseUrl) {
+          return sendJson(res, 400, { ok: false, error: '未配置本地语音转写端点' }, cors);
+        }
+        try {
+          const tr = await transcribeLocalAudio(asrCfg, {
+            audioBase64: body.audioBase64,
+            mimeType: body.mimeType || 'audio/mp4',
+            filename: body.filename || 'mobile-voice.m4a',
+            language: body.language || 'zh',
+          });
+          text = String((tr && tr.text) || '').trim();
+        } catch (e) {
+          return sendJson(res, 500, { ok: false, error: e.message || String(e) }, cors);
+        }
+      }
+      if (!text) {
+        return sendJson(res, 400, { ok: false, error: '语音或文本内容为空' }, cors);
+      }
+      let lifeContext = null;
+      if (EVOLUTION && typeof EVOLUTION.detectLifeContextFromText === 'function') {
+        const hit = EVOLUTION.detectLifeContextFromText(text);
+        if (hit) {
+          const added = EVOLUTION.addLifeContext({ label: hit.label || text.slice(0, 40), mode: hit.mode || 'gentle_override', ttlDays: hit.ttlDays || 3 });
+          if (added && added.ok) lifeContext = added.item;
+        }
+      }
+      let artifact = null;
+      if (GROWTH && typeof GROWTH.upsertArtifact === 'function') {
+        const up = GROWTH.upsertArtifact({
+          questId: `mobile_voice_${Date.now()}`,
+          questTitle: `📱 随身语音：${text.slice(0, 28)}`,
+          note: text.slice(0, 1800),
+          tags: ['手机随身副脑', ...(lifeContext ? ['生活事件'] : [])],
+          source: 'mobile',
+        });
+        if (up && up.ok) artifact = up.artifact;
+      }
+      emitSystemPulse('mobile_voice', `📱 收到手机随身语音：${text.slice(0, 40)}`, { priority: 'low' });
+      return sendJson(res, 200, { ok: true, text, lifeContext, artifact }, cors);
+    }
+
+    if (url === '/api/ai/transcribe' && req.method === 'POST') {
+      if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) {
+        return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
+      }
+      const body = await readBody(req, 10 * 1024 * 1024);
+      const baseCfg = typeof getAiModelCfg === 'function' ? (getAiModelCfg() || {}) : {};
+      const asrCfg = {
+        ...baseCfg,
+        asrBaseUrl: String((body && body.asrBaseUrl) || baseCfg.asrBaseUrl || baseCfg.baseUrl || '').trim(),
+        asrModel: String((body && body.asrModel) || baseCfg.asrModel || 'whisper-1').trim(),
+      };
+      if (!asrCfg.asrBaseUrl) {
+        return sendJson(res, 400, { ok: false, error: '未配置本地语音转写端点（asrBaseUrl / baseUrl）' }, cors);
+      }
+      try {
+        const result = await transcribeLocalAudio(asrCfg, {
+          audioBase64: body && body.audioBase64,
+          mimeType: (body && body.mimeType) || 'audio/webm',
+          filename: (body && body.filename) || 'voice.webm',
+          language: (body && body.language) || 'zh',
+          prompt: (body && body.prompt) || '',
+        });
+        return sendJson(res, 200, result, cors);
+      } catch (e) {
+        const status = e instanceof TypeError ? 400 : 500;
+        return sendJson(res, status, { ok: false, error: e.message || String(e) }, cors);
+      }
+    }
+
     if (url === '/api/evolution/causal-lift' && req.method === 'GET') {
       if (!EVOLUTION || typeof EVOLUTION.computeCausalLift !== 'function') {
         return sendJson(res, 503, { ok: false, error: 'evolution causal lift unavailable' }, cors);
@@ -778,7 +922,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
     if (url === '/api/ai/blindspots' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
-      if (!mcfg || !(mcfg.local || mcfg.apiKey) || !mcfg.baseUrl || !mcfg.model) {
+      if (!canUseAi(mcfg)) {
         return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
       }
       const q = GROWTH.loadQuests();
@@ -795,7 +939,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           artifacts: arts,
           missedCheckpoints: missed,
           mainTitle: (activeMain && activeMain.title) || '',
-        });
+        }, fetchOpts(true));
         return sendJson(res, r.ok ? 200 : 400, r, cors);
       } catch (e) {
         return sendJson(res, 500, { ok: false, error: e.message || String(e) }, cors);

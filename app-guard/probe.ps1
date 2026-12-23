@@ -26,6 +26,12 @@ public static class IdleProbe
     [DllImport("user32.dll")]
     private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
 
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
     public static int IdleMs()
     {
         try
@@ -92,9 +98,13 @@ function Invoke-Probe([string]$Mode) {
     }
 
     if ($Mode -eq 'snap') {
+        $idleMs = Get-IdleMs
+        $foreground = [IdleProbe]::GetForegroundWindow()
+        [uint32]$foregroundPid = 0
+        [void][IdleProbe]::GetWindowThreadProcessId($foreground, [ref]$foregroundPid)
         $rows = [System.Collections.Generic.List[object]]::new()
         foreach ($p in (Get-Process)) {
-            if ($p.MainWindowHandle -eq 0) { continue }
+            if ($p.MainWindowHandle -eq 0 -and $p.Id -ne $foregroundPid) { continue }
             $exePath = ''
             try { $exePath = [string]$p.Path } catch { $exePath = '' }
 
@@ -109,11 +119,12 @@ function Invoke-Probe([string]$Mode) {
                 path  = $exePath
                 prod  = $prod
                 title = [string]$p.MainWindowTitle
+                fg    = ($foregroundPid -ne 0 -and $p.Id -eq $foregroundPid)
             })
         }
 
         $obj = [pscustomobject]@{
-            idle  = (Get-IdleMs)
+            idle  = $idleMs
             procs = @($rows.ToArray())
         }
         return (ConvertTo-Json -InputObject $obj -Compress -Depth 4)

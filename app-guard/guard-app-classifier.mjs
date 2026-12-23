@@ -1,5 +1,89 @@
 const norm = (s) => String(s || '').toLowerCase().replace(/\.exe$/, '').trim();
 
+export const DEFAULT_STUDY_APPS = new Set([
+  'code', 'cursor', 'windsurf', 'zed', 'devenv',
+  'idea64', 'pycharm64', 'clion64', 'goland64', 'webstorm64', 'rider64', 'androidstudio', 'studio64',
+  'obsidian', 'typora', 'logseq', 'anki', 'zotero', 'onenote', 'xmind', 'notion',
+  'sumatrapdf', 'acrobat', 'acrord32', 'foxitpdfreader', 'cajviewer',
+  'winword', 'wps', 'powerpnt', 'notepad++',
+  'open deeptutor', 'codex', 'claude',
+  'nvim', 'neovim', 'jupyter', 'matlab', 'kicad', 'uv4', 'stm32cubeide',
+]);
+
+export function evaluateStudyContext({
+  rows = [],
+  chargeable = [],
+  page = null,
+  cliFocused = false,
+  activeSession = null,
+  idle = false,
+  hasPhysicalSensor = false,
+  physicalPresent = false,
+  mobileEntertainSec = 0,
+  studyApps = null,
+  nowMs = Date.now(),
+} = {}) {
+  if (!Array.isArray(rows)) throw new TypeError('rows must be an array');
+  if (!Array.isArray(chargeable)) throw new TypeError('chargeable must be an array');
+  if (!Number.isFinite(nowMs)) throw new TypeError('nowMs must be finite');
+
+  const extraStudyApps = Array.isArray(studyApps)
+    ? new Set(studyApps.map(norm).filter(Boolean))
+    : null;
+  const isStudyApp = (name) => {
+    const n = norm(name);
+    if (!n) return false;
+    return DEFAULT_STUDY_APPS.has(n) || Boolean(extraStudyApps && extraStudyApps.has(n));
+  };
+
+  const fgRow = rows.find((r) => r && r.fg) || null;
+  const fgChargeable = Boolean(fgRow && chargeable.some((r) => r === fgRow || (r && fgRow.pid != null && r.pid === fgRow.pid)));
+  const noChargeable = chargeable.length === 0;
+
+  const sessionRunning = Boolean(
+    activeSession
+    && typeof activeSession === 'object'
+    && activeSession.questId
+    && !activeSession.decisionTimerOnly
+    && Date.parse(activeSession.endAt) > nowMs,
+  );
+  const onStudyPage = Boolean(fgRow && page?.browser && norm(page.browser) === norm(fgRow.name)
+    && page.tier === 'study' && page.fresh && page.visible !== false && !fgChargeable);
+  const focusStudy = Boolean(fgRow && ((cliFocused && noChargeable) || (sessionRunning && !fgChargeable)));
+  const onStudyApp = Boolean(fgRow && !fgChargeable && isStudyApp(fgRow.name));
+  const physicalDeskStudy = Boolean(
+    hasPhysicalSensor
+    && physicalPresent === true
+    && noChargeable
+    && (Number(mobileEntertainSec) || 0) === 0
+    && (onStudyPage || focusStudy || onStudyApp || sessionRunning),
+  );
+
+  const locked = ['lockapp', 'logonui'].includes(norm(fgRow?.name));
+  const learning = !locked && (((onStudyPage || focusStudy || onStudyApp) && !idle) || physicalDeskStudy);
+  const pageActive = Boolean(
+    (page && page.fresh && page.visible !== false)
+    || focusStudy
+    || onStudyApp
+    || physicalDeskStudy,
+  );
+  const source = onStudyPage
+    ? 'study_page'
+    : (focusStudy ? 'focus_session' : (onStudyApp ? 'study_app' : (physicalDeskStudy ? 'physical_desk' : 'none')));
+
+  return {
+    onStudyPage,
+    focusStudy,
+    onStudyApp,
+    sessionRunning,
+    physicalDeskStudy,
+    learning,
+    pageActive,
+    source,
+    fgApp: fgRow ? norm(fgRow.name) : '',
+  };
+}
+
 // ---------- 额度分类 ----------
 
 // 返回 null 表示「放行」，返回字符串表示「计入额度」及原因

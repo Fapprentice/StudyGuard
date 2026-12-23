@@ -91,19 +91,25 @@ export function createLegacyTaskStore({
     writeFileSync(tasksPath, JSON.stringify(t, null, 2));
   }
 
-  function studyEvidence() {
-    const st = readState();
-    const realMin = Math.round((Number(st.studyRealSec) || 0) / 60);
+  function studyEvidence(vs = getValidTime().summary()) {
+    if (!Number.isSafeInteger(vs.validSec) || vs.validSec < 0) throw new RangeError('invalid validSec');
+    const realMin = Math.floor(vs.validSec / 60);
     const sv = readStudy();
-    const manualMin = sv.date === todayStr() ? Number(sv.minutes) || 0 : 0;
+    const autoMin = sv.sessions.reduce((total, row) => {
+      if (row.source !== 'auto' && !(row.source === undefined && row.note === '有效分钟自动结算')) return total;
+      if (!Number.isSafeInteger(row.minutes) || row.minutes <= 0) throw new RangeError('invalid automatic minutes');
+      return total + row.minutes;
+    }, 0);
+    const manualMin = sv.date === todayStr() ? sv.minutes - autoMin : 0;
+    if (!Number.isSafeInteger(manualMin) || manualMin < 0) throw new RangeError('invalid manual minutes');
     return { realMin, manualMin, totalMin: realMin + manualMin };
   }
 
   function taskCtx() {
     const st = readState();
-    const ev = studyEvidence();
     const vs = getValidTime().summary();
-    const validMin = vs.validSec > 0 ? Math.round(vs.validSec / 60) : ev.realMin;
+    const ev = studyEvidence(vs);
+    const validMin = ev.realMin;
     return {
       ...ev,
       validMin,

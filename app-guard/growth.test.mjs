@@ -1,10 +1,57 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createGrowthEngine, isSubstantiveNote } from './growth.mjs';
+import { createGrowthEngine, isSubstantiveNote, focusTarget, readyForAutoFocus } from './growth.mjs';
 import { TOOLS, levelAllowed } from './agent.mjs';
+
+test('automatic focus follows the matching page without reordering tasks or overwriting a manual session', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-focus-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const make = () => createGrowthEngine({ dataDir: dir, nowFn: () => new Date('2026-12-02T10:00:00Z') });
+  const g = make();
+  assert.equal(g.searchArtifacts({day:'2026-02-30'}).error, 'invalid_day');
+  assert.equal(g.searchArtifacts({questId:' '}).error, 'invalid_quest');
+  const url = 'https://example.org/course/3';
+  const target = g.createQuest({ title: '高等数学复习', resumeTarget: url, estMin: 8 });
+  const other = g.createQuest({ title: '英语写作练习' });
+  const page = {url, title:'第三讲'};
+  const dash = g.getDashboard({studyPage:page});
+  assert.equal(dash.quests.main[0].id, other.id);
+  assert.deepEqual(dash.focusPlan, {questId: target.id, durationMin: 8, basis:'url'});
+  assert.equal(g.getDashboard().focusPlan, null);
+  assert.equal(focusTarget([target,target], url, ''), null);
+  assert.equal(focusTarget([other,target], '', '英语写作练习 - 例句').task.id, other.id);
+  assert.throws(() => focusTarget([], null, ''), TypeError);
+  g.settleAmbientBlock({currentValidSec:1500, contextUrl:url, contextLabel:page.title});
+  const q = g.loadQuests();
+  assert.equal(q.artifacts[0].questId, target.id);
+  assert.equal(g.searchArtifacts({day:'2026-12-02', questId:target.id}).total, 1);
+  assert.equal(g.searchArtifacts({day:'2026-12-01'}).total, 0);
+  assert.equal(g.searchArtifacts({questId:other.id}).total, 0);
+  assert.equal(q.main[0].progressCount, 0);
+  g.settleAmbientBlock({currentValidSec:3000});
+  assert.match(g.loadQuests().artifacts[0].questId, /^auto_deep:/);
+  const session = g.startSession(target.id, {source:'automatic',durationMin:8}).session;
+  assert.equal(session.automatic,true);
+  assert.equal(g.startSession(other.id, {source:'automatic'}).ok,false);
+  assert.equal(g.clearSession(session.sessionId).ok,true);
+  assert.equal(make().startSession(target.id, {source:'automatic'}).ok,false);
+  assert.equal(g.startSession(other.id).ok,true);
+  g.updateProfile({rules:{autopilot:false}});
+  assert.equal(g.getDashboard({studyPage:page}).focusPlan,null);
+});
+
+test('automatic focus needs recent measured minutes and a live learning session', () => {
+  const valid = {sessionSec:330, resting:false, minutes:[1,2,3,4,5].map(m=>({m,ok:true,validSec:60}))};
+  assert.equal(readyForAutoFocus(valid,360000),true);
+  assert.equal(readyForAutoFocus(valid,420000),false);
+  assert.equal(readyForAutoFocus({...valid,sessionSec:0},360000),false);
+  assert.equal(readyForAutoFocus({...valid,resting:true},360000),false);
+  assert.throws(()=>readyForAutoFocus({...valid,minutes:[{m:5,ok:true,validSec:-1}]},360000),TypeError);
+});
 
 test('growth v3: profile customization, multi-attribute EXP and level-up feed', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-growth-test-'));
@@ -1087,4 +1134,165 @@ test('pending trial matches survive the resolved-history cap and stale-step conf
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function decisionTimerFixture(t) {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sg-claimed-session-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const nowFn = () => new Date('2026-12-01T10:00:00Z');
+  const engine = createGrowthEngine({ dataDir, nowFn });
+  const task = engine.createQuest({ kind: 'main', title: 'synthetic private title' });
+  const file = path.join(dataDir, 'quests.json');
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const options = { durationMin: 5, decisionClaimId: 'a1'.repeat(16), decisionCheck: () => true };
+  return { engine, dataDir, nowFn, file, read, id: task.id, options };
+}
+
+test('decision timer: pre-commit interruption, invalid claims and stale snapshots never overwrite a competing start', (t) => {
+  const { engine, file, read, id, options } = decisionTimerFixture(t);
+  const initial = readFileSync(file, 'utf8');
+  for (const patch of [
+    { source: 'automatic' }, { durationMin: 6 }, { decisionCheck: undefined },
+    { decisionCheck: () => false }, { decisionCheck: () => 'yes' },
+    { decisionClaimId: undefined }, { decisionClaimId: 'invalid' }, { decisionClaimId: 'A'.repeat(32) },
+  ]) {
+    assert.equal(engine.startSession(id, { ...options, ...patch }).error, 'decision_unavailable');
+  }
+  assert.throws(() => engine.startSession(id, {
+    ...options, decisionCheck() { throw Error('before write'); },
+  }), /before write/);
+  assert.equal(readFileSync(file, 'utf8'), initial);
+  const result = engine.startSession(id, {
+    ...options, decisionCheck() { return engine.startSession(id, { durationMin: 5 }).ok; },
+  });
+  assert.equal(result.error, 'decision_unavailable');
+  const q = read();
+  assert.equal(q.sessionStarts.length, 1);
+  assert.equal(q.activeSession.sessionId, q.sessionStarts[0].sessionId);
+  assert.equal(q.activeSession.decisionTimerOnly, undefined);
+  assert.equal(q.sessionStarts[0].decisionClaimHash, undefined);
+  assert.equal(engine.startSession(id, options).error, 'decision_unavailable');
+  assert.deepEqual(read(), q);
+});
+
+test('decision timer: interrupted after JSON rename leaves one private digest, no settlement or replay', (t) => {
+  const { engine, dataDir, nowFn, read, id, options } = decisionTimerFixture(t);
+  const before = read();
+  const interrupted = createGrowthEngine({
+    dataDir, nowFn,
+    stateDb: { setJson() { throw Error('mirror unavailable'); } },
+    log() { throw Error('after authoritative write'); },
+  });
+  assert.throws(() => interrupted.startSession(id, options), /after authoritative write/);
+  const saved = read();
+  const { sessionId, startedAt, endAt } = saved.activeSession;
+  assert.equal(saved.activeSession.decisionTimerOnly, true);
+  assert.equal(saved.activeSession.estMin, 5);
+  assert.equal(Date.parse(endAt) - Date.parse(startedAt), 300000);
+  assert.deepEqual(saved.sessionStarts, [{
+    sessionId, startedAt, source: 'user', decisionTimerOnly: true, estMin: 5,
+    decisionClaimHash: createHash('sha256').update(options.decisionClaimId).digest('hex'),
+  }]);
+  assert.equal(JSON.stringify(saved).includes(options.decisionClaimId), false);
+  assert.equal(saved.activeSession.decisionClaimHash, undefined);
+  assert.equal(engine.settleSession({ sessionId }).error, 'timer_only');
+  const expiry = engine.settleExpiredSession({ nowMs: Date.parse(endAt), currentValidSec: 300 });
+  assert.equal(expiry.settled, false);
+  assert.equal(expiry.reason, 'timer_only');
+  assert.equal(engine.startSession(id, options).error, 'decision_unavailable');
+  assert.equal(read().activeSession, null);
+  assert.deepEqual(read().sessionStarts, saved.sessionStarts);
+  assert.deepEqual(read().artifacts, before.artifacts);
+  assert.deepEqual(read().settledSessionIds, before.settledSessionIds);
+});
+
+test('decision timer: legacy history stays unmarked and missing or corrupt data is never repaired', (t) => {
+  const { engine, dataDir, file, read, id, options } = decisionTimerFixture(t);
+  const legacy = { source: 'user', startedAt: '2026-12-01T09:00:00.000Z' };
+  writeFileSync(file, JSON.stringify({ ...read(), sessionStarts: [legacy] }));
+  assert.equal(engine.startSession(id, options).ok, true);
+  assert.deepEqual(read().sessionStarts[0], legacy);
+  assert.equal(engine.clearSession(read().activeSession.sessionId).ok, true);
+  const broken = { ...read(), sessionStarts: [null] };
+  writeFileSync(file, JSON.stringify(broken));
+  assert.equal(engine.startSession(id, options).error, 'decision_unavailable');
+  assert.deepEqual(read(), broken);
+  writeFileSync(file, '{corrupt');
+  assert.throws(() => engine.startSession(id, options), SyntaxError);
+  assert.equal(readFileSync(file, 'utf8'), '{corrupt');
+  const missing = createGrowthEngine({ dataDir: path.join(dataDir, 'missing') });
+  assert.throws(() => missing.startSession(id, options), { code: 'ENOENT' });
+});
+
+test('托管暂停跨重启生效，到期恢复，切至手动后不再自动恢复', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-auto-pause-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let now = Date.parse('2026-12-02T10:00:00Z');
+  const open = () => createGrowthEngine({ dataDir: dir, nowFn: () => new Date(now) });
+  const g = open();
+  const task = g.createQuest({title:'复习积分'});
+  const session = g.startSession(task.id).session;
+  const pause = {pauseAutopilotMin:30};
+  const expires = now + 1800000;
+  assert.equal(g.updateProfile(pause).rules.autopilotResumeAt, expires);
+  assert.equal(g.getDashboard().activeSession.sessionId, session.sessionId);
+  assert.throws(() => g.updateProfile(pause), /运行中/);
+  g.clearSession(session.sessionId);
+  now = expires - 1;
+  const resumed = open();
+  assert.equal(resumed.getProfile().rules.autopilot, false);
+  assert.equal(resumed.settleAmbientBlock({currentValidSec:1500}).disabled, true);
+  const rules = resumed.getProfile().rules;
+  assert.equal(resumed.updateProfile({rules:{...rules, constraintLevel:'gentle'}}).rules.autopilotResumeAt,expires);
+  now = expires;
+  assert.equal(resumed.getProfile().rules.autopilot, true);
+  assert.equal(open().getProfile().rules.autopilotResumeAt, undefined);
+  assert.equal(resumed.settleAmbientBlock({currentValidSec:1500}).settled, true);
+  resumed.updateProfile(pause);
+  assert.equal(resumed.updateProfile({rules:{autopilot:true}}).rules.autopilotResumeAt, undefined);
+  resumed.updateProfile(pause);
+  resumed.updateProfile({rules:{autopilot:false}});
+  now += 3600000;
+  assert.equal(open().getProfile().rules.autopilot, false);
+  assert.throws(() => resumed.updateProfile(pause), /运行中/);
+});
+
+test('拒绝伪造托管期限、非法暂停时长和冲突操作', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-auto-invalid-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const g = createGrowthEngine({ dataDir: dir });
+  for (const value of [null, 0, -1, '30', NaN, Infinity, 60]) {
+    assert.throws(() => g.updateProfile({pauseAutopilotMin:value}), /30 分钟/);
+  }
+  assert.throws(() => g.updateProfile({pauseAutopilotMin:30,rules:{autopilot:true}}), /单独/);
+  assert.throws(() => g.updateProfile({rules:{autopilot:'false'}}), /布尔值/);
+  assert.throws(() => g.updateProfile({rules:{autopilotResumeAt:42}}), /不可直接/);
+  const p = g.getProfile();
+  assert.equal(p.rules.autopilot, true);
+  writeFileSync(path.join(dir, 'profile.json'), JSON.stringify({...p, rules:{...p.rules,autopilotResumeAt:'bad'}}));
+  assert.throws(() => g.getProfile(), /暂停状态无效/);
+});
+
+test('main ordering rejects stale or duplicate lists and deletion undo is single-use and expires', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-order-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  let time = Date.now();
+  const g = createGrowthEngine({dataDir:dir,nowFn:()=>new Date(time)});
+  const a = g.createQuest({title:'A'});
+  g.createQuest({title:'B'});
+  const order = () => g.loadQuests().main.map(m => m.id);
+  const ids = order().reverse();
+  assert.equal(g.reorderMain(ids.slice(1)).ok,false);
+  assert.equal(g.reorderMain(ids.map(()=>a.id)).ok,false);
+  assert.equal(g.reorderMain(ids).ok,true);
+  assert.deepEqual(order(),ids);
+  const {undoToken} = g.deleteQuest(a.id,true);
+  assert.ok(undoToken);
+  assert.equal(g.restoreQuest('wrong').ok,false);
+  assert.equal(g.restoreQuest(undoToken).ok,true);
+  assert.deepEqual(order(),ids);
+  assert.equal(g.restoreQuest(undoToken).ok,false);
+  const next = g.deleteQuest(a.id,true);
+  time += 31000;
+  assert.equal(g.restoreQuest(next.undoToken).ok,false);
 });

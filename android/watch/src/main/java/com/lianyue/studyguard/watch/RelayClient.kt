@@ -19,6 +19,7 @@ object RelayClient {
         val usedMobileMin: Int,
         val updatedAt: String,
         val nextQuestTitle: String = "",
+        val nudgeUntilMs: Long = 0,
         val activeSessionJson: String = "",
         val eventsJson: String = "[]",
         val dailyJson: String = "[]",
@@ -37,6 +38,9 @@ object RelayClient {
     data class QuotaResult(val quota: Quota?, val error: String = "")
 
     fun postHealth(prefs: Prefs, payload: String): String? {
+        if (prefs.lanConfigured()) {
+            return postHealthLan(prefs, payload)
+        }
         val base = prefs.relayUrl.trim().trimEnd('/')
         val device = prefs.deviceId.trim()
         val token = prefs.token.trim()
@@ -64,13 +68,58 @@ object RelayClient {
                 null
             }
         } catch (e: Exception) {
-            e.message ?: "网络错误"
+            checkSyncCancellation(e)
+            "上传请求失败"
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun postHealthLan(prefs: Prefs, payload: String): String? {
+        val base = prefs.lanUrl.trim().trimEnd('/')
+        val device = prefs.deviceId.trim()
+        val token = prefs.lanToken.trim()
+        if (base.isBlank() || device.isBlank() || token.isBlank()) return "未配置局域网同步"
+        val bodyObj = try {
+            JSONObject(payload).apply {
+                if (!has("device") || optString("device", "").isBlank()) put("device", device)
+            }
+        } catch (_: Exception) {
+            return "健康数据格式无效"
+        }
+        val body = bodyObj.toString().toByteArray(Charsets.UTF_8)
+        val conn = (URL("$base/api/mobile/watch-sync").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 6000
+            readTimeout = 8000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Connection", "close")
+        }
+        return try {
+            conn.outputStream.use { it.write(body) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code !in 200..299) {
+                val msg = try { JSONObject(text).optString("error", text) } catch (_: Exception) { text }
+                "LAN $code: ${msg.take(120)}"
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            checkSyncCancellation(e)
+            "局域网上传失败"
         } finally {
             conn.disconnect()
         }
     }
 
     fun fetchQuota(prefs: Prefs): QuotaResult {
+        if (prefs.lanConfigured()) {
+            return fetchQuotaLan(prefs)
+        }
         val base = prefs.relayUrl.trim().trimEnd('/')
         val device = prefs.deviceId.trim()
         val token = prefs.token.trim()
@@ -107,6 +156,7 @@ object RelayClient {
                         usedMobileMin = q.optInt("usedMobileMin", 0),
                         updatedAt = root.optString("updatedAt", q.optString("updatedAt", "")),
                         nextQuestTitle = q.optString("nextQuestTitle", ""),
+                        nudgeUntilMs = q.optLong("nudgeUntilMs"),
                         activeSessionJson = q.optJSONObject("activeSession")?.toString() ?: "",
                         eventsJson = q.optJSONArray("events")?.toString() ?: "[]",
                         dailyJson = q.optJSONArray("daily")?.toString() ?: "[]",
@@ -124,7 +174,52 @@ object RelayClient {
                 )
             }
         } catch (e: Exception) {
-            QuotaResult(null, e.message ?: "网络错误")
+            checkSyncCancellation(e)
+            QuotaResult(null, "额度请求失败")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchQuotaLan(prefs: Prefs): QuotaResult {
+        val base = prefs.lanUrl.trim().trimEnd('/')
+        val token = prefs.lanToken.trim()
+        if (base.isBlank() || token.isBlank()) return QuotaResult(null, "未配置局域网同步")
+        val conn = (URL("$base/api/mobile/jitai-policy").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5000
+            readTimeout = 6000
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Connection", "close")
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code !in 200..299) {
+                val msg = try { JSONObject(text).optString("error", text) } catch (_: Exception) { text }
+                QuotaResult(null, "LAN $code: ${msg.take(120)}")
+            } else {
+                val root = JSONObject(text)
+                val activeTitle = root.optString("pcFocusTitle", "")
+                val activeSessionJson = if (root.optBoolean("pcFocusActive", false) && activeTitle.isNotBlank()) {
+                    JSONObject().put("title", activeTitle).toString()
+                } else ""
+                QuotaResult(
+                    Quota(
+                        monthKey = "",
+                        remainMin = root.optDouble("remainMin", 0.0),
+                        totalMin = root.optDouble("remainMin", 0.0),
+                        usedMin = 0,
+                        usedMobileMin = 0,
+                        updatedAt = SyncCoordinator.isoTime(System.currentTimeMillis()),
+                        activeSessionJson = activeSessionJson,
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            checkSyncCancellation(e)
+            QuotaResult(null, "局域网额度读取失败")
         } finally {
             conn.disconnect()
         }

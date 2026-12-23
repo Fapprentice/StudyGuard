@@ -54,6 +54,57 @@ class Prefs(context: Context) {
         get() = sp.getString("last_status", "") ?: ""
         set(v) = sp.edit().putString("last_status", v).apply()
 
+    var lastSyncError: String
+        get() = sp.getString("last_sync_error", "") ?: ""
+        set(v) = sp.edit().putString("last_sync_error", v).apply()
+
+    var pcLedgerEpoch: Int
+        get() = sp.getInt("pc_ledger_epoch", 0)
+        set(v) = sp.edit().putInt("pc_ledger_epoch", v).apply()
+
+    var lastConfirmedRemainMin: Double
+        get() {
+            val raw = sp.getString("last_confirmed_remain_min", null) ?: return -1.0
+            return raw.toDoubleOrNull() ?: -1.0
+        }
+        set(v) = sp.edit().putString("last_confirmed_remain_min", v.toString()).apply()
+
+    var lastConfirmedAt: Long
+        get() = sp.getLong("last_confirmed_at", 0L)
+        set(v) = sp.edit().putLong("last_confirmed_at", v).apply()
+
+    var lastHealthSyncAt: Long
+        get() = sp.getLong("last_health_sync_at", 0L)
+        set(v) = sp.edit().putLong("last_health_sync_at", v).apply()
+
+    var lastPolicySyncAt: Long
+        get() = sp.getLong("last_policy_sync_at", 0L)
+        set(v) = sp.edit().putLong("last_policy_sync_at", v).apply()
+
+    var cachedPolicyJson: String
+        get() = sp.getString("cached_policy_json", "") ?: ""
+        set(v) = sp.edit().putString("cached_policy_json", v).apply()
+
+    var cachedStudyTaskJson: String
+        get() = sp.getString("cached_study_task_json", "") ?: ""
+        set(v) = sp.edit().putString("cached_study_task_json", v).apply()
+
+    var lastStudyPackSyncAt: Long
+        get() = sp.getLong("last_study_pack_sync_at", 0L)
+        set(v) = sp.edit().putLong("last_study_pack_sync_at", v).apply()
+
+    var localLlmUrl: String
+        get() = sp.getString("local_llm_url", "") ?: ""
+        set(v) = sp.edit().putString("local_llm_url", v).apply()
+
+    var subjectiveFatigue: Int
+        get() = sp.getInt("subjective_fatigue", 0)
+        set(v) = sp.edit().putInt("subjective_fatigue", v).apply()
+
+    var subjectiveFatigueDate: String
+        get() = sp.getString("subjective_fatigue_date", "") ?: ""
+        set(v) = sp.edit().putString("subjective_fatigue_date", v).apply()
+
     var pcLanUrl: String
         get() = sp.getString("pc_lan_url", "") ?: ""
         set(v) = sp.edit().putString("pc_lan_url", v).apply()
@@ -85,18 +136,8 @@ class Prefs(context: Context) {
 
     fun lastExit(): MutableMap<String, Long> {
         val out = mutableMapOf<String, Long>()
-        try {
-            val obj = JSONObject(sp.getString("last_exit", "{}") ?: "{}")
-            for (key in obj.keys()) out[key] = obj.optLong(key)
-        } catch (_: Exception) {
-        }
+        val obj = JSONObject(sp.getString("last_exit", "{}"))
+        for (key in obj.keys()) out[key] = obj.getLong(key)
         return out
-    }
-
-    fun saveLastExit(map: Map<String, Long>) {
-        val obj = JSONObject()
-        val cutoff = System.currentTimeMillis() - 2 * 86400000L
-        for ((k, v) in map) if (v >= cutoff) obj.put(k, v)
-        sp.edit().putString("last_exit", obj.toString()).apply()
     }
 }

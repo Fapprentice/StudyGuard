@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import org.json.JSONObject
 
 class HealthDb(context: Context) : SQLiteOpenHelper(context, "watch-health.db", null, 1) {
 
@@ -27,17 +26,28 @@ class HealthDb(context: Context) : SQLiteOpenHelper(context, "watch-health.db", 
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
 
-    fun insert(batchId: String, capturedAt: Long, payload: String): Boolean {
+    enum class Stored { INSERTED, ALREADY_PENDING, ALREADY_SENT, CONFLICT, FAILED }
+
+    fun insert(row: Row): Stored {
         val values = ContentValues().apply {
-            put("batch_id", batchId)
-            put("captured_at", capturedAt)
-            put("payload", payload)
+            put("batch_id", row.batchId)
+            put("captured_at", row.capturedAt)
+            put("payload", row.payload)
             put("sent", 0)
         }
-        return writableDatabase.insertWithOnConflict(
-            "snapshots", null, values, SQLiteDatabase.CONFLICT_IGNORE
-        ) != -1L
+        val db = writableDatabase
+        val id = db.insertWithOnConflict("snapshots", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        if (id > 0L) return Stored.INSERTED
+        // IGNORE does not prove that a matching batch was persisted. Never replace
+        // an older row or reset its sent flag merely because its ID collided.
+        return db.query("snapshots", arrayOf("batch_id", "captured_at", "payload", "sent"),
+            "batch_id = ?", arrayOf(row.batchId), null, null, null, "1").use { cursor ->
+            if (!cursor.moveToFirst()) return@use Stored.FAILED
+            val existing = Row(cursor.getString(0), cursor.getLong(1), cursor.getString(2))
+            resolveExisting(row, existing, cursor.getInt(3))
+        }
     }
+
 
     fun pending(limit: Int = 30): List<Row> {
         val out = mutableListOf<Row>()
@@ -58,9 +68,11 @@ class HealthDb(context: Context) : SQLiteOpenHelper(context, "watch-health.db", 
         return out
     }
 
-    fun markSent(batchId: String) {
-        writableDatabase.execSQL("UPDATE snapshots SET sent = 1 WHERE batch_id = ?", arrayOf(batchId))
-    }
+    fun markSent(row: Row): Boolean =
+        writableDatabase.update("snapshots", ContentValues().apply { put("sent", 1) },
+            "batch_id = ? AND captured_at = ? AND payload = ? AND sent = 0",
+            arrayOf(row.batchId, row.capturedAt.toString(), row.payload)) == 1
+
 
     fun latest(): Row? {
         readableDatabase.query(
@@ -77,7 +89,7 @@ class HealthDb(context: Context) : SQLiteOpenHelper(context, "watch-health.db", 
         }
     }
 
-    fun latestPayloadWithSleep(): String? {
+    internal fun latestDisplayHours(report: (WatchDisplayCache.Issue) -> Unit): Double? {
         readableDatabase.query(
             "snapshots",
             arrayOf("payload"),
@@ -89,12 +101,7 @@ class HealthDb(context: Context) : SQLiteOpenHelper(context, "watch-health.db", 
             "30",
         ).use { c ->
             while (c.moveToNext()) {
-                val payload = c.getString(0)
-                try {
-                    val sleep = JSONObject(payload).optJSONObject("metrics")?.optJSONObject("sleep")
-                    if (sleep != null && sleep.optDouble("hours", 0.0) >= 0.1) return payload
-                } catch (_: Exception) {
-                }
+                WatchDisplayCache.historyHours(c.getString(0), report)?.let { return it }
             }
         }
         return null
@@ -104,4 +111,11 @@ class HealthDb(context: Context) : SQLiteOpenHelper(context, "watch-health.db", 
         val cutoff = System.currentTimeMillis() - days * 86400000L
         writableDatabase.execSQL("DELETE FROM snapshots WHERE captured_at < ? AND sent = 1", arrayOf(cutoff))
     }
+}
+
+internal fun resolveExisting(expected: HealthDb.Row, existing: HealthDb.Row, sent: Int): HealthDb.Stored = when {
+    expected != existing -> HealthDb.Stored.CONFLICT
+    sent == 0 -> HealthDb.Stored.ALREADY_PENDING
+    sent == 1 -> HealthDb.Stored.ALREADY_SENT
+    else -> HealthDb.Stored.FAILED
 }

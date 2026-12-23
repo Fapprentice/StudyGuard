@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -196,6 +197,7 @@ object QuotaClient {
                 hostLevel = q.optInt("hostLevel", 1),
                 attributesJson = q.optJSONArray("attributes")?.toString() ?: "[]",
                 nextQuestTitle = q.optString("nextQuestTitle", ""),
+                nudgeUntilMs = q.optLong("nudgeUntilMs"),
                 activeSessionJson = q.optJSONObject("activeSession")?.toString() ?: "",
                 eventsJson = q.optJSONArray("events")?.toString() ?: "[]",
                 dailyJson = q.optJSONArray("daily")?.toString() ?: "[]",
@@ -236,6 +238,7 @@ data class QuotaSnapshot(
     val hostLevel: Int = 1,
     val attributesJson: String = "[]",
     val nextQuestTitle: String = "",
+    val nudgeUntilMs: Long = 0,
     val activeSessionJson: String = "",
     val eventsJson: String = "[]",
     val dailyJson: String = "[]",
@@ -255,6 +258,7 @@ data class QuotaSnapshot(
 )
 
 object SyncCoordinator {
+    private const val TAG = "StudyGuardSync"
     data class Result(val ok: Boolean, val msg: String, val rows: Int, val collectedSec: Long)
 
     private fun dayString(offset: Int = 0): String {
@@ -268,6 +272,7 @@ object SyncCoordinator {
 
     private fun recentDays(): List<String> = listOf(dayString(-1), dayString(0))
 
+    @Synchronized
     fun run(context: Context): Result {
         val prefs = Prefs(context)
         if (!prefs.enabled) return Result(false, "未启用", 0, 0)
@@ -276,10 +281,40 @@ object SyncCoordinator {
         val collector = UsageCollector(context, prefs, db)
         if (!collector.hasUsageAccess()) return Result(false, "缺少使用情况访问权限", 0, 0)
 
-        val collected = try { collector.collect() } catch (e: Exception) { 0L }
+        val collectResult = try {
+            collector.collect()
+        } catch (e: Exception) {
+            val err = "用量采集失败：${e.message ?: e.javaClass.simpleName}"
+            Log.w(TAG, err, e)
+            prefs.lastSyncError = err
+            prefs.lastStatus = err
+            return Result(false, err, 0, 0)
+        }
+        val collected = collectResult.totalSec
+
         if (prefs.serverUrl.isBlank() || prefs.token.isBlank()) {
-            prefs.lastStatus = "已采集，未配置同步"
-            return Result(true, "已采集，未配置同步", 0, collected)
+            if (prefs.pcLanUrl.isNotBlank() && prefs.pcToken.isNotBlank()) {
+                val flush = LanDirectClient.flushLanUsageOutbox(context)
+                if (flush.pendingBatches > 0) {
+                    Scheduler.schedulePendingFlush(context)
+                }
+                if (flush.ok) {
+                    if (flush.flushedBatches > 0) {
+                        prefs.lastSyncAt = System.currentTimeMillis()
+                        prefs.lastSyncError = ""
+                        prefs.lastStatus = "局域网已确认 ${flush.flushedRows} 个应用"
+                        return Result(true, prefs.lastStatus, flush.flushedRows, collected)
+                    }
+                    prefs.lastStatus = "局域网已就绪（无新增用量）"
+                    return Result(true, prefs.lastStatus, 0, collected)
+                }
+                val errMsg = flush.error.ifBlank { "局域网暂不可达" }
+                prefs.lastStatus = "待补传 ${flush.pendingBatches} 批：${errMsg.take(60)}"
+                return Result(false, prefs.lastStatus, flush.pendingBatches, collected)
+            }
+            val pending = db.pendingLanUsageCount()
+            prefs.lastStatus = if (pending > 0) "已离线采集（待补传 $pending 批）" else "已采集，未配置同步"
+            return Result(true, prefs.lastStatus, 0, collected)
         }
 
         val rows = db.getRows(recentDays())
@@ -296,7 +331,7 @@ object SyncCoordinator {
                 put("label", r.label)
                 put("foregroundSec", r.seconds)
                 put("launches", r.launches)
-                put("lastEventAt", "")
+                put("lastEventAt", java.time.Instant.ofEpochMilli(prefs.lastCursor).toString())
             })
         }
         val batchId = UUID.randomUUID().toString()
@@ -316,19 +351,25 @@ object SyncCoordinator {
                 db.markSent(batch.id)
             }
             prefs.lastSyncAt = System.currentTimeMillis()
+            prefs.lastSyncError = ""
             prefs.lastStatus = "已同步"
             try {
                 val q = QuotaClient.fetch(prefs)
                 if (q.pcLanUrl.isNotBlank()) prefs.pcLanUrl = q.pcLanUrl
                 if (q.pcToken.isNotBlank()) prefs.pcToken = q.pcToken
+                prefs.lastConfirmedRemainMin = q.remainMin
+                prefs.lastConfirmedAt = System.currentTimeMillis()
                 maybeNotifyHost(context, q)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Relay quota fetch failed after ingest", e)
             }
             Result(true, "已同步 ${rows.size} 个应用", rows.size, collected)
         } catch (e: Exception) {
             val msg = e.message ?: "同步失败"
             if (batch != null) db.markFailed(batch.id, msg)
+            prefs.lastSyncError = msg.take(160)
             prefs.lastStatus = "失败：${msg.take(120)}"
+            Scheduler.schedulePendingFlush(context)
             Result(false, msg, rows.size, collected)
         }
     }
@@ -340,6 +381,7 @@ object SyncCoordinator {
 
     // 手机端主动预警通知（45 分钟冷却防打扰：心魔高危 / 超日 90 分钟过劳 / 娱乐余量告急）
     private fun maybeNotifyHost(context: Context, q: QuotaSnapshot) {
+        if (q.nudgeUntilMs - System.currentTimeMillis() !in 1L..300_000L || LocalSessionStore.current(context) != null) return
         val alert: Pair<String, String> = when {
             q.relapseLevel == "critical" ->
                 "⚠ 心魔风险 ${q.relapseHazard}%" to "检测到注意力波动或深夜疲劳，先放下手机深呼吸 60 秒"
@@ -374,7 +416,8 @@ object SyncCoordinator {
                 .setAutoCancel(true)
                 .build()
             nm.notify(39101, notif)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to post proactive alert notification", e)
         }
     }
 }

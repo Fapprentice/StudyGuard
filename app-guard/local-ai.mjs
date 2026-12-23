@@ -64,7 +64,7 @@ async function postGeminiChat(mcfg, messages, { maxTokens = 900, temperature = 0
   return stripThinkingTags(outParts.map((p) => (typeof p.text === 'string' ? p.text : '')).join('')).trim();
 }
 
-async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0.2, timeoutMs = 120000, jsonSchema = null, priority = 'background' } = {}) {
+export async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0.2, timeoutMs = 120000, jsonSchema = null, priority = 'background', redirect = 'follow', requireComplete = false, reasoningEffort } = {}) {
   if (mcfg && mcfg.protocol === 'gemini') {
     return postGeminiChat(mcfg, messages, { maxTokens, temperature, timeoutMs });
   }
@@ -85,6 +85,7 @@ async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0
         model,
         messages,
         max_tokens: maxTokens,
+        reasoning_effort: reasoningEffort,
         temperature,
         stream: false,
       };
@@ -99,6 +100,7 @@ async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0
         };
       }
       const res = await fetch(`${baseUrl}/chat/completions`, {
+        redirect,
         method: 'POST',
         headers,
         signal: ac.signal,
@@ -114,6 +116,7 @@ async function postOpenAiChat(mcfg, messages, { maxTokens = 600, temperature = 0
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 180)}`);
       const json = JSON.parse(text);
+      if (requireComplete && json.choices?.[0]?.finish_reason === 'length') throw new Error('本机模型输出被截断，请重新分析');
       const content = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
       return stripThinkingTags(content).trim();
     } catch (e) {
@@ -803,4 +806,93 @@ export async function proposeAdaptiveTuning(
     constraintLevel: cLevel,
     goldenWindowHint: (parsed && typeof parsed.goldenWindowHint === 'string') ? parsed.goldenWindowHint.trim() : '',
   };
+}
+
+export async function transcribeLocalAudio(
+  mcfg,
+  { audioBase64 = '', mimeType = 'audio/webm', filename = 'voice.webm', language = 'zh', prompt = '' } = {},
+  { fetchFn = fetch } = {},
+) {
+  if (!mcfg || typeof mcfg !== 'object') {
+    throw new TypeError('transcribeLocalAudio requires a model config object');
+  }
+  const cleanBase = String(mcfg.asrBaseUrl || mcfg.baseUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanBase) {
+    throw new Error('本地语音转写端点未配置 asrBaseUrl 或 baseUrl');
+  }
+  if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
+    throw new TypeError('audioBase64 must be a non-empty base64 string');
+  }
+  let cleanMime = String(mimeType || 'audio/webm').trim() || 'audio/webm';
+  let rawB64 = audioBase64.trim();
+  const dataUrlMatch = rawB64.match(/^data:([^;]+);base64,(.+)$/i);
+  if (dataUrlMatch) {
+    cleanMime = dataUrlMatch[1].trim() || cleanMime;
+    rawB64 = dataUrlMatch[2].trim();
+  }
+  const audioBuf = Buffer.from(rawB64, 'base64');
+  if (!audioBuf.length) {
+    throw new TypeError('audioBase64 decoded to empty audio');
+  }
+
+  const model = String(mcfg.asrModel || 'whisper-1').trim() || 'whisper-1';
+  const apiKey = String(mcfg.asrApiKey || mcfg.apiKey || '').trim();
+  const timeoutMs = Math.max(5000, Number(mcfg.asrTimeoutMs || mcfg.timeoutMs) || 30000);
+  const endpoint = `${cleanBase}/audio/transcriptions`;
+  const headers = {};
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const execute = async () => {
+    const startedAt = Date.now();
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const form = new FormData();
+      const blob = new Blob([audioBuf], { type: cleanMime });
+      form.append('file', blob, String(filename || 'voice.webm').trim() || 'voice.webm');
+      form.append('model', model);
+      form.append('response_format', 'json');
+      if (typeof language === 'string' && language.trim()) {
+        form.append('language', language.trim());
+      }
+      if (typeof prompt === 'string' && prompt.trim()) {
+        form.append('prompt', prompt.trim().slice(0, 300));
+      }
+      const res = await fetchFn(endpoint, {
+        method: 'POST',
+        headers,
+        signal: ac.signal,
+        body: form,
+      });
+      const rawText = await res.text();
+      if (!res.ok) {
+        throw new Error(`本地语音转写失败 HTTP ${res.status}: ${rawText.slice(0, 180)}`);
+      }
+      let text = '';
+      try {
+        const parsed = JSON.parse(rawText);
+        text = typeof parsed.text === 'string' ? parsed.text.trim() : '';
+      } catch (err) {
+        if (!(err instanceof SyntaxError)) throw err;
+        text = rawText.trim();
+      }
+      return {
+        ok: true,
+        text,
+        model,
+        endpoint,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+      };
+    } catch (e) {
+      if (e && e.name === 'AbortError') {
+        throw new Error('本地语音转写超时，请确认离线 ASR 服务（如 Whisper.cpp / SenseVoice）正在运行');
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const isLocal = Boolean(mcfg.local || isLocalEndpointUrl(cleanBase));
+  return isLocal ? runWithLocalLlmGate(execute, { priority: 'interactive' }) : execute();
 }

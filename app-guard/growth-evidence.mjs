@@ -202,7 +202,12 @@ export function computeCapabilityProof({
   const growth = (receipt.growthScore && receipt.growthScore.layers)
     ? receipt.growthScore
     : computeGrowthLayers(receipt);
-  const passedChecks = delayedChecks.filter((c) => c && c.passed === true);
+  const passedChecks = delayedChecks.filter((c) => {
+    if (!c || c.status !== 'passed' || c.passed !== true || !DELAYED_CHECK_DAYS.includes(c.intervalDay)) return false;
+    const dueMs = Date.parse(c.dueAt || '');
+    const checkedMs = Date.parse(c.checkedAt || '');
+    return Number.isFinite(dueMs) && Number.isFinite(checkedMs) && checkedMs >= dueMs;
+  });
   const passedIndependentCheck = passedChecks.some((c) => c.assistanceLevel === 'independent');
   const passedCrossWeekCheck = passedChecks.some((c) => c.assistanceLevel === 'independent' && Number(c.intervalDay) >= 7);
   // 未知辅助程度（unknown）与 AI 辅助产物都不能直接认定为独立能力，必须显式标注 independent 或通过独立复测
@@ -356,6 +361,7 @@ export function defaultQuests(today) {
     artifacts: [],
     feed: [],
     shop: [
+      { id: 'shop_game_pass_30', title: '30 分钟免责游戏券', costCoins: 30, grantMinutes: 30, note: '立刻到账 +30 分钟自由额度，安心开玩零负罪感' },
       { id: 'shop_coffee', title: '一杯精品手冲 / 奶茶', costCoins: 60, note: '无罪恶感犒劳自己' },
       { id: 'shop_book', title: '买一本心仪的书或课程', costCoins: 150, note: '把成长币转成长期复利' },
       { id: 'shop_halfday', title: '周末半天彻底放空', costCoins: 240, note: '关掉提醒，安心充一次大电' },
