@@ -1,7 +1,34 @@
 import { focusLoop } from './focus-audio.mjs';
+import { applyOrbState, readOrbSignal, resolveOrbState, subscribeOrbSignal } from './orb-state.mjs';
 
 let STATE = null;
 let PROACTIVE = null;
+let hudConnected = true;
+let hudErrorUntil = 0;
+let sharedOrb = readOrbSignal();
+let lastOrbState = 'idle';
+
+function renderOrb(now = Date.now()) {
+  const hudBox = document.querySelector('.hud');
+  const metric = document.querySelector('.metric');
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  sharedOrb = readOrbSignal(now);
+  const orbState = resolveOrbState({
+    now,
+    voice: sharedOrb.voice,
+    thinking: sharedOrb.thinking,
+    connected: hudConnected && (STATE === null || STATE.ok !== false),
+    errorUntil: Math.max(hudErrorUntil, sharedOrb.errorUntil),
+    breakUntil: sharedOrb.breakUntil,
+    focusing: Boolean(STATE?.activeSession && STATE.activeSession.endAt),
+  });
+  applyOrbState([document.documentElement, hudBox], orbState);
+  if (orbState === 'focus' && lastOrbState !== 'focus' && metric && !reduced && typeof metric.animate === 'function') {
+    metric.animate([{ scale: 1 }, { scale: .89 }, { scale: 1.08 }, { scale: 1 }], 760);
+  }
+  lastOrbState = orbState;
+  return orbState;
+}
 
 function fmtMMSS(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -9,6 +36,7 @@ function fmtMMSS(sec) {
 }
 
 function render() {
+  const orbState = renderOrb();
   if (!STATE) return;
   const num = document.getElementById('hudNum');
   const unit = document.getElementById('hudUnit');
@@ -23,10 +51,11 @@ function render() {
   const ch = STATE.chronobiology;
 
   const arc = document.getElementById('hudRingArc');
+  num.classList.toggle('timing', Boolean(sess && sess.endAt));
   if (sess && sess.endAt) {
-    const diff = Math.round((Date.parse(sess.endAt) - Date.now()) / 1000);
-    num.textContent = diff >= 0 ? fmtMMSS(diff) : '+' + fmtMMSS(-diff);
-    unit.textContent = diff >= 0 ? '专注' : '冲刺';
+    const diff = Math.ceil((Date.parse(sess.endAt) - Date.now()) / 1000);
+    num.textContent = diff > 0 ? fmtMMSS(diff) : '+' + fmtMMSS(-diff);
+    unit.textContent = diff > 0 ? '专注' : '冲刺';
     title.textContent = sess.title || '推进主线中';
     startBtn.style.display = 'none';
     if (diff <= 0 && title.dataset.finished !== sess.sessionId) {
@@ -39,7 +68,7 @@ function render() {
       const total = Math.max(60, (Date.parse(sess.endAt) - startMs) / 1000);
       const ratio = Math.max(0, Math.min(1, ((Date.now() - startMs) / 1000) / total));
       arc.setAttribute('stroke-dashoffset', String((106.8 * (1 - ratio)).toFixed(1)));
-      arc.setAttribute('stroke', diff < 0 ? '#4ade80' : '#a5baff');
+      arc.setAttribute('stroke', diff <= 0 ? '#4ade80' : '#38a8ff');
     }
   } else {
     const rem = STATE.quota && STATE.quota.remainMin != null ? Math.round(STATE.quota.remainMin) : '--';
@@ -69,9 +98,19 @@ function render() {
     const shielded = !!(PROACTIVE && PROACTIVE.interruptibility && PROACTIVE.interruptibility.allowImmediate === false);
     hudBox.classList.toggle('shield', shielded);
     hudBox.classList.toggle('charging', charging);
-    hudBox.style.borderColor = (rel && rel.level === 'critical')
-      ? 'rgba(217, 119, 6, 0.88)'
-      : (charging || shielded ? 'rgba(74, 222, 128, 0.65)' : 'rgba(153, 179, 255, 0.52)');
+    hudBox.style.borderColor = orbState === 'error'
+      ? 'rgba(248, 113, 113, 0.78)'
+      : (rel && rel.level === 'critical')
+        ? 'rgba(217, 119, 6, 0.88)'
+        : orbState === 'focus'
+          ? 'rgba(56, 168, 255, 0.78)'
+          : orbState === 'thinking'
+            ? 'rgba(176, 114, 255, 0.74)'
+            : orbState === 'listening'
+              ? 'rgba(96, 165, 250, 0.78)'
+              : (orbState === 'rest' || charging || shielded)
+                ? 'rgba(74, 222, 128, 0.65)'
+                : '';
   }
   if (chargeFill) {
     const pct = charging
@@ -117,42 +156,83 @@ function render() {
   sub.innerHTML = parts.length ? parts.slice(0, 2).map((x, i) => (i === 0 ? `<b>${esc(x)}</b>` : esc(x))).join(' · ') : '运行正常';
 }
 
+let dashboardRequest = 0;
 async function load() {
+  const request = ++dashboardRequest;
   try {
     const [r, pr] = await Promise.all([
       fetch('/api/growth/dashboard'),
       fetch('/api/proactive/state').catch(() => null),
     ]);
-    STATE = await r.json();
-    if (pr && pr.ok) PROACTIVE = await pr.json();
+    const dashboard = await r.json();
+    const proactive = pr && pr.ok ? await pr.json() : PROACTIVE;
+    if (request !== dashboardRequest) return;
+    hudConnected = Boolean(r.ok && dashboard && dashboard.ok !== false);
+    if (!hudConnected) hudErrorUntil = Date.now() + 5000;
+    STATE = dashboard;
+    PROACTIVE = proactive;
     render();
   } catch (err) {
     console.warn('[hud] dashboard load failed:', err);
+    hudConnected = false;
+    hudErrorUntil = Date.now() + 5000;
+    renderOrb();
   }
 }
 
 const picker = document.getElementById('focusPicker');
 const choice = document.getElementById('focusTask');
 const notice = picker.querySelector('[role=alert]');
-document.getElementById('hudStart').onclick = () => {
+const minutes = document.getElementById('focusMinutes');
+function focusDuration(index) {
+  const durations = [undefined, 15, 25, 45];
+  if (!Number.isInteger(index) || index < 0 || index >= durations.length) throw RangeError('专注时长档位无效');
+  return durations[index];
+}
+function updateDuration() {
+  const duration = focusDuration(minutes.valueAsNumber);
+  const label = duration === undefined ? '任务默认' : duration + ' 分';
+  document.getElementById('focusDuration').value = label;
+  minutes.setAttribute('aria-valuetext', label);
+}
+minutes.oninput = updateDuration;
+const prevTask = document.getElementById('prevTask');
+const nextTask = document.getElementById('nextTask');
+function selectTask(step) {
+  const tasks = STATE.quests.main;
+  const current = tasks.findIndex(task => task.id === choice.dataset.id);
+  const task = tasks[current < 0 ? 0 : (current + step + tasks.length) % tasks.length];
+  prevTask.hidden = nextTask.hidden = tasks.length < 2;
+  picker.querySelector('[type=submit]').disabled = !task || picker.hasAttribute('aria-busy');
+  choice.value = choice.title = task ? task.title : '暂无主线任务';
+  if (task) choice.dataset.id = task.id;
+  else delete choice.dataset.id;
   notice.textContent = '';
-  choice.replaceChildren(new window.Option('选择专注任务', ''), ...STATE.quests.main.map(m => new window.Option(m.title, m.id)));
+}
+prevTask.onclick = () => selectTask(-1);
+nextTask.onclick = () => selectTask(1);
+document.getElementById('hudStart').onclick = () => {
+  selectTask(0);
+  updateDuration();
   picker.showModal();
 };
 document.getElementById('cancelFocus').onclick = () => picker.close();
 picker.querySelector('form').onsubmit = async event => {
   event.preventDefault();
-  const duration = document.getElementById('focusMinutes').value;
-  if (STATE.activeSession || !STATE.quests.main.some(m => m.id === choice.value)) {
+  const durationMin = focusDuration(minutes.valueAsNumber);
+  const id = choice.dataset.id;
+  if (STATE.activeSession || !STATE.quests.main.some(m => m.id === id)) {
+    selectTask(0);
     notice.textContent = '任务已变化，请重新选择';
     return;
   }
   const submit = event.submitter;
+  picker.setAttribute('aria-busy', 'true');
   submit.disabled = true;
   try {
     const response = await fetch('/api/growth/session/start', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: choice.value, durationMin: duration ? Number(duration) : undefined }),
+      body: JSON.stringify({ id, durationMin }),
     });
     const result = await response.json();
     if (!response.ok || !result.ok) throw Error(result.error || response.statusText);
@@ -161,7 +241,8 @@ picker.querySelector('form').onsubmit = async event => {
   } catch (err) {
     notice.textContent = err.message;
   } finally {
-    submit.disabled = false;
+    picker.removeAttribute('aria-busy');
+    submit.disabled = !choice.dataset.id;
   }
 };
 
@@ -248,6 +329,11 @@ play.onclick = async () => {
 };
 
 document.getElementById('hudClose').addEventListener('click', () => window.close());
+subscribeOrbSignal((next) => {
+  sharedOrb = next;
+  render();
+});
+renderOrb();
 load();
 setInterval(render, 1000);
 setInterval(load, 30000);

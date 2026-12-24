@@ -235,7 +235,7 @@ body #view-growth .kpi-grid .card { background:var(--panel); border-radius:22px 
   body:not(.at-desk) :is(.simple-main,.main) { padding-bottom:205px }
 }
 @media(prefers-reduced-motion:no-preference) {
-  .desk-core.live img { animation:orbTide 13s ease-in-out infinite alternate }
+  .desk-core.live img { animation:orbTide var(--orb-dur, 12s) ease-in-out infinite alternate }
   @keyframes orbTide { from { transform:scale(.96) rotate(-9deg) } to { transform:scale(1.035) rotate(12deg) } }
   @keyframes haloDrift { to { transform:translateY(-4px) rotate(18deg); filter:hue-rotate(24deg) } }
 }
@@ -305,7 +305,7 @@ body:not(.at-desk) #aurora #deskAsk { border-color:var(--outline) }
   box-shadow:var(--shadow-lg); border:1px solid var(--outline); border-radius:26px;
 }
 #deskSettings h2 { margin:0 0 14px; font-size:23px; line-height:52px }
-#deskSettings h2::before { content:""; float:left; width:52px; height:52px; margin-right:12px; background:url(/assets/aurora.png) center/contain no-repeat; animation:haloDrift 5s ease-in-out infinite alternate }
+#deskSettings h2::before { content:""; float:left; width:52px; height:52px; margin-right:12px; background:url(/assets/aurora.png) center/contain no-repeat; filter:var(--orb-color-filter, none) drop-shadow(0 0 8px var(--orb-glow, transparent)); transition:filter .45s ease; animation:haloDrift 5s ease-in-out infinite alternate }
 #aurora #deskSettings button { display:block; text-align:left; font-size:16px; width:100%; padding:14px 10px; border-bottom:1px solid var(--line) }
 #deskSettings button::after { content:"›"; float:right; color:var(--gold) }
 #aurora #deskSettings button:hover { background:var(--gold-soft); border-radius:12px }
@@ -395,6 +395,26 @@ body :is(button,summary,[role=button],.cmd-item):focus-visible {
   body :is(.settings-index,.sg31-tabs) :is([aria-pressed=true],.active),
   .library button[aria-current=true] { animation:sgSelection .26s var(--sg-snap) }
   #deskChart,#weekTrend { animation:sgRevealTrend .8s var(--ease-out) }
+  @keyframes deskComet {
+    0% { stroke-dashoffset:0 }
+    86%,100% { stroke-dashoffset:-100 }
+  }
+  @keyframes deskGlow { 0%,88%,100% { opacity:0 } 12%,74% { opacity:1 } }
+  @keyframes deskTwinkle { from { opacity:.28; scale:.7 } to { opacity:1; scale:1.12 } }
+  @keyframes deskOrbit { from { rotate:-9deg } to { rotate:12deg } }
+  #deskChart .desk-comet {
+    filter:drop-shadow(0 0 2px #69dcff) drop-shadow(0 0 4px #9980ff99);
+    animation:deskGlow 6s ease-in-out .8s infinite;
+  }
+  #deskChart .desk-comet path {
+    animation:deskComet 6s cubic-bezier(.35,.08,.58,.96) .8s infinite;
+    animation-composition:add;
+  }
+  #deskChart use,#deskChart .desk-peak ellipse { transform-box:fill-box; transform-origin:center }
+  #deskChart use { animation:deskTwinkle 1.8s ease-in-out infinite alternate }
+  #deskChart use:nth-of-type(2) { animation-delay:-1.2s }
+  #deskChart use:nth-of-type(3) { animation-delay:-2.4s }
+  #deskChart .desk-peak ellipse { animation:deskOrbit 3s ease-in-out infinite alternate }
   :is(#deskChart,#weekTrend) circle {
     transform-box:fill-box; transform-origin:center; transition:scale .23s var(--sg-snap),filter .2s;
   }
@@ -547,9 +567,10 @@ body #pilotDialog { width:min(474px,94vw); padding:clamp(18px,3vw,32px) }
 .pilot-head h3,#pilotDialog p { margin:0 }
 .pilot-head button { font-size:23px; padding:4px; width:38px; height:38px; color:var(--muted) }
 .pilot-summary { justify-content:flex-start; margin:18px 0; gap:20px }
-.pilot-orb { flex:none; width:85px; aspect-ratio:1; background:url(/assets/aurora.png) center/contain no-repeat; filter:drop-shadow(0 10px 12px #6574cd33) }
+.pilot-orb { flex:none; width:85px; aspect-ratio:1; background:url(/assets/aurora.png) center/contain no-repeat; filter:var(--orb-color-filter, none) drop-shadow(0 10px 12px var(--orb-glow, #6574cd33)); transition:filter .45s ease }
 #pilotDialog[data-mode=paused] .pilot-orb { filter:hue-rotate(110deg) saturate(.72) }
 #pilotDialog[data-mode=manual] .pilot-orb { filter:grayscale(.65) }
+#pilotDialog[data-mode=offline] .pilot-orb { filter:sepia(.65) hue-rotate(310deg) saturate(2.1) }
 #pilotState { font-size:22px; letter-spacing:-.03em }
 #pilotDialog p,#pilotMeter { font-size:14px; line-height:1.65; color:var(--muted) }
 #pilotDialog #pilotHint { margin-top:4px }
@@ -566,7 +587,7 @@ body #pilotDialog { width:min(474px,94vw); padding:clamp(18px,3vw,32px) }
 #pilotHealth svg { width:22px; fill:none; stroke:var(--gold); stroke-width:1.8; stroke-linejoin:round }
 #pilotHealth span { margin-left:auto; font-size:24px; color:var(--gold) }
 @media(prefers-reduced-motion:no-preference) {
-  #pilotDialog[open][data-mode=auto] .pilot-orb { animation:orbTide 5s ease-in-out infinite alternate }
+  #pilotDialog[open][data-mode=auto] .pilot-orb { animation:orbTide var(--orb-dur, 5s) ease-in-out infinite alternate }
   #pilotProgress::-webkit-progress-value { transition:width .3s }
 }
 @media(max-width:480px) {
@@ -596,13 +617,16 @@ body #pilotDialog { width:min(474px,94vw); padding:clamp(18px,3vw,32px) }
 #deskHello:hover,#deskTitle:hover,.toast-item[role=button]:hover {color:var(--blue)}
 :is(#weekTrend,#deskChart) [data-day]:is(:hover,:focus-visible) rect {fill:#789bff24;rx:10px}
 #aurora #deskMic[aria-pressed=true] {color:#cf4668;background:#ffedf3}
-#aurora[data-orb=listening] .desk-core {scale:var(--voice-scale,1);filter:saturate(1.65)}
-#aurora[data-orb=thinking] .desk-core {filter:hue-rotate(32deg) saturate(1.4)}
-#aurora[data-orb=rest] .desk-core {filter:hue-rotate(-66deg) saturate(.76)}
-#aurora[data-orb=focus] .desk-core {filter:drop-shadow(0 0 20px #729aff77) saturate(1.35)}
-#aurora[data-orb=error] .desk-core {filter:sepia(.65) hue-rotate(310deg) saturate(2)}
+#aurora .desk-core {filter:var(--orb-color-filter, none) drop-shadow(0 0 20px var(--orb-glow, transparent))}
+#aurora[data-orb=listening] .desk-core {scale:var(--voice-scale,1)}
+:root:not([data-orb=idle]) .side-copilot:not(.shielded) .side-copilot-core {filter:drop-shadow(0 0 6px var(--orb-glow, transparent))}
+:root:not([data-orb=idle]) .side-copilot:not(.shielded) .side-copilot-core .cp-ring {stroke:var(--orb-accent, var(--gold));stroke-opacity:.88}
+:root:not([data-orb=idle]) .side-copilot:not(.shielded) .side-copilot-core .cp-dot {fill:var(--orb-accent, var(--gold))}
 @media (prefers-reduced-motion:no-preference) {
   #aurora .desk-core {transition:filter .45s,scale .12s}
+  :root:is([data-orb=focus],[data-orb=thinking],[data-orb=listening],[data-orb=rest]) .side-copilot:not(.shielded) .side-copilot-core .cp-ring {
+    transform-origin:9px 9px;animation:sgAstrolabeSpin var(--orb-orbit-dur, 12s) linear infinite
+  }
 }
 
 /* Keep secondary pages and their controls in the same scroll flow. */
@@ -2000,6 +2024,8 @@ body.dark-theme #deskAnswer .reply-head {
 #deskAnswer .mini-orb {
   position:relative;width:36px;height:36px;flex:none;
   display:grid;place-items:center;border-radius:50%;
+  background:url(/assets/aurora.png) center/contain no-repeat;
+  filter:var(--orb-color-filter, none) drop-shadow(0 0 7px var(--orb-glow, transparent));
   transition:filter .45s ease;
 }
 #deskAnswer .mini-orb-aura {
@@ -2011,7 +2037,6 @@ body.dark-theme #deskAnswer .reply-head {
   position:relative;z-index:1;width:36px;height:36px;display:block;pointer-events:none;
   filter:drop-shadow(0 0 6px rgba(134,162,255,.52));
 }
-#deskAnswer[data-state=thinking] .mini-orb {filter:hue-rotate(24deg) saturate(1.35)}
 
 #deskAnswer .reply-title-wrap {display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 #deskAnswer .answer-chip {
@@ -2113,7 +2138,7 @@ body:not(.at-desk) #aurora #deskAnswer .reply-body {max-height:calc(32vh - 58px)
   @keyframes sgChipPulse {0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.8)}}
   #deskAnswer[data-state=thinking] .answer-aurora-ribbon {animation:sgRibbonFlow 2.1s linear infinite}
   #deskAnswer[data-state=thinking] .answer-chip .chip-dot {animation:sgChipPulse 1.2s ease-in-out infinite}
-  #deskAnswer .mini-orb-aura {animation:orbTide 10s ease-in-out infinite alternate}
+  #deskAnswer .mini-orb-aura {animation:orbTide var(--orb-mini-dur, 10s) ease-in-out infinite alternate}
   #deskAnswer .wave-bars i {animation:sgEqBar .95s ease-in-out infinite alternate}
   #deskAnswer .wave-bars i:nth-child(2) {animation-delay:.18s}
   #deskAnswer .wave-bars i:nth-child(3) {animation-delay:.36s}
@@ -2806,82 +2831,48 @@ body.dark-theme #aurora header div button#deskVision[data-vision=away] {
   color:rgba(241,245,255,.86);
 }
 
-/* Holographic rainbow foil diffraction layer (Simey VMAX Holo shader) */
+/* Fixed foil grooves, with two spectra travelling in opposite directions. */
 .reward-holo__shine,
-.reward-holo__shine::after {
+.reward-holo__shine::after,
+.reward-holo__glare {
   position:absolute;
   inset:0;
   border-radius:inherit;
   pointer-events:none;
 }
 .reward-holo__shine {
+  --foil:repeating-radial-gradient(ellipse 62% 44% at 50% 36%,
+    #fff9 0, #17153288 1px, transparent 2px 3px);
+  --spectrum:repeating-linear-gradient(-33deg,
+    #ff6981, #777dff 6%, #3ce5da 12%, #86ed8a 18%, #ffe587 24%, #ff6981 30%);
   z-index:8;
-  background-image:
-    repeating-linear-gradient(
-      110deg,
-      rgba(255,70,120,.92) 0%,
-      rgba(255,216,84,.92) 14%,
-      rgba(62,235,146,.9) 28%,
-      rgba(48,200,255,.95) 44%,
-      rgba(167,125,255,.94) 60%,
-      rgba(255,105,190,.92) 76%,
-      rgba(255,70,120,.92) 92%
-    ),
-    repeating-linear-gradient(
-      133deg,
-      rgba(255,255,255,.26) 0px,
-      rgba(255,255,255,.26) 2px,
-      rgba(10,16,36,.32) 2px,
-      rgba(10,16,36,.32) 4.5px
-    ),
-    radial-gradient(
-      farthest-corner circle at var(--pointer-x) var(--pointer-y),
-      rgba(255,255,255,.72) 0%,
-      rgba(255,255,255,.2) 36%,
-      rgba(0,0,0,.46) 92%
-    );
-  background-blend-mode:color-dodge,overlay,normal;
-  background-size:320% 320%,170% 170%,160% 160%;
-  background-position:
-    calc(var(--bg-x) * 1.55) calc(var(--bg-y) * 1.55),
-    calc(var(--bg-x) * .9) calc(var(--bg-y) * .9),
-    var(--pointer-x) var(--pointer-y);
-  mix-blend-mode:color-dodge;
-  filter:brightness(calc(.76 + var(--pointer-from-center) * .3)) contrast(1.48) saturate(1.38);
-  opacity:calc(.18 + var(--card-opacity) * .72);
-  transition:opacity .24s ease;
+  background:
+    var(--foil),
+    var(--spectrum) var(--bg-x) var(--bg-y) / 240% 240%,
+    radial-gradient(circle at var(--pointer-x) var(--pointer-y), #f5f6ff, #807ba0 42%, #242337);
+  background-blend-mode:overlay,hard-light;
+  mix-blend-mode:soft-light;
+  opacity:calc(.18 + var(--card-opacity) * .66);
 }
 .reward-holo__shine::after {
   content:"";
-  background-image:repeating-linear-gradient(
-    -52deg,
-    rgba(56,189,248,.58) 0%,
-    rgba(244,114,182,.52) 24%,
-    rgba(253,224,71,.56) 48%,
-    rgba(52,211,153,.54) 74%,
-    rgba(56,189,248,.58) 100%
-  );
-  background-size:280% 280%;
-  background-position:calc(100% - var(--bg-x) * 1.3) calc(100% - var(--bg-y) * 1.3);
-  mix-blend-mode:exclusion;
-  opacity:calc(var(--card-opacity) * .48);
+  background:var(--spectrum) calc(100% - var(--bg-x)) calc(100% - var(--bg-y)) / 180% 180%;
+  mix-blend-mode:color-dodge;
+  opacity:calc(var(--card-opacity) * .32);
 }
 
-/* Specular glare spotlight following the pointer */
+/* Keep specular light local and strongest at grazing angles. */
 .reward-holo__glare {
-  position:absolute;
-  inset:0;
-  border-radius:inherit;
-  pointer-events:none;
   z-index:9;
-  background:radial-gradient(
-    farthest-corner circle at var(--pointer-x) var(--pointer-y),
-    rgba(255,255,255,.84) 0%,
-    rgba(255,255,255,.28) 22%,
-    rgba(10,16,36,.46) 88%
-  );
-  mix-blend-mode:overlay;
-  opacity:calc(.1 + var(--card-opacity) * .82);
+  background:
+    radial-gradient(circle at var(--pointer-x) var(--pointer-y),
+      #fff 0%, #fff2d8aa 5%, #c2eaff44 15%, transparent 35%),
+    linear-gradient(125deg, transparent 36%, #77eaff44 44%, #fff9 50%, #ff99e844 56%, transparent 64%)
+      calc(100% - var(--pointer-x)) calc(100% - var(--pointer-y)) / 200% 200%;
+  mask-image:radial-gradient(ellipse 74% 55% at var(--pointer-x) var(--pointer-y),
+    black, #000a 38%, transparent 100%);
+  mix-blend-mode:screen;
+  opacity:calc(var(--card-opacity) * (.28 + var(--pointer-from-center) * .62));
 }
 
 /* Light theme keeps rich VMAX full-art contrast with clean luminous elevation */

@@ -1489,12 +1489,14 @@ export function initSimpleMode() {
   function startBreakTimer(minutes = 5) {
     breakTotalSec = Math.max(60, minutes * 60);
     breakUntilMs = Date.now() + breakTotalSec * 1000;
+    if (typeof window.syncOrbState === 'function') window.syncOrbState();
     render();
   }
 
   function stopBreakTimer() {
     breakUntilMs = 0;
     breakTotalSec = 0;
+    if (typeof window.syncOrbState === 'function') window.syncOrbState();
     render();
   }
 
@@ -1518,6 +1520,7 @@ export function initSimpleMode() {
           const arcEl = root.querySelector('#simpleBreakArc');
           if (left <= 0) {
             breakUntilMs = 0;
+            if (typeof window.syncOrbState === 'function') window.syncOrbState();
             playGentleChime();
             if (voiceOn) speakNotice('休息结束，随时可以开始下一轮专注。');
             render();

@@ -160,6 +160,8 @@
           "ui-modules/host3-v31.css",
           "ui-modules/host3-v31.mjs",
           "ui-modules/hud-app.js",
+          "ui-modules/orb-state.css",
+          "ui-modules/orb-state.mjs",
           "ui-modules/focus-audio.mjs",
           "ui-modules/qrcode-svg.mjs"
         ]

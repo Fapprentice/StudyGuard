@@ -905,7 +905,10 @@
       }
     }
     let errorUntil = 0;
-    function orbError() { errorUntil = Date.now()+5000; }
+    function orbError() {
+      errorUntil = Date.now()+5000;
+      if (typeof window !== 'undefined' && typeof window.syncOrbState === 'function') window.syncOrbState();
+    }
     function motion(el,frames,duration=260) {
       if (!el || reduceMotion.matches || document.hidden || !el.getClientRects().length) return;
       return el.animate(frames,{duration,easing:'cubic-bezier(.2,.78,.24,1)'});
@@ -951,6 +954,63 @@
       const miniCtx = miniCanvas && typeof miniCanvas.getContext === 'function' ? miniCanvas.getContext('2d') : null;
       const answerEl = document.getElementById('deskAnswer');
       let visible = false, answerVisible = Boolean(answerEl && !answerEl.hidden), frame = 0, last = 0, phase = 0, pointer = 0, tilt = 0;
+      let orbExpiryTimer = null, orbLeaseTimer = null;
+      let currentOrbState = 'idle';
+      function paintStaticOrb(state) {
+        const orbApi = window.StudyGuardOrb;
+        const hue = orbApi ? orbApi.orbProfile(state).hue : 0;
+        drawFilaments(ctx, phase, tilt, hue);
+        if (miniCtx && answerVisible) {
+          miniCtx.clearRect(0, 0, miniCanvas.width, miniCanvas.height);
+          miniCtx.drawImage(canvas, 0, 0, miniCanvas.width, miniCanvas.height);
+        }
+      }
+      function syncOrbState(forcePublish = false) {
+        const orbApi = window.StudyGuardOrb;
+        if (!orbApi) return currentOrbState;
+        const now = Date.now();
+        const sideDock = document.getElementById('sideCopilot');
+        const thinking = Boolean(sideDock?.classList.contains('thinking') || copilotPending);
+        const rawVoice = desk.dataset.voice || '';
+        const voice = rawVoice === 'listening' || rawVoice === 'thinking' ? rawVoice : '';
+        const breakUntil = Number(window.StudyGuardSimpleMode?.breakEnd?.() || 0);
+        const connected = STATE === null ? true : Boolean(STATE.ok);
+        const state = orbApi.resolveOrbState({
+          now,
+          voice,
+          thinking,
+          connected,
+          errorUntil,
+          breakUntil,
+          focusing: Boolean(runningSession),
+        });
+        const changed = orbApi.applyOrbState([document.documentElement, desk], state);
+        currentOrbState = state;
+        orbApi.publishOrbSignal({ voice, thinking, errorUntil, breakUntil }, now, forcePublish);
+        clearTimeout(orbExpiryTimer);
+        orbExpiryTimer = null;
+        const nextDeadlines = [errorUntil, breakUntil].filter(t => t > now);
+        if (nextDeadlines.length) {
+          orbExpiryTimer = setTimeout(() => syncOrbState(true), Math.min(...nextDeadlines) - now + 60);
+        }
+        if (voice || thinking) {
+          if (!orbLeaseTimer) {
+            orbLeaseTimer = setInterval(() => syncOrbState(true), 20_000);
+          }
+        } else if (orbLeaseTimer) {
+          clearInterval(orbLeaseTimer);
+          orbLeaseTimer = null;
+        }
+        if (changed && motionPaused()) paintStaticOrb(state);
+        return state;
+      }
+      window.syncOrbState = syncOrbState;
+      window.addEventListener('pagehide', () => {
+        const orbApi = window.StudyGuardOrb;
+        if (!orbApi) return;
+        const breakUntil = Number(window.StudyGuardSimpleMode?.breakEnd?.() || 0);
+        orbApi.publishOrbSignal({ voice: '', thinking: false, errorUntil, breakUntil }, Date.now(), true);
+      });
       core.onpointermove = e => {
         const box = core.getBoundingClientRect();
         pointer = (e.clientX - box.left) / box.width - .5;
@@ -958,14 +1018,13 @@
       core.onpointerleave = () => { pointer = 0; };
       function animate(now) {
         if (now - last >= 1000/30) {
-          const thinking = document.getElementById('sideCopilot').classList.contains('thinking') || Boolean(copilotPending);
-          const state = desk.dataset.voice || (thinking ? 'thinking' : !STATE?.ok || Date.now() < errorUntil ? 'error'
-            : window.StudyGuardSimpleMode?.breakEnd() > Date.now() ? 'rest' : runningSession ? 'focus' : 'idle');
-          if (desk.dataset.orb !== state) desk.dataset.orb = state;
-          phase += (now-last) * ({thinking:.0025,listening:.002,focus:.0013,rest:.00055,error:.0008,idle:.00115})[state];
+          const state = syncOrbState();
+          const orbApi = window.StudyGuardOrb;
+          const profile = orbApi ? orbApi.orbProfile(state) : { speed: .00115, hue: 0 };
+          phase += (now-last) * profile.speed;
           last = now;
           tilt += (pointer-tilt)*.12;
-          drawFilaments(ctx, phase, tilt, thinking ? 50 : runningSession ? -22 : 0);
+          drawFilaments(ctx, phase, tilt, profile.hue);
           if (miniCtx && answerVisible) {
             miniCtx.clearRect(0, 0, miniCanvas.width, miniCanvas.height);
             miniCtx.drawImage(canvas, 0, 0, miniCanvas.width, miniCanvas.height);
@@ -976,11 +1035,14 @@
       function syncAnimation() {
         cancelAnimationFrame(frame);
         answerVisible = Boolean(answerEl && !answerEl.hidden);
+        const state = syncOrbState();
         const play = (visible || answerVisible) && !motionPaused();
         core.classList.toggle('live', play);
         if (play) {
           last = performance.now();
           frame = requestAnimationFrame(animate);
+        } else if (answerVisible) {
+          paintStaticOrb(state);
         }
       }
       new IntersectionObserver(([entry]) => {
@@ -1208,6 +1270,7 @@
           answerEl.dataset.state = 'answered';
         }
       }
+      if (typeof window !== 'undefined' && typeof window.syncOrbState === 'function') window.syncOrbState();
     }
     deskEl('Now').onclick = () => showToast('正在同步当前任务');
     function showDeskChat() {
@@ -1273,7 +1336,7 @@
     function taskPanel(task) {
       if (!task) return deskEl('Start').click();
       const session = runningSession?.questId === task.id ? runningSession : null;
-      const lines = ['预计 ' + task.estMin + ' 分钟'];
+      const lines = ['预计 ' + (session ? session.targetMin : task.estMin) + ' 分钟'];
       if (task.lastReceipt?.input?.summary) lines.push('上次投入 · ' + task.lastReceipt.input.summary);
       if (task.nextStep) lines.push(task.nextStep);
       if (session) {
@@ -1393,9 +1456,41 @@
       const peak = Math.max(...days.map(d => d.count));
       const marker = (i,x,width) => `<g tabindex="0" role="button" data-day="${esc(days[i].date)}" aria-label="${esc(days[i].label)} · ${days[i].count} 条"><title>${esc(days[i].label)} · ${days[i].count} 条</title><rect x="${x-width/2}" width="${width}" height="140" fill="transparent" stroke="none"/></g>`;
       const points = days.map((d,i) => [12+i*32, peak ? 112-80*d.count/peak : 112]);
-      deskEl('Chart').innerHTML = '<polyline points="' + points.join(' ') + '"/>' +
-        points.map(([x,y],i) => `<circle cx="${x}" cy="${y}" r="4"><title>${esc(days[i].label)} · ${days[i].count} 条</title></circle>` +
-          (i%3 ? '' : `<text x="${x}" y="${y-12}">${esc(days[i].label)}</text>`) + marker(i,x,32)).join('');
+      const orbit = points.map(([x,y],i) => i ? `C${x-16} ${points[i-1][1]} ${x-16} ${y} ${x} ${y}` : `M${x} ${y}`).join(' ');
+      deskEl('Chart').innerHTML = `
+        <defs>
+          <linearGradient id="starTrail">
+            <stop stop-color="#709aff"/><stop offset=".55" stop-color="#8460ff"/><stop offset="1" stop-color="#c184f8"/>
+          </linearGradient>
+          <radialGradient id="crystal" cx=".32" cy=".23" r=".8">
+            <stop stop-color="white"/><stop offset=".38" stop-color="#c9dcff"/><stop offset=".76" stop-color="#8663ee"/><stop offset="1" stop-color="#d2baff"/>
+          </radialGradient>
+          <radialGradient id="sunstone" cx=".34" cy=".24" r=".8">
+            <stop stop-color="white"/><stop offset=".4" stop-color="#ffe4b9"/><stop offset=".78" stop-color="#ff95af"/><stop offset="1" stop-color="#b58bff"/>
+          </radialGradient>
+          <path id="deskSpark" d="M0 -5 Q.6 -.6 4 0 Q.6 .6 0 5 Q-.6 .6 -4 0 Q-.6 -.6 0 -5" fill="currentColor" stroke="none"/>
+        </defs>
+        <g color="#a391ff" opacity=".65">
+          <path d="M2 91 Q80 5 217 20 M32 116 Q98 32 209 39" stroke="currentColor" stroke-dasharray="1 5" opacity=".55"/>
+          <use href="#deskSpark" x="44" y="49"/><use href="#deskSpark" x="112" y="21"/><use href="#deskSpark" x="138" y="74"/>
+        </g>
+        <path d="${orbit}" stroke="url(#starTrail)" stroke-width="5" opacity=".16"/>
+        <path d="${orbit}" stroke="url(#starTrail)" stroke-width="2.4"/>
+        <path d="${orbit}" stroke="white" transform="translate(0 -.5)" opacity=".65"/>
+        <g class="desk-comet" stroke="#aff6ff" stroke-width="2.4" opacity="0" pointer-events="none">
+          ${[16,12,9,6,4,2,1].map((length,i) =>
+            `<path d="${orbit}" pathLength="100" stroke-dasharray="${length} 125" stroke-dashoffset="${length}" stroke-opacity="${(i+1)/16}"/>`).join('')}
+          <path d="${orbit}" pathLength="100" stroke="white" stroke-width="3.6" stroke-dasharray=".1 125"/>
+        </g>
+      ` + points.map(([x,y],i) => {
+        const bright = peak > 0 && days[i].count === peak;
+        return (bright ? `<g class="desk-peak" transform="translate(${x} ${y})">
+          <ellipse rx="14" ry="4" transform="rotate(-24)" stroke="#b699ff"/>
+          <use href="#deskSpark" x="9" y="-10" color="#ffaf81"/>
+        </g>` : '') +
+          `<circle cx="${x}" cy="${y}" r="${bright ? 7 : 4.5}" fill="url(#${bright ? 'sunstone' : 'crystal'})"/>` +
+          (i%3 ? '' : `<text x="${x}" y="140">${esc(days[i].label)}</text>`) + marker(i,x,32);
+      }).join('');
       const weekPoints = points.map(([x,y]) => [24 + (x-12)*2.875, y]);
       document.getElementById('weekTrend').innerHTML =
         '<polyline fill="none" stroke="currentColor" stroke-width="2" points="' + weekPoints.join(' ') + '"/>' +
@@ -1439,6 +1534,8 @@
         motion(desk.querySelector('.desk-core'),[{scale:1},{scale:.89},{scale:1.06},{scale:1}],760);
       }
       desk.classList.toggle('focusing', Boolean(runningSession));
+      deskEl('SessionActions').hidden = !runningSession;
+      deskEl('SessionLabel').textContent = runningSession ? '专注进行中' : '当前主线';
       const start = deskEl('Start');
       start.disabled = false;
       start.textContent = runningSession ? '查看本轮' : task ? '▶　开始专注' : '＋　新主线';
@@ -1510,6 +1607,7 @@
     });
     function saveSession(s) {
       runningSession = s;
+      if (typeof window.syncOrbState === 'function') window.syncOrbState();
       renderSessionBar();
     }
     function renderSessionBar() {
@@ -1537,11 +1635,12 @@
       }
       const tick = () => {
         const elapsedSec = Math.max(0, (Date.now() - runningSession.startedAt) / 1000);
-        const targetSec = Math.max(300, Number(runningSession.targetMin || 25) * 60);
+        const targetSec = runningSession.targetMin * 60;
         const overtime = elapsedSec >= targetSec;
-        const clock = overtime ? `+${fmtClock(elapsedSec - targetSec)}` : fmtClock(elapsedSec);
+        const clock = overtime ? `+${fmtClock(elapsedSec - targetSec)}` : fmtClock(Math.ceil(targetSec - elapsedSec));
         document.getElementById('sessTimer').textContent = clock;
-        deskEl('Time').textContent = '◷　' + clock;
+        deskEl('SessionLabel').textContent = overtime ? '已达标 · 冲刺中' : '专注进行中';
+        deskEl('Time').textContent = (overtime ? '超时 ' : '剩余 ') + clock;
         deskEl('Progress').value = 100 * elapsedSec / targetSec;
         deskEl('Value').textContent = Math.floor(elapsedSec / 60) + ' / ' + targetSec / 60 + ' 分钟';
         bar.classList.toggle('overtime', overtime);
@@ -1744,7 +1843,7 @@
       } else {
         runningSession = null;
       }
-
+      if (typeof window.syncOrbState === 'function') window.syncOrbState();
     }
     function renderDashboard() {
       const p = STATE.profile || {};
@@ -2856,6 +2955,8 @@
       window.openComplete(runningSession.questId, elapsedMin);
     };
     document.getElementById('sessFinishBtn').onclick = () => window.finishRunning();
+    deskEl('Finish').onclick = () => window.finishRunning();
+    deskEl('Cancel').onclick = () => document.getElementById('sessCancelBtn').click();
     document.getElementById('sessCancelBtn').onclick = async () => {
       if (!runningSession?.sessionId) return refresh();
       const stopped = await api('/api/growth/session/stop', { method: 'POST', body: JSON.stringify({ sessionId: runningSession.sessionId }) });
@@ -4981,6 +5082,7 @@
       controls('Stop').hidden = false;
       updateSend();
       if (dock) dock.classList.add('thinking');
+      if (typeof window.syncOrbState === 'function') window.syncOrbState();
       if (sendBtn) sendBtn.disabled = true;
       if (statusLabel) statusLabel.textContent = attachedImage ? '副脑 · 识图推演中…' : '副脑 · 推演中…';
 
@@ -5025,6 +5127,7 @@
         controls('Retry').hidden = false;
         setCopilotPending(false);
         if (dock) dock.classList.remove('thinking');
+        if (typeof window.syncOrbState === 'function') window.syncOrbState();
         updateSend();
         if (statusLabel) statusLabel.textContent = '副脑 · 伴随同步';
       }
@@ -5118,6 +5221,7 @@
         input.placeholder = hint;
         desk.dataset.voice = '';
         desk.style.removeProperty('--voice-scale');
+        if (typeof window.syncOrbState === 'function') window.syncOrbState();
       };
       function fail(message) {
         reset();
@@ -5142,6 +5246,7 @@
         home.title = micBtn.title = '再次点击结束录音';
         home.setAttribute('aria-pressed','true');
         desk.dataset.voice = 'listening';
+        if (typeof window.syncOrbState === 'function') window.syncOrbState();
         updateSend();
         if (input.readOnly) {
           const clock = document.getElementById('voiceTime');
@@ -5203,6 +5308,7 @@
               stream.getTracks().forEach(track => track.stop());
               clearInterval(recordingClock);
               desk.dataset.voice = 'thinking';
+              if (typeof window.syncOrbState === 'function') window.syncOrbState();
               home.title = micBtn.title = input.placeholder = '正在转写…';
               micBtn.textContent = '…';
               try {

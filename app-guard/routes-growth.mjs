@@ -580,6 +580,7 @@ export async function handleGrowthRoutes(req, res, {
       const body = await readBody(req);
       const validSec = (VALIDT.summary() || {}).validSec || 0;
       const r = GROWTH.startSession(String(body.id || ''), { validSec, durationMin: body.durationMin });
+      if (r.ok) emitSystemPulse('session_changed', '');
       if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
@@ -591,6 +592,7 @@ export async function handleGrowthRoutes(req, res, {
         return sendJson(res, 400, { ok: false, error: 'session_id_required' }, cors);
       }
       const r = GROWTH.clearSession(body.sessionId);
+      if (r.ok) emitSystemPulse('session_changed', '');
       if (r.ok && !r.decisionTimerOnly && typeof flushValidStudy === 'function') flushValidStudy(true);
       if (r.ok && !r.decisionTimerOnly) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
       return sendJson(res, r.ok ? 200 : 409, r, cors);

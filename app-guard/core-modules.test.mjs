@@ -15,6 +15,22 @@ import { fsrsRetention, fsrsNextState, cosineSimilarity, fuseHybridRanking } fro
 import { buildRequest } from './pagebrain.mjs';
 import { openStateDb } from './state-db.mjs';
 import { createGrowthEngine } from './growth.mjs';
+import {
+  ORB_STATES,
+  ORB_LEASE_MS,
+  orbProfile,
+  resolveOrbState,
+  encodeOrbSignal,
+  decodeOrbSignal,
+  applyOrbState,
+} from './ui-modules/orb-state.mjs';
+
+test('HUD duration slider keeps task default and rejects invalid stops', () => {
+  const src = readFileSync(new URL('./ui-modules/hud-app.js', import.meta.url), 'utf8');
+  const duration = runInNewContext(src.slice(src.indexOf('function focusDuration('), src.indexOf('function updateDuration(')) + 'focusDuration');
+  assert.deepEqual([0, 1, 2, 3].map(duration), [undefined, 15, 25, 45]);
+  for (const index of [-1, 1.5, 4, NaN]) assert.throws(() => duration(index), /专注时长档位无效/);
+});
 
 test('agent: tool schema validation, profile boundaries, scrubbing, and token check', () => {
   assert.ok(TOOLS.length >= 15);
@@ -429,6 +445,10 @@ test('今日工作台：零成果时显示平线，拒绝残缺或非法趋势�
     assert.ok(chart.innerHTML.includes('data-day="' + date + '"'));
     assert.ok(weekTrend.innerHTML.includes('data-day="' + date + '"'));
   }
+  assert.doesNotMatch(chart.innerHTML, /class="desk-peak"/);
+  render(days.map((day,i) => ({ ...day, count: i === 0 || i === 6 ? 3 : 0 })));
+  assert.equal(chart.innerHTML.match(/class="desk-peak"/g).length, 2);
+  assert.equal(chart.innerHTML.match(/<text x="\d+" y="140"/g).length, 3);
   for (const invalid of [days.slice(1), [...days.slice(1), { count: -1 }], [...days.slice(1), { count: NaN }]]) {
     render(days);
     render(invalid);
@@ -694,4 +714,72 @@ test('主动提醒采纳动作路由覆盖全部脉冲类型并拒绝非法输�
   assert.equal(resolveAction({ kind: 'remote_pause', message: '暂停托管' }, {}).type, 'autopilot');
   assert.equal(resolveAction({ kind: 'custom_nudge', message: '建议立即生理叹息 60s' }, {}).type, 'breathing_reset');
   assert.equal(resolveAction({ kind: 'unknown_kind', message: '其他提示' }, {}).type, 'proactive_modal');
+});
+
+test('副脑光球统一状态机：优先级一致、跨窗信号租约过期、全页面共享样式并拒绝非法输入', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(resolveOrbState({ now }), 'idle');
+  assert.equal(resolveOrbState({ now, focusing: true }), 'focus');
+  assert.equal(resolveOrbState({ now, focusing: true, breakUntil: now + 60_000 }), 'rest');
+  assert.equal(resolveOrbState({ now, focusing: true, breakUntil: now - 1 }), 'focus');
+  assert.equal(resolveOrbState({ now, focusing: true, breakUntil: now + 60_000, errorUntil: now + 5000 }), 'error');
+  assert.equal(resolveOrbState({ now, focusing: true, connected: false }), 'error');
+  assert.equal(resolveOrbState({ now, connected: false, thinking: true }), 'thinking');
+  assert.equal(resolveOrbState({ now, thinking: true, voice: 'listening' }), 'listening');
+  assert.equal(resolveOrbState({ now, voice: 'thinking' }), 'thinking');
+
+  assert.throws(() => resolveOrbState(null), TypeError);
+  assert.throws(() => resolveOrbState({ now: NaN }), TypeError);
+  assert.throws(() => resolveOrbState({ now, voice: 'shouting' }), RangeError);
+  assert.throws(() => resolveOrbState({ now, thinking: 'yes' }), TypeError);
+  assert.throws(() => resolveOrbState({ now, focusing: 1 }), TypeError);
+  assert.throws(() => resolveOrbState({ now, errorUntil: Infinity }), TypeError);
+  assert.throws(() => resolveOrbState({ now, breakUntil: NaN }), TypeError);
+
+  for (const state of ORB_STATES) {
+    const profile = orbProfile(state);
+    assert.ok(Number.isFinite(profile.speed) && profile.speed > 0);
+    assert.ok(Number.isFinite(profile.hue));
+    assert.ok(typeof profile.label === 'string' && profile.label.length > 0);
+  }
+  assert.throws(() => orbProfile('unknown'), RangeError);
+
+  const encoded = encodeOrbSignal({ voice: 'listening', thinking: true, errorUntil: now + 3000, breakUntil: now + 9000 }, now);
+  assert.equal(encoded.leaseUntil, now + ORB_LEASE_MS);
+  assert.deepEqual(decodeOrbSignal(JSON.stringify(encoded), now + 1000), {
+    voice: 'listening',
+    thinking: true,
+    errorUntil: now + 3000,
+    breakUntil: now + 9000,
+  });
+  assert.deepEqual(decodeOrbSignal(encoded, now + ORB_LEASE_MS + 1), {
+    voice: '',
+    thinking: false,
+    errorUntil: 0,
+    breakUntil: 0,
+  });
+  assert.deepEqual(decodeOrbSignal(null, now), { voice: '', thinking: false, errorUntil: 0, breakUntil: 0 });
+  assert.throws(() => encodeOrbSignal(null, now), TypeError);
+  assert.throws(() => decodeOrbSignal('{bad json', now), SyntaxError);
+  assert.throws(() => decodeOrbSignal({ v: 2 }, now), TypeError);
+
+  const rootEl = { dataset: {} };
+  const hudEl = { dataset: {} };
+  assert.equal(applyOrbState([rootEl, hudEl], 'focus'), true);
+  assert.equal(rootEl.dataset.orb, 'focus');
+  assert.equal(hudEl.dataset.orb, 'focus');
+  assert.equal(applyOrbState([rootEl, hudEl], 'focus'), false);
+  assert.throws(() => applyOrbState(rootEl, 'bad'), RangeError);
+
+  const host3Html = readFileSync(new URL('./host3.html', import.meta.url), 'utf8');
+  const hudHtml = readFileSync(new URL('./hud.html', import.meta.url), 'utf8');
+  const orbCss = readFileSync(new URL('./ui-modules/orb-state.css', import.meta.url), 'utf8');
+  const hudJs = readFileSync(new URL('./ui-modules/hud-app.js', import.meta.url), 'utf8');
+  assert.match(host3Html, /href="\/assets\/orb-state\.css"/);
+  assert.match(host3Html, /src="\/assets\/orb-state\.mjs"/);
+  assert.match(hudHtml, /href="\/assets\/orb-state\.css"/);
+  assert.match(hudJs, /from '\.\/orb-state\.mjs'/);
+  for (const state of ORB_STATES) {
+    assert.ok(orbCss.includes(`[data-orb="${state}"]`), `orb-state.css missing state ${state}`);
+  }
 });

@@ -1,0 +1,67 @@
+/* Unified Copilot Orb visual tokens & state rules shared by host3 & hud */
+:root,
+[data-orb="idle"] {
+  --orb-color-filter: saturate(1);
+  --orb-accent: #7492ff;
+  --orb-glow: rgba(116, 146, 255, 0);
+  --orb-halo-opacity: 0;
+  --orb-dur: 12s;
+  --orb-hud-dur: 7.5s;
+  --orb-orbit-dur: 28s;
+  --orb-mini-dur: 10s;
+}
+
+[data-orb="focus"] {
+  --orb-color-filter: hue-rotate(-24deg) saturate(1.48) brightness(1.06);
+  --orb-accent: #38a8ff;
+  --orb-glow: rgba(56, 168, 255, 0.68);
+  --orb-halo-opacity: 0.72;
+  --orb-dur: 6s;
+  --orb-hud-dur: 3.2s;
+  --orb-orbit-dur: 10s;
+  --orb-mini-dur: 4.8s;
+}
+
+[data-orb="rest"] {
+  --orb-color-filter: hue-rotate(-72deg) saturate(0.92);
+  --orb-accent: #34d399;
+  --orb-glow: rgba(52, 211, 153, 0.52);
+  --orb-halo-opacity: 0.56;
+  --orb-dur: 16s;
+  --orb-hud-dur: 10.5s;
+  --orb-orbit-dur: 46s;
+  --orb-mini-dur: 14s;
+}
+
+[data-orb="thinking"] {
+  --orb-color-filter: hue-rotate(38deg) saturate(1.56) brightness(1.06);
+  --orb-accent: #b67cff;
+  --orb-glow: rgba(176, 114, 255, 0.68);
+  --orb-halo-opacity: 0.78;
+  --orb-dur: 2.8s;
+  --orb-hud-dur: 2s;
+  --orb-orbit-dur: 6s;
+  --orb-mini-dur: 2.2s;
+}
+
+[data-orb="listening"] {
+  --orb-color-filter: hue-rotate(14deg) saturate(1.68) brightness(1.04);
+  --orb-accent: #60a5fa;
+  --orb-glow: rgba(96, 165, 250, 0.72);
+  --orb-halo-opacity: 0.8;
+  --orb-dur: 3.4s;
+  --orb-hud-dur: 2.4s;
+  --orb-orbit-dur: 8s;
+  --orb-mini-dur: 2.8s;
+}
+
+[data-orb="error"] {
+  --orb-color-filter: sepia(0.65) hue-rotate(310deg) saturate(2.1);
+  --orb-accent: #f87171;
+  --orb-glow: rgba(248, 113, 113, 0.64);
+  --orb-halo-opacity: 0.7;
+  --orb-dur: 4.5s;
+  --orb-hud-dur: 3.2s;
+  --orb-orbit-dur: 40s;
+  --orb-mini-dur: 4s;
+}

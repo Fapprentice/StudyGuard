@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { TextDecoderStream } from 'node:stream/web';
 import { fileURLToPath } from 'node:url';
 import { createEvolutionEngine } from './evolution-engine.mjs';
 import { handleAiRoutes } from './routes-ai.mjs';
@@ -112,6 +113,17 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     assert.equal((await unverified.json()).error, 'completion_requires_verified_artifact');
     assert.ok(dash.flowChannel && dash.readiness && dash.autopilot && dash.nextBestAction);
 
+    const stream = await fetch(`${base}/api/growth/stream`, { signal: AbortSignal.timeout(8000) });
+    const events = stream.body.pipeThrough(new TextDecoderStream()).getReader();
+    async function expectSessionChange() {
+      let data = '';
+      while (!data.includes('"kind":"session_changed"')) {
+        const event = await events.read();
+        assert.equal(event.done, false);
+        data += event.value;
+      }
+      assert.match(data, /event: pulse/);
+    }
     const sessionResponse = await fetch(`${base}/api/growth/session/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -120,6 +132,10 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     assert.equal(sessionResponse.status, 200);
     const session = (await sessionResponse.json()).session;
     assert.equal(Date.parse(session.endAt) - Date.parse(session.startedAt), 30 * 60_000);
+    await expectSessionChange();
+    const active = (await (await fetch(`${base}/api/growth/dashboard`)).json()).activeSession;
+    assert.equal(active.sessionId, session.sessionId);
+    assert.equal(active.estMin, 30);
     const stop = sessionId => fetch(`${base}/api/growth/session/stop`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base },
       body: JSON.stringify({sessionId}),
@@ -127,6 +143,9 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     assert.equal((await stop(undefined)).status, 400);
     assert.equal((await stop('stale')).status, 409);
     assert.equal((await stop(session.sessionId)).status, 200);
+    await expectSessionChange();
+    await events.cancel();
+    assert.equal((await (await fetch(`${base}/api/growth/dashboard`)).json()).activeSession, null);
     assert.equal((await stop(session.sessionId)).status, 409);
     const saved = JSON.parse(readFileSync(path.join(dataDir, 'quests.json'), 'utf8'));
     assert.ok(Date.parse(saved.sessionStarts.find(s => s.sessionId === session.sessionId).stoppedAt));

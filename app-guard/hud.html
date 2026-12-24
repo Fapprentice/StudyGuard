@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>StudyGuard 专注悬浮窗</title>
+  <link rel="stylesheet" href="/assets/orb-state.css" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -46,12 +47,27 @@
       display: grid; place-items: center;
       margin-right: 2px;
     }
-    .hud-ring { transform: rotate(-90deg); }
-    .hud-orbit { transform-origin: 24px 24px; animation: hudSpin 28s linear infinite; }
-    .hud.shield .hud-orbit { animation-duration: 50s; stroke: #4ade80; }
+    .metric::before {
+      content: ""; position: absolute; inset: -6px;
+      background: url("/assets/aurora.png") center / contain no-repeat;
+      filter: var(--orb-color-filter, none) drop-shadow(0 0 9px var(--orb-glow, transparent));
+      pointer-events: none;
+    }
+    .metric::after {
+      content: ""; position: absolute; inset: -8px; border-radius: 50%;
+      background: radial-gradient(circle, var(--orb-glow, transparent) 0%, transparent 70%);
+      opacity: var(--orb-halo-opacity, 0);
+      pointer-events: none;
+    }
+    .metric svg { position: relative; z-index: 1; }
+    .hud-ring { transform-origin: 24px 24px; transform: rotate(-90deg) scale(1.22); stroke-width: 1.6; }
+    .num.timing { font-size: 10px; }
+    .hud-orbit { transform-origin: 24px 24px; animation: hudSpin var(--orb-orbit-dur, 28s) linear infinite; }
+    .hud.shield[data-orb="idle"] .hud-orbit { animation-duration: 50s; stroke: #4ade80; }
     @keyframes hudSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     .metric-inner {
-      position: absolute; inset: 0; display: flex; flex-direction: column;
+      position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
+      background: radial-gradient(circle, #131b39 12%, #131b39da 32%, transparent 51%);
       align-items: center; justify-content: center; line-height: 1;
     }
     .num {
@@ -91,6 +107,7 @@
       .hud { background:linear-gradient(127deg,#fdfdff,#e8edff 54%,#fff0f6); border-color:#fff; border-radius:22px }
       .hud .title,.hud .btn:not(.on),.hud .num,.sound output { color:#202133 }
       .hud .sub,.hud .unit { color:#53607d }
+      .metric-inner { background:radial-gradient(circle, white 12%, #ffffffdf 32%, transparent 51%) }
       .hud .sub b,.hud .hud-dot { color:#4058ca }
       .hud .btn { border-radius:50%; border-color:#ccd6f2 }
       .hud .btn:not(.on):hover { background:white }
@@ -99,6 +116,9 @@
       .hud .sound select { color-scheme:light; color:#202133; border-color:#cdd6ef; background:white; border-radius:12px }
       .hud .sound input { accent-color:#546ef0 }
     }
+    .hud[data-orb]:not([data-orb="idle"]) .hud-orbit { stroke: var(--orb-accent); stroke-opacity: 0.82; }
+    .hud[data-orb]:not([data-orb="idle"]) .hud-dot { background: var(--orb-accent); box-shadow: 0 0 7px var(--orb-glow); }
+    .hud[data-orb="focus"] .hud-ring { stroke: #38a8ff; }
 
 @media(prefers-reduced-motion:no-preference) {
   button:enabled { transition:scale .22s cubic-bezier(.18,.9,.3,1.45),box-shadow .2s,background-color .18s,color .18s }
@@ -112,6 +132,9 @@
 }
 
 @media(prefers-reduced-motion:no-preference) {
+  @keyframes hudAurora { from { rotate:-9deg; scale:.96 } to { rotate:12deg; scale:1.05 } }
+  .metric::before { animation:hudAurora var(--orb-hud-dur, 7.5s) ease-in-out infinite alternate; transition:filter .45s ease }
+  .metric::after { transition:opacity .45s ease }
   .metric svg { transition:scale .26s }
   .hud:hover .metric svg { scale:1.07 }
   .hud-ring { transition:stroke-dashoffset .45s ease-out,stroke .25s }
@@ -119,7 +142,7 @@
   .hud .btn:enabled:active { scale:.88 }
 }
 @media(prefers-reduced-motion:reduce) {
-  .hud-orbit { animation:none }
+  .hud-orbit, .metric::before { animation:none }
   .hud * { transition:none }
 }
 @media(prefers-reduced-motion:no-preference) {
@@ -130,17 +153,63 @@
   .hud .btn:active {scale:.95}
   .hud-ring {transition:stroke-dashoffset .5s,stroke .3s}
 }
+    #focusPicker[open] + .hud > :not(.metric) { visibility:hidden }
+    #focusPicker::backdrop { background:transparent }
+    #focusPicker {
+      inset:0 13px 0 75px; margin:auto 0; width:auto; max-height:100%;
+      border:0; background:transparent; color:inherit; color-scheme:light dark;
+      overflow:visible; -webkit-app-region:no-drag;
+    }
+    #focusPicker form { display:grid; grid-template-columns:50px minmax(0,1fr) 76px; gap:8px; align-items:center }
+    #focusPicker button {
+      width:24px; height:24px; cursor:pointer;
+      border:1px solid #95a5dc55; border-radius:14px;
+      background:light-dark(#ffffffdc,#263456); color:light-dark(#293052,#eef2ff);
+      font:16px "Microsoft YaHei",sans-serif;
+    }
+    .task-row { grid-column:1/-1; display:flex; align-items:center; gap:5px }
+    #focusTask { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+      font-weight:600; color:light-dark(#242947,#f6f7ff) }
+    #focusDuration { font-size:12px; font-weight:600; color:light-dark(#4954c3,#bccaff); text-align:center }
+    #focusMinutes {
+      appearance:none; background:transparent; width:100%; height:26px; cursor:pointer;
+      --tick:light-dark(#717aa4,#b4c1ef) 1.5px,transparent 2px;
+      background-image:radial-gradient(circle at left,var(--tick)),radial-gradient(circle at right,var(--tick));
+      background-position:center; background-size:calc((100% - 18px) / 3) 12px; background-repeat:repeat-x;
+    }
+    #focusMinutes::-webkit-slider-runnable-track { height:10px; border-radius:9px; background:#8795d64d }
+    #focusMinutes::-webkit-slider-thumb {
+      appearance:none; width:18px; height:18px; margin-top:-4px; border-radius:50%;
+      background:white; border:1px solid #8491dd; box-shadow:0 2px 5px #303f8a40;
+    }
+    #focusPicker button[type=submit] {
+      width:100%; height:28px; font-size:12px; font-weight:600;
+      color:white; border:0; background:linear-gradient(110deg,#455dd9,#7052d6);
+    }
+    #focusPicker button:hover { filter:brightness(1.1) }
+    #focusPicker button:disabled { opacity:.65; cursor:wait }
+    #focusPicker :focus-visible { outline:2px solid #8193ff; outline-offset:1px }
+    #focusPicker [role=alert]:not(:empty) {
+      margin-top:4px; max-height:16px; overflow:auto; overflow-wrap:anywhere;
+      font:11px/16px "Microsoft YaHei",sans-serif; color:light-dark(#ac2644,#ffadbc);
+    }
 </style>
 </head>
 <body>
-  <dialog id="focusPicker" style="margin:auto;width:90%;padding:6px;border:0;border-radius:14px;color:white;background:#25334b;-webkit-app-region:no-drag">
-    <form style="display:flex;gap:4px;flex-wrap:wrap">
-      <select required id="focusTask" aria-label="选择任务" style="min-width:0;width:100%"></select>
-      <select id="focusMinutes" aria-label="时长"><option value="">任务默认</option><option value="15">15 分</option><option value="25">25 分</option><option value="45">45 分</option></select>
-      <button>开始</button><button type="button" id="cancelFocus">取消</button>
+  <dialog id="focusPicker" aria-label="开始专注">
+    <form>
+      <div class="task-row">
+        <button type="button" id="prevTask" aria-label="上一个任务">‹</button>
+        <output id="focusTask"></output>
+        <button type="button" id="nextTask" aria-label="下一个任务">›</button>
+        <button type="button" id="cancelFocus" aria-label="取消" title="取消">×</button>
+      </div>
+      <output id="focusDuration" for="focusMinutes"></output>
+      <input id="focusMinutes" type="range" min="0" max="3" step="1" value="0" aria-label="专注时长">
+      <button type="submit">开始专注</button>
     </form><div role="alert"></div>
   </dialog>
-  <div class="hud">
+  <div class="hud" data-orb="idle">
     <div class="metric">
       <svg viewBox="0 0 48 48" width="48" height="48">
         <circle class="hud-orbit" cx="24" cy="24" r="21" fill="none" stroke="rgba(153,179,255,0.35)" stroke-width="1" stroke-dasharray="2.5 5" />
