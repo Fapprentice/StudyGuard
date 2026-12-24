@@ -1,8 +1,16 @@
-# StudyGuard 4.9.1（个人成长智能体与自主进化系统）
+# StudyGuard 4.9.2（个人成长智能体与自主进化系统）
 
 面向自主成长者的**跨设备自主进化个人成长外挂系统**：生理环（手表 + 毫米波雷达）× 行为摩擦环（PC/手机账本 + JITAI）× 认知知识环（Obsidian + FSRS + 费曼）× 本地自主进化大脑（`LLM + Thompson Sampling` + `A-Mem` + `Voyager Skill Library`）。
 
-> 4.0 架构调研与设计见会话报告，桌面端默认打开 `http://127.0.0.1:39100/host3`。
+> 桌面端默认打开 `http://127.0.0.1:39100/host3`（`Alt+Shift+S` 呼出主窗，`Alt+Shift+H` 呼出置顶专注悬浮窗 `http://127.0.0.1:39100/hud`）。
+
+## 4.9.2 核心升级一览
+
+- **Aurora 视觉与交互升级**：首页工作台成长星图升级为星座连线 + 水晶节点 + 彗星流光；奖励商店升级为金属细纹与随倾角变化的 3D 全息闪卡光照；模式切换、决策设置、米家雷达与计费控制统一收口至顶部设置面板。
+- **全界面统一副脑光球状态机（`app-guard/ui-modules/orb-state.mjs` + `orb-state.css`）**：统一定义 `idle / focus / rest / thinking / listening / error` 六态优先级与视觉节奏，通过同源跨窗信号（`localStorage` + `BroadcastChannel` + 自动租约过期）在首页主光球、副脑回复迷你光球、侧边栏副脑、托管面板与悬浮窗之间毫秒级同步。
+- **置顶悬浮窗（HUD）专注全流程控制（`app-guard/hud.html` + `hud-app.js`）**：悬浮窗融入副脑光球与内嵌式四档滑杆任务选择面板（默认 / 15 / 25 / 45 分钟），支持专注**开始、暂停、继续、取消**（`/api/growth/session/start|pause|resume|stop`），与首页、任务页（极简/专业模式）通过 SSE 实时双向同步。
+- **统一多引擎 AI 副脑与系统动作（`app-guard/ai-router.mjs` + `cloud-chat.mjs` + `local-cli-agents.mjs` + `copilot-actions.mjs`）**：无缝路由本地模型、云端模型与本机 CLI Agent，支持图片理解、结构化系统动作与二次确认卡片。
+- **全链路安全与稳定性加固**：本机回环请求统一强制 `Host` 白名单防 DNS Rebinding；语音转写接口禁止客户端覆盖 `asrBaseUrl` 防 SSRF 与密钥外泄；Obsidian 笔记写入与打开严格校验仓库目录边界防路径穿越；`mobile.json` 加密存储并在扫码配对时自动解密；CLI `--setpass` 统一升级为 PBKDF2-SHA256 加盐哈希；费曼换娱乐每日 4 次上限服务端强校验；Relay 代理模式限流防 `X-Forwarded-For` 伪造与内存膨胀。
 
 ## 4.0 自主进化核心一览
 
@@ -62,15 +70,18 @@
 
 ```
 .
-├─ main.js                Electron 桌面入口
+├─ main.js                Electron 桌面入口（含 Electron Fuses 与打包自检）
 ├─ app-guard\             守护服务、Web 面板与业务模块
 │  ├─ guard.mjs           HTTP 服务、计时与命令行入口
 │  ├─ host3.html          StudyGuard 主界面
-│  ├─ ui-modules\         主界面 ESM/CSS 模块
+│  ├─ hud.html            置顶专注悬浮窗（副脑光球 + 四档滑杆 + 暂停/取消）
+│  ├─ ui-modules\         主界面与悬浮窗 ESM/CSS 模块（含 orb-state.* 统一光球状态机）
 │  ├─ routes-*.mjs        API 路由模块
-│  ├─ growth*.mjs         成长、任务与证据逻辑
-│  ├─ quota2.mjs          月度额度账本
+│  ├─ ai-router.mjs / cloud-chat.mjs / local-cli-agents.mjs  多引擎副脑与本机 Agent
+│  ├─ growth*.mjs         成长、任务、专注会话与证据逻辑
+│  ├─ quota2.mjs          月度额度账本与流水查询
 │  ├─ mobile.mjs / watch.mjs  手机同步与手表数据
+│  ├─ verify-package-resources.mjs  打包资源静态依赖校验
 │  ├─ extension\          Chrome / Edge 扩展
 │  └─ config.json         默认配置
 ├─ relay\                 手机与手表同步中转服务及测试
@@ -89,7 +100,7 @@ node app-guard/guard.mjs --quota2              # 月度账本与有效学习时�
 node app-guard/guard.mjs --tasks               # 今日任务与判定理由
 ```
 
-开发检查：`npm run lint`；运行全量 lint 与测试：`npm run verify`（或分别运行 `npm run lint`、`npm test`）。
+开发检查：`npm run lint`；运行全量门禁（ESLint + 打包资源校验 + 全部单元测试）：`npm run verify`。
 
 数据在 `%APPDATA%\study-guard\data`：
 - `monthly.json` 月度池（base / earned / used / penalty / bonus）
