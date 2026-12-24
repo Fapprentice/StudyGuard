@@ -137,48 +137,6 @@ function initStudyGuard40() {
     switchTab(btn.dataset.tab);
   });
 
-  // 静默把后台自动算好的 AI 播报与跨界顿悟无缝注入主屏（完全零手动介入）
-  async function applyAmbientAiToMainScreen() {
-    try {
-      const cache = await apiJson('/api/ai/autopilot');
-      if (!cache || !cache.ok) return;
-
-      if (cache.briefing && cache.briefing.briefing) {
-        const pulseMsg = document.getElementById('pulseMsg') || document.querySelector('.pulse-msg, #heroBriefing');
-        if (pulseMsg && !pulseMsg.dataset.sgAiApplied) {
-          pulseMsg.dataset.sgAiApplied = '1';
-          pulseMsg.textContent = `${cache.briefing.briefing} ✨ AI 实时播报`;
-        }
-      }
-
-      if (cache.epiphany && cache.epiphany.title) {
-        const cards = document.querySelectorAll('.card, .event-card, .quest-row, #eventsList > div, #sideList > div');
-        for (const el of cards) {
-          if (el.dataset.sgEpiApplied) continue;
-          const txt = el.textContent || '';
-          if (txt.includes('突触连接') || txt.includes('跨界顿悟')) {
-            const titleNode = el.querySelector('strong, .q-title, .title, h4, b');
-            const descNode = el.querySelector('.muted, .q-sub, .desc, p');
-            if (titleNode && titleNode.textContent.includes('突触连接')) {
-              titleNode.textContent = `✨ ${cache.epiphany.title}`;
-              if (descNode) descNode.textContent = cache.epiphany.prompt;
-              el.dataset.sgEpiApplied = '1';
-            }
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('[sg31] ambient sync failed', err);
-    }
-  }
-  const syncAmbientAi = () => {
-    if (!document.hidden) void applyAmbientAiToMainScreen();
-  };
-  setTimeout(syncAmbientAi, 1200);
-  const ambientTimer = setInterval(syncAmbientAi, 45000);
-  document.addEventListener('visibilitychange', syncAmbientAi);
-  window.addEventListener('pagehide', () => clearInterval(ambientTimer), { once: true });
-
   let activeTab;
   async function switchTab(tab) {
     activeTab = tab;
@@ -441,9 +399,15 @@ function initStudyGuard40() {
     if (toolPolicySel) toolPolicySel.onchange = syncFullConfirm;
     syncFullConfirm();
 
+    const loadingModels = new Set();
+
     function setBusy(busy) {
       form.setAttribute('aria-busy', busy ? 'true' : 'false');
       for (const el of form.querySelectorAll('button,input,select')) {
+        if (el.classList.contains('cli-agent-refresh-models')) {
+          el.disabled = busy || loadingModels.has(el.dataset.refreshModels);
+          continue;
+        }
         if (busy) el.dataset.prevDisabled = String(el.disabled);
         el.disabled = busy ? true : el.dataset.prevDisabled === 'true';
       }
@@ -491,6 +455,7 @@ function initStudyGuard40() {
       const btn = form.querySelector(`.cli-agent-refresh-models[data-refresh-models="${agentId}"]`);
       if (!sel || !inp || !hint || !btn) return;
       const agentMeta = (state.agents || []).find((a) => a.id === agentId);
+      loadingModels.add(agentId);
       btn.disabled = true;
       btn.textContent = '获取中…';
       hint.textContent = '正在自动获取模型列表…';
@@ -521,8 +486,9 @@ function initStudyGuard40() {
       } catch (err) {
         if (form.isConnected) hint.textContent = `获取模型失败：${err.message}，可手动填写模型 ID`;
       } finally {
+        loadingModels.delete(agentId);
         if (form.isConnected) {
-          btn.disabled = false;
+          btn.disabled = form.getAttribute('aria-busy') === 'true';
           btn.textContent = '刷新模型';
         }
       }
@@ -1161,7 +1127,13 @@ function initStudyGuard40() {
     const qs = new URLSearchParams();
     if (refresh) qs.set('refresh', '1');
     if (skipId) qs.set('skipId', skipId);
-    const data = await apiJson(`/api/ai/feynman/unlock-candidate${qs.toString() ? `?${qs.toString()}` : ''}`);
+    let data;
+    try {
+      data = await apiJson(`/api/ai/feynman/unlock-candidate${qs.toString() ? `?${qs.toString()}` : ''}`);
+    } catch (err) {
+      if (activeTab === 'feynman') bodyEl.innerHTML = `<div class="sg31-card">加载费曼题失败：${esc(err.message || String(err))}</div>`;
+      return;
+    }
     if (activeTab !== 'feynman') return;
     if (!data.ok) {
       bodyEl.innerHTML = `<div class="sg31-card">${esc(data.error || '暂无可用成果卡片')}</div>`;
@@ -1206,10 +1178,16 @@ function initStudyGuard40() {
 
   // Tab 4：局域网直连配对 & 扫码更新 APK
   async function renderLanTab() {
-    const [d, apkInfo] = await Promise.all([
-      apiJson('/api/mobile/lan-pair'),
-      apiJson('/api/mobile/apk-info').catch(() => ({ ok: false })),
-    ]);
+    let d, apkInfo;
+    try {
+      [d, apkInfo] = await Promise.all([
+        apiJson('/api/mobile/lan-pair'),
+        apiJson('/api/mobile/apk-info').catch(() => ({ ok: false })),
+      ]);
+    } catch (err) {
+      if (activeTab === 'lan') bodyEl.innerHTML = `<div class="sg31-card">加载局域网配对信息失败：${esc(err.message || String(err))}</div>`;
+      return;
+    }
     if (activeTab !== 'lan') return;
     if (!d.ok) {
       bodyEl.innerHTML = `<div class="sg31-card">${esc(d.msg || '获取局域网配对信息失败')}</div>`;

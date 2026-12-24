@@ -202,16 +202,22 @@ export function createValidTime({ file, cfg = {}, log = () => {} }) {
     lastSampleAt = c.enabled && Number.isFinite(dtSec) && dtSec > 0 ? now : null;
     if (!c.enabled || !learning || dtSec <= 0) {
       // 离开学习上下文：连续会话清零（这样「离开一会儿」等于休息）
-      if (!learning) s.sessionSec = 0;
+      let dirty = false;
+      if (!learning && s.sessionSec !== 0) {
+        s.sessionSec = 0;
+        dirty = true;
+      }
       if (!learning && s.bucket) {
         closeBucket(s.bucket);
         s.bucket = null;
+        dirty = true;
         // An idle close contributes no additional active time. Only the last
         // point is known to contain the entire bucket; never prorate it.
         const last = timeline.at(-1);
         if (last?.open) last.confirmedTotal = s.settledSec + s.pendingSec;
       }
-      save();
+      if (dirty) save();
+      else recordPoint();
       return { counting: false, valid: false, reason: learning ? '未启用' : '不在学习上下文' };
     }
 

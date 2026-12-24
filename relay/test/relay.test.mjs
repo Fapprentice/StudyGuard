@@ -437,6 +437,15 @@ test('relay: trustProxy isolates client IPs and authFailLimit throttles brute-fo
     // Legitimate user IP behind proxy is NOT affected by attacker's throttle
     const legit = await fetch(`${base}/healthz`, { headers: { 'x-real-ip': '198.51.100.2' } });
     assert.equal(legit.status, 200);
+
+    // Spoofing leftmost X-Forwarded-For cannot bypass auth throttle when proxy appends real IP on the right
+    const x1 = await fetch(`${base}/v1/health?device=${DEVICE}`, { headers: { 'x-forwarded-for': '10.0.0.1, 203.0.113.42' } });
+    assert.equal(x1.status, 401);
+    const x2 = await fetch(`${base}/v1/health?device=${DEVICE}`, { headers: { 'x-forwarded-for': '10.0.0.2, 203.0.113.42' } });
+    assert.equal(x2.status, 401);
+    const x3 = await fetch(`${base}/v1/health?device=${DEVICE}`, { headers: { 'x-forwarded-for': '10.0.0.3, 203.0.113.42' } });
+    assert.equal(x3.status, 429);
+    assert.equal((await x3.json()).error, 'auth_throttled');
   } finally {
     await new Promise((r) => server.close(r));
     db.close();

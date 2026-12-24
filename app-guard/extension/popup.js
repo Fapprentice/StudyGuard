@@ -65,15 +65,26 @@ chrome.storage.local.get(['last', 'lastVote']).then((s) => {
     }
   }
 
-  if (s.lastVote && s.lastVote.tier) paintVote(s.lastVote.tier);
+  if (s.lastVote && s.lastVote.tier && s.lastVote.host === host) paintVote(s.lastVote.tier);
 });
 
-async function loadHost3Mini() {
-  let port = 39100;
+async function resolveGuardPort() {
   try {
     const s = await chrome.storage.local.get('port');
-    if (Number(s.port) > 0) port = Number(s.port);
+    if (Number(s.port) > 0) return Number(s.port);
   } catch (err) { console.warn('[sg-ext]', err); }
+  try {
+    const res = await fetch(chrome.runtime.getURL('config.json'));
+    if (res.ok) {
+      const cfg = await res.json();
+      if (Number(cfg && cfg.port) > 0) return Number(cfg.port);
+    }
+  } catch (err) { console.warn('[sg-ext]', err); }
+  return 39100;
+}
+
+async function loadHost3Mini() {
+  const port = await resolveGuardPort();
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/growth/dashboard`);
     const d = await res.json();
@@ -100,11 +111,7 @@ async function loadHost3Mini() {
 loadHost3Mini();
 
 document.getElementById('openPanel').addEventListener('click', async () => {
-  let port = 39100;
-  try {
-    const s = await chrome.storage.local.get('port');
-    if (Number(s.port) > 0) port = Number(s.port);
-  } catch (err) { console.warn('[sg-ext]', err); }
+  const port = await resolveGuardPort();
   chrome.tabs.create({ url: `http://127.0.0.1:${port}/host3` });
   window.close();
 });

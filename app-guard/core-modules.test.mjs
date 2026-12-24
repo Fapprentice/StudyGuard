@@ -783,3 +783,58 @@ test('副脑光球统一状态机：优先级一致、跨窗信号租约过期�
     assert.ok(orbCss.includes(`[data-orb="${state}"]`), `orb-state.css missing state ${state}`);
   }
 });
+
+test('审计回归契约：日志不递归、本机 Host 校验、手机路由全转发、弹窗遮罩安全结束与扩展跨站隔离', async () => {
+  const guardSrc = readFileSync(new URL('./guard.mjs', import.meta.url), 'utf8');
+  const logBody = guardSrc.slice(guardSrc.indexOf('function log('), guardSrc.indexOf('function quotaAudit('));
+  assert.doesNotMatch(logBody, /catch\s*\([^)]*\)\s*\{[^}]*\blog\(/);
+  assert.match(guardSrc, /forbidden_host/);
+  assert.match(guardSrc, /url\.startsWith\('\/api\/mobile\/'\)/);
+  assert.match(guardSrc, /SECRET_STORE\.decryptString\(rawTok\)/);
+  assert.match(guardSrc, /function setPass\(pwd\)[\s\S]*?hashPasswordSalted\(pwd\)/);
+
+  const host3App = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');
+  const modalSlice = host3App.slice(host3App.indexOf('function openSysModal('), host3App.indexOf('window.quickComplete'));
+  const listeners = new Map();
+  const dlg = {
+    open: false,
+    oncancel: null,
+    showModal() { this.open = true; },
+    close() {
+      if (!this.open) return;
+      this.open = false;
+      const fn = listeners.get('close');
+      if (fn) { listeners.delete('close'); fn(); }
+    },
+    addEventListener(name, fn) { listeners.set(name, fn); },
+    removeEventListener(name) { listeners.delete(name); },
+  };
+  const els = {
+    sysModal: dlg,
+    sysModalTitle: {},
+    sysModalMsg: {},
+    sysModalInput: { style: {}, value: '', focus() {}, select() {} },
+    sysModalOk: {},
+    sysModalCancel: {},
+  };
+  const ctx = { document: { getElementById: id => els[id] }, setTimeout };
+  runInNewContext(modalSlice + 'this.sysConfirm = sysConfirm; this.sysPrompt = sysPrompt;', ctx);
+  const confirmPromise = ctx.sysConfirm('正文说明', '弹窗标题');
+  assert.equal(els.sysModalTitle.textContent, '弹窗标题');
+  assert.equal(els.sysModalMsg.textContent, '正文说明');
+  dlg.close();
+  assert.equal(await confirmPromise, false);
+
+  const promptPromise = ctx.sysPrompt('输入提示', '80', '设定币价');
+  assert.equal(els.sysModalTitle.textContent, '设定币价');
+  assert.equal(els.sysModalMsg.textContent, '输入提示');
+  assert.equal(els.sysModalInput.value, '80');
+  dlg.close();
+  assert.equal(await promptPromise, null);
+
+  const popupJs = readFileSync(new URL('./extension/popup.js', import.meta.url), 'utf8');
+  assert.match(popupJs, /s\.lastVote\.host === host/);
+  assert.match(popupJs, /chrome\.runtime\.getURL\('config\.json'\)/);
+  const bgJs = readFileSync(new URL('./extension/bg.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(bgJs, /onStartup\.addListener\(setupContextMenu\);\s*setupContextMenu\(\);/);
+});

@@ -945,7 +945,16 @@ export function initSimpleMode() {
   let localAiRuntime = { label: '正在检测本地 AI' };
   const deskAi = document.getElementById("deskAi");
   let aiCheck = 0;
+  function updateLocalAiPillInPlace() {
+    const btn = root.querySelector('[data-simple-act="open-local-ai"]');
+    if (!btn) return;
+    const color = localAiRuntime.busy ? '#f59e0b' : (localAiRuntime.running ? '#22c55e' : '#94a3b8');
+    const dot = document.createElement('span');
+    dot.style.cssText = `display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:1px;background:${color};`;
+    btn.replaceChildren(dot, document.createTextNode(String(localAiRuntime.label || '')));
+  }
   async function fetchLocalAiRuntime() {
+    if (document.hidden) return;
     const check = ++aiCheck;
     let model = '';
     try {
@@ -966,19 +975,18 @@ export function initSimpleMode() {
       localAiRuntime = { label:'本地 AI 状态未知' };
       console.warn('[SimpleMode] AI status', err);
     }
-    if (deskAi.dataset.remote) { render(); return; }
+    updateLocalAiPillInPlace();
+    if (deskAi.dataset.remote) return;
     deskAi.title = deskAi.dataset.localTitle;
     deskAi.textContent = localAiRuntime.label+(model ? ' · '+model.slice(0,12) : '');
     deskAi.dataset.state = localAiRuntime.running ? 'online' : localAiRuntime.busy ? 'waiting' :
       localAiRuntime.running === false ? 'offline' : 'unknown';
-    render();
   }
   window.addEventListener('sg:ai-refresh',fetchLocalAiRuntime);
   fetchLocalAiRuntime();
   const localAiPollTimer = setInterval(fetchLocalAiRuntime, 15000);
   window.addEventListener('pagehide', () => {
     clearInterval(localAiPollTimer);
-
   }, { once: true });
   let qualitySummary = null; // 4.2 four-layer real growth summary
   let autonomyState = null; // 4.5 autonomy stage & metrics
@@ -1044,46 +1052,53 @@ export function initSimpleMode() {
     proTopRight.insertBefore(backBtn, proTopRight.firstChild);
   }
 
-  function connectRealtimeStream() {
-    if (sseSource || typeof EventSource === 'undefined') return;
-    try {
-      const es = new EventSource('/api/growth/stream');
-      const scheduleSync = () => {
-        if (mode !== 'simple' || document.hidden) return;
-        if (sseDebounce) clearTimeout(sseDebounce);
-        sseDebounce = setTimeout(() => {
-          sseDebounce = null;
-          loadAndRender();
-        }, 320);
-      };
-      es.onmessage = scheduleSync;
-      es.addEventListener('pulse', (ev) => {
-        if (ev && typeof ev.data === 'string' && ev.data.startsWith('{')) {
-          try {
-            const parsed = JSON.parse(ev.data);
-            const info = describeCrossDevicePulse(parsed);
-            if (info) {
-              if (info.notice) timerNotice = info.notice;
-              if (info.settledRound) justFinishedRound = info.settledRound;
-            }
-          } catch (err) {
-            console.warn('[SimpleMode] invalid pulse payload:', err.message);
-          }
-        }
-        scheduleSync();
-      });
-      es.addEventListener('update', scheduleSync);
-      es.addEventListener('session', scheduleSync);
-      sseSource = es;
-    } catch (err) {
-      console.warn('[SimpleMode] SSE unavailable, using fallback poll:', err.message);
+  let pulseSubscribed = false;
+  let deferredRender = false;
+  function isEditingInRoot() {
+    const active = document.activeElement;
+    return Boolean(active && root.contains(active) && typeof active.matches === 'function' && active.matches('input, textarea, select'));
+  }
+  root.addEventListener('focusout', () => {
+    if (!deferredRender) return;
+    setTimeout(() => {
+      if (deferredRender && !isEditingInRoot()) {
+        deferredRender = false;
+        render();
+      }
+    }, 0);
+  });
+
+  function onSharedPulse(ev) {
+    if (mode !== 'simple' || document.hidden) return;
+    const parsed = ev && ev.detail && typeof ev.detail === 'object' ? ev.detail : null;
+    if (parsed) {
+      const info = describeCrossDevicePulse(parsed);
+      if (info) {
+        if (info.notice) timerNotice = info.notice;
+        if (info.settledRound) justFinishedRound = info.settledRound;
+      }
     }
+    if (sseDebounce) clearTimeout(sseDebounce);
+    sseDebounce = setTimeout(() => {
+      sseDebounce = null;
+      loadAndRender({ background: true });
+    }, 320);
+  }
+
+  function connectRealtimeStream() {
+    if (pulseSubscribed) return;
+    window.addEventListener('sg:pulse', onSharedPulse);
+    pulseSubscribed = true;
   }
 
   function disconnectRealtimeStream() {
     if (sseDebounce) {
       clearTimeout(sseDebounce);
       sseDebounce = null;
+    }
+    if (pulseSubscribed) {
+      window.removeEventListener('sg:pulse', onSharedPulse);
+      pulseSubscribed = false;
     }
     if (sseSource) {
       sseSource.close();
@@ -1093,7 +1108,7 @@ export function initSimpleMode() {
 
   document.addEventListener('visibilitychange', () => {
     if (mode === 'simple' && !document.hidden) {
-      loadAndRender();
+      loadAndRender({ background: true });
     }
   });
 
@@ -1106,7 +1121,7 @@ export function initSimpleMode() {
       if (!pollTimer) {
         pollTimer = setInterval(() => {
           if (mode === 'simple' && !document.hidden) {
-            loadAndRender();
+            loadAndRender({ background: true });
           }
         }, 60000);
       }
@@ -1254,8 +1269,12 @@ export function initSimpleMode() {
     const sess = dash && dash.activeSession;
     if (!sess || !sess.questId || !sess.startedAt) return null;
     const startedMs = Date.parse(sess.startedAt) || Date.now();
+    const pausedAtMs = sess.pausedAt ? Date.parse(sess.pausedAt) : 0;
+    const isPaused = Number.isFinite(pausedAtMs) && pausedAtMs > 0;
+    const pausedMs = Math.max(0, Number(sess.pausedMs) || 0);
+    const refNow = isPaused ? pausedAtMs : Date.now();
     const durationMin = Math.max(5, Number(sess.durationMin || sess.estMin) || selectedMinutes);
-    const elapsedSec = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
+    const elapsedSec = Math.max(0, Math.floor((refNow - startedMs - pausedMs) / 1000));
     const remainSec = Math.max(0, durationMin * 60 - elapsedSec);
     const pct = Math.min(100, Math.round((elapsedSec / (durationMin * 60)) * 100));
     return {
@@ -1266,6 +1285,7 @@ export function initSimpleMode() {
       durationMin,
       remainSec,
       pct,
+      paused: isPaused,
     };
   }
 
@@ -3545,7 +3565,7 @@ export function initSimpleMode() {
     render();
   }
 
-  async function loadAndRender() {
+  async function loadAndRender({ background = false } = {}) {
     draftReady=false;
     try {
       const [dash, pr, fr, qs, au, pj, mm, sp, cb, ch, tw, ev] = await Promise.all([
@@ -3700,7 +3720,12 @@ export function initSimpleMode() {
       queue = null;
       console.warn('[SimpleMode] dashboard fetch failed:', err.message);
     }
-    render();
+    if (background && isEditingInRoot()) {
+      deferredRender = true;
+    } else {
+      deferredRender = false;
+      render();
+    }
   }
 
   applyModeClass();
@@ -3724,7 +3749,14 @@ export function initSimpleMode() {
     },
     setMode,
     openOnboarding: () => { onboardStep = 1; render(); },
+    openDecisionSettings,
     openQrSync: openQrSyncModal,
+    toggleVoice: () => {
+      voiceOn = !voiceOn;
+      localStorage.setItem(STORAGE_VOICE_KEY, voiceOn ? '1' : '0');
+      if (voiceOn) speakNotice('语音播报已开启。');
+      return voiceOn;
+    },
     openArchive: () => { archiveModalOpen = true; render(); },
     refresh: loadAndRender,
   };

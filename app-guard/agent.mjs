@@ -15,7 +15,7 @@
 //
 // 用法（MCP）：见 mcp.mjs
 
-import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, renameSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 
@@ -78,7 +78,11 @@ export function originOk(req, allowedPort = null) {
 
 // ---------- 审计 ----------
 
+let auditWriteCount = 0;
+const MAX_AUDIT_LOG_BYTES = 2 * 1024 * 1024;
+
 export function audit(dir, entry) {
+  const logPath = path.join(dir, 'agent.log');
   const line = JSON.stringify({
     at: new Date().toISOString(),
     tool: entry.tool,
@@ -88,7 +92,11 @@ export function audit(dir, entry) {
     args: entry.args === undefined ? null : entry.args,
     msg: entry.msg ? String(entry.msg).slice(0, 160) : '',
   });
-  appendFileSync(path.join(dir, 'agent.log'), line + '\n');
+  auditWriteCount += 1;
+  if (auditWriteCount % 100 === 0 && existsSync(logPath) && statSync(logPath).size > MAX_AUDIT_LOG_BYTES) {
+    renameSync(logPath, logPath + '.1');
+  }
+  appendFileSync(logPath, line + '\n');
 }
 
 // 读审计尾部

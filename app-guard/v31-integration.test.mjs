@@ -12,6 +12,8 @@ import { createLearningPath, learningTaskSnapshot } from './learning-path.mjs';
 import { createHealthMonitor } from './health-monitor.mjs';
 import { createGrowthEngine } from './growth.mjs';
 import { createQuota2 } from './quota2.mjs';
+import { createObsidianBridge } from './obsidian-bridge.mjs';
+import { createEvolutionEngine } from './evolution-engine.mjs';
 import { encodeQrMatrix, renderQrSvg } from './ui-modules/qrcode-svg.mjs';
 
 function mockRes() {
@@ -166,15 +168,20 @@ test('APK routes distinguish missing builds from unreadable build directories', 
 
 test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, causal insights and LAN mobile sync', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-v31-int-'));
+  let OBSIDIAN = null;
   try {
     writeFileSync(path.join(dir, 'profile.json'), JSON.stringify({ hostName: '集成测试宿主', onboarded: true }), 'utf8');
     const HEALTH = createHealthMonitor();
     const vaultPath = path.join(dir, 'vault');
+    mkdirSync(vaultPath, { recursive: true });
     const QUOTA2 = createQuota2({
       file: path.join(dir, 'monthly.json'),
       cfg: { quota2: { monthlyMinutes: 60 } },
     });
     const GROWTH = createGrowthEngine({ dataDir: dir });
+    const EVOLUTION = createEvolutionEngine({ dataDir: dir });
+    OBSIDIAN = createObsidianBridge({ dataDir: dir, growth: GROWTH, defaultVaultPath: vaultPath });
+    OBSIDIAN.updateConfig({ enabled: true, vaultPath });
 
     // 写入一条实质成果用于费曼解锁
     const up = GROWTH.upsertExternalArtifact({
@@ -195,7 +202,8 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
       AGENT: { token: 'test-token-123', lanToken: 'lan-test-token-456' },
       SENSOR_BUS: { listDevices: () => ({ online: 0, total: 0, devices: [] }) },
       MIJIA: { status: () => ({ bound: false }) },
-      OBSIDIAN: { status: () => ({ vaultName: 'MyVault', vaultPath, watching: true }) },
+      OBSIDIAN,
+      EVOLUTION,
       HEALTH,
       GROWTH,
       QUOTA2,
@@ -341,14 +349,58 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
     assert.equal(syncDup.json().duplicateRows, 1);
 
     const siblingPath = path.join(dir, 'vault-evil');
-    mkdirSync(vaultPath);
-    mkdirSync(siblingPath);
+    mkdirSync(siblingPath, { recursive: true });
     const siblingNote = path.join(siblingPath, 'note.md');
     writeFileSync(siblingNote, 'unchanged', 'utf8');
     const traversal = await call('POST', '/api/ai/semantic-links', { apply: true, fromRelPath: '../vault-evil/note.md', concept: 'link' });
     assert.equal(traversal.status, 400);
     assert.equal(readFileSync(siblingNote, 'utf8'), 'unchanged');
+
+    // 7) 审计回归校验：/api/devices/pair-info 返回 lanToken、ASR 拒绝客户端覆写 URL、
+    //    Obsidian 阻断 .. 路径穿越、费曼每日 4 次封顶且持久化 missedCheckpoints、语音笔记落盘不重复写 lifeContext
+    const pairInfoRes = await call('GET', '/api/devices/pair-info');
+    assert.equal(pairInfoRes.status, 200);
+    assert.equal(pairInfoRes.json().token, ctxBase.AGENT.lanToken);
+    assert.notEqual(pairInfoRes.json().token, ctxBase.AGENT.token);
+
+    const ssrfRes = await call('POST', '/api/ai/transcribe', {
+      asrBaseUrl: 'https://attacker.example',
+      audioBase64: Buffer.from('abc').toString('base64'),
+    });
+    assert.equal(ssrfRes.status, 400);
+
+    const vaultEscape = OBSIDIAN.writeVaultNote({ folder: '..', title: 'safe-note', markdown: 'inside only' });
+    assert.equal(vaultEscape.ok, true);
+    assert.ok(path.resolve(vaultEscape.absPath).startsWith(path.resolve(vaultPath) + path.sep));
+    assert.equal(OBSIDIAN.getOpenUri('../../vault-evil/note.md'), '');
+
+    const voiceRes = await call('POST', '/api/ai/mobile-voice-note', {
+      text: '这两天考试周冲刺5天，整理了并发锁粒度与无锁队列的核心区别',
+    });
+    assert.equal(voiceRes.status, 200);
+    assert.ok(voiceRes.json().artifact && voiceRes.json().artifact.id);
+    const lifeCtxs = EVOLUTION.getSnapshot().lifeContexts || [];
+    assert.equal(lifeCtxs.filter((x) => x.mode === 'sprint').length, 1);
+    assert.equal(lifeCtxs.filter((x) => x.mode === 'gentle_override').length, 0);
+
+    // 费曼每日 4 次上限校验（第 1 次已通关，再通过 3 次后第 5 次必须 429，且忽略客户端 rewardMin: 99）
+    for (let i = 0; i < 3; i++) {
+      const rPass = await call('POST', '/api/ai/feynman/unlock', {
+        artifactId: cand.artifactId,
+        answer: '三次握手确认双方发送和接收能力正常，防止历史失效连接报文浪费服务器资源。',
+        rewardMin: 99,
+      });
+      assert.equal(rPass.status, 200);
+      assert.equal(rPass.json().passed, true);
+      assert.equal(rPass.json().unlockedMin, 10);
+    }
+    const rLimit = await call('POST', '/api/ai/feynman/unlock', {
+      artifactId: cand.artifactId,
+      answer: '三次握手确认双方发送和接收能力正常，防止历史失效连接报文浪费服务器资源。',
+    });
+    assert.equal(rLimit.status, 429);
   } finally {
+    if (OBSIDIAN) OBSIDIAN.stopWatcher();
     rmSync(dir, { recursive: true, force: true });
   }
 });

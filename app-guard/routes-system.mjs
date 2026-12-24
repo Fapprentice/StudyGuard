@@ -416,7 +416,7 @@ export async function handleSystemRoutes(req, res, { ARCHIVE, url, port, cors, o
       if (uri) {
         try {
           if (platform !== 'win32') throw new Error('当前平台不支持打开 Obsidian 链接');
-          await launchDetachedProcess(spawnProcess, 'cmd.exe', ['/c', 'start', '', uri]);
+          await launchDetachedProcess(spawnProcess, 'rundll32.exe', ['url.dll,FileProtocolHandler', uri]);
         } catch (error) {
           return sendJson(res, 502, { ok: false, error: `打开 Obsidian 失败：${error.message}` }, cors);
         }
@@ -436,7 +436,7 @@ export async function handleSystemRoutes(req, res, { ARCHIVE, url, port, cors, o
         ok: true,
         lanUrl: `http://${lanIp}:${port}`,
         ingestUrl: `http://${lanIp}:${port}/api/devices/ingest`,
-        token: AGENT.token,
+        token: AGENT.lanToken,
       }, cors);
     }
   

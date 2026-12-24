@@ -719,9 +719,6 @@
       width: 10px; height: 10px; border-radius: 50%; background: var(--gold);
       box-shadow: 0 0 10px color-mix(in srgb, var(--gold) 55%, transparent);
     }
-    .simple-brand-sub {
-      font-size: 12px; color: var(--muted); padding-left: 4px;
-    }
     .simple-topbar-actions {
       display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     }
@@ -770,11 +767,6 @@
     }
     .simple-metric-cell strong { display: block; font-size: 18px; color: var(--gold); }
     .simple-metric-cell span { font-size: 12px; color: var(--muted); }
-    .simple-resume-strip {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 12px 16px; border-radius: 14px; font-size: 13px;
-      background: var(--surface); border: 1px solid var(--hairline-strong);
-    }
     .simple-tag-pill {
       display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px;
       background: var(--gold-soft); color: var(--gold); margin-right: 6px;
@@ -839,14 +831,6 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 46px; font-weight: 700; letter-spacing: 0.06em; color: var(--gold);
       line-height: 1.1;
-    }
-    .simple-progress-track {
-      width: min(360px, 90%); height: 8px; border-radius: 999px; overflow: hidden;
-      background: var(--hairline-strong);
-    }
-    .simple-progress-fill {
-      height: 100%; background: var(--gold); border-radius: 999px;
-      transition: width .4s ease;
     }
     .simple-hero-actions {
       display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 4px;
@@ -1143,7 +1127,6 @@
 
     /* Phase 4: Micro-steps, Highlight Reflection Chips & Strength Archive Modal */
     .simple-head-links { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-    .simple-challenge-btns { display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
     .simple-micro-box {
       display: flex; flex-direction: column; gap: 8px;
       padding: 12px; border-radius: 14px;
@@ -1974,7 +1957,8 @@
     radial-gradient(ellipse at 94% 56%,#ffe8ef99,transparent 35%),var(--sky);
   overflow: clip;
 }
-body.zen-mode #aurora,body.at-desk .shell,body.at-desk #simpleModeRoot { display:none !important }
+body.zen-mode #aurora,body.zen-mode #simpleModeRoot,body.at-desk .shell,body.at-desk #simpleModeRoot { display:none !important }
+body.zen-mode.simple-mode .shell { display:grid !important }
 #deskAnswer { position:absolute; z-index:3; left:50%; transform:translateX(-50%); bottom:calc(5vh + 4em); width:min(92%,820px); max-height:44vh; overflow:auto; background:var(--surface); padding:1.25em; border-radius:20px; font-size:clamp(15px,1.1vw,19px); line-height:1.8; white-space:pre-wrap; overflow-wrap:anywhere; box-shadow:var(--shadow-lg) }
 #aurora #deskDismiss { float:right; width:36px; height:36px; font-size:24px; color:var(--muted) }
 #deskAnswer:not([hidden]) { bottom:calc(5vh + clamp(62px,6vw,102px)) }

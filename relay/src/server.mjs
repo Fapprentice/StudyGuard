@@ -74,7 +74,11 @@ export function createRelay({
     if (trustProxy) {
       const realIp = String(req.headers['x-real-ip'] || '').trim();
       if (realIp) return realIp.slice(0, 64);
-      const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      const xffParts = String(req.headers['x-forwarded-for'] || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const xff = xffParts.at(-1) || '';
       if (xff) return xff.slice(0, 64);
     }
     return String((req.socket && req.socket.remoteAddress) || 'unknown');
@@ -94,6 +98,15 @@ export function createRelay({
   const noteAuthFail = (ip) => {
     if (!authFailLimit || authFailLimit <= 0) return;
     const now = Date.now();
+    if (authFailBuckets.size >= 1000 && !authFailBuckets.has(ip)) {
+      for (const [k, v] of authFailBuckets) {
+        if (v.blockedUntil <= now && now - v.start >= 5 * 60_000) authFailBuckets.delete(k);
+      }
+      if (authFailBuckets.size >= 1000) {
+        const oldestKey = authFailBuckets.keys().next().value;
+        if (oldestKey !== undefined) authFailBuckets.delete(oldestKey);
+      }
+    }
     let b = authFailBuckets.get(ip);
     if (!b || now - b.start >= 5 * 60_000) {
       b = { start: now, count: 0, blockedUntil: 0 };

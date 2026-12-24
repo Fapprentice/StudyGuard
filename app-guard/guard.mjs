@@ -472,10 +472,10 @@ function log(event, app = '', extra = '') {
   try {
     logWriteCount += 1;
     if (logWriteCount % 100 === 0 && existsSync(LOG_PATH) && statSync(LOG_PATH).size > 2 * 1024 * 1024) {
-      try { renameSync(LOG_PATH, LOG_PATH + '.1'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+      try { renameSync(LOG_PATH, LOG_PATH + '.1'); } catch (err) { console.error('[guard-log-rotate]', (err && err.message) || String(err)); }
     }
     appendFileSync(LOG_PATH, line + '\n');
-  } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+  } catch (err) { console.error('[guard-log-write]', (err && err.message) || String(err)); }
   console.log(`[${ts()}] ${event}${app ? ' ' + app : ''}${extra ? ' ' + extra : ''}`);
 }
 
@@ -1273,7 +1273,7 @@ setInterval(() => {
     const idleSecNow = (typeof lastIdleMs === 'number' && lastIdleMs > 0) ? Math.round(lastIdleMs / 1000) : 0;
     if (PROACTIVE.isSleepWindow({ idleSec: idleSecNow, hour: now.getHours(), activeSession: qNow.activeSession }) && (nowMs - lastConsolMs >= 12 * 3600_000)) {
       const ledgerEvents = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(400) : [];
-      const lifeEvents = EVOLUTION && typeof EVOLUTION.snapshot === 'function' ? (EVOLUTION.snapshot().lifeEvents || []) : [];
+      const lifeEvents = EVOLUTION && typeof EVOLUTION.getSnapshot === 'function' ? (EVOLUTION.getSnapshot().lifeContexts || []) : [];
       PROACTIVE.consolidateSemanticMemory({ artifacts: qNow.artifacts || [], ledgerEvents, lifeEvents, nowMs });
     }
     HEALTH.recordOk('autopilot', `有效学习 ${Math.round(validSec / 60)} 分 · 余量 ${(QUOTA2.summary() || {}).remainMin || 0} 分`, '成长无感巡检');
@@ -3845,6 +3845,20 @@ function extManifestFor(port) {
   const hosts = Array.isArray(m.host_permissions) ? m.host_permissions.slice() : [];
   for (const h of extHosts(port)) if (!hosts.includes(h)) hosts.push(h);
   m.host_permissions = hosts;
+  const csp = m.content_security_policy && typeof m.content_security_policy.extension_pages === 'string'
+    ? m.content_security_policy.extension_pages
+    : '';
+  if (csp && /connect-src\s+[^;]+/i.test(csp)) {
+    const origins = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
+    m.content_security_policy = {
+      ...m.content_security_policy,
+      extension_pages: csp.replace(/connect-src\s+([^;]+)/i, (full, list) => {
+        const parts = list.trim().split(/\s+/);
+        for (const origin of origins) if (!parts.includes(origin)) parts.push(origin);
+        return `connect-src ${parts.join(' ')}`;
+      }),
+    };
+  }
   return m;
 }
 
@@ -6222,6 +6236,18 @@ function startUi(port) {
         res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
         return res.end(JSON.stringify({ ok: false, error: 'lan_forbidden' }));
       }
+    } else {
+      const rawHost = String(req.headers.host || '').trim().toLowerCase();
+      const allowedLoopbackHosts = new Set([
+        `127.0.0.1:${port}`,
+        `localhost:${port}`,
+        `[::1]:${port}`,
+        ...(Number(port) === 80 ? ['127.0.0.1', 'localhost', '[::1]'] : []),
+      ]);
+      if (!allowedLoopbackHosts.has(rawHost)) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify({ ok: false, error: 'forbidden_host' }));
+      }
     }
 
     // 统一跨源防护：所有写操作（除使用 Bearer 鉴权的接口）及敏感 GET 均须通过 Origin 校验
@@ -6430,7 +6456,8 @@ function startUi(port) {
         try {
           let old = {};
           try { old = JSON.parse(readFileSync(tokenPath, 'utf8')); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-          writeFileSync(tokenPath, JSON.stringify({ ...old, pcToken: body.token.trim(), updatedAt: new Date().toISOString() }, null, 2));
+          const protectedToken = SECRET_STORE ? SECRET_STORE.encryptString(body.token.trim()) : body.token.trim();
+          writeFileAtomic(tokenPath, JSON.stringify({ ...old, pcToken: protectedToken, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
         } catch (e) {
           res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
           return res.end(JSON.stringify({ ok: false, msg: 'token 写入失败：' + e.message }));
@@ -6861,11 +6888,7 @@ function startUi(port) {
       url.startsWith('/api/ai/') ||
       url.startsWith('/api/learning-path') ||
       url.startsWith('/api/evolution/') ||
-      url.startsWith('/api/mobile/lan-') ||
-      url === '/api/mobile/complete-pair' ||
-      url === '/api/mobile/jitai-policy' ||
-      url === '/api/mobile/attention/claim' || url === '/api/mobile/attention/ack' ||
-      url === '/api/mobile/apk-info' ||
+      url.startsWith('/api/mobile/') ||
       url === '/download/mobile.apk' ||
       url === '/download/watch.apk' ||
       url === '/mobile-snap' ||
@@ -7016,7 +7039,8 @@ function startUi(port) {
       let deviceToken = '';
       try {
         const mj = JSON.parse(readFileSync(path.join(DATA_DIR, 'mobile.json'), 'utf8'));
-        deviceToken = String(mj.deviceToken || mj.phoneToken || mj.pcToken || '');
+        const rawTok = String(mj.deviceToken || mj.phoneToken || mj.pcToken || '');
+        deviceToken = rawTok && SECRET_STORE ? SECRET_STORE.decryptString(rawTok) : rawTok;
       } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       const pairUri = relayUrl && deviceToken
         ? `studyguard://pair?url=${encodeURIComponent(relayUrl)}&device=${encodeURIComponent(device)}&token=${encodeURIComponent(deviceToken)}`
@@ -7518,7 +7542,7 @@ function startUi(port) {
         const previous = AGENT.primaryClient || '';
         AGENT.primaryClient = key;
         try {
-          writeFileSync(path.join(DATA_DIR, 'agent.json'), JSON.stringify(AGENT, null, 2), 'utf8');
+          writeFileAtomic(path.join(DATA_DIR, 'agent.json'), JSON.stringify(AGENT, null, 2), 'utf8');
         } catch (e) {
           AGENT.primaryClient = previous;
           res.writeHead(500, jh);
@@ -7540,16 +7564,32 @@ function startUi(port) {
           res.writeHead(400, jh);
           return res.end(JSON.stringify({ ok: false, msg: '未知定位' }));
         }
+        const previousProfile = AGENT.profile;
         AGENT.profile = want;
-        try { writeFileSync(path.join(DATA_DIR, 'agent.json'), JSON.stringify(AGENT, null, 2), 'utf8'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+        try {
+          writeFileAtomic(path.join(DATA_DIR, 'agent.json'), JSON.stringify(AGENT, null, 2), 'utf8');
+        } catch (err) {
+          AGENT.profile = previousProfile;
+          log('GUARD-WARN', '', (err && err.message) || String(err));
+          res.writeHead(500, jh);
+          return res.end(JSON.stringify({ ok: false, msg: '保存定位失败：' + err.message }));
+        }
         log('AGENT-PROFILE', '', '面板切换定位为 ' + PROFILES[want].name);
         res.writeHead(200, jh);
         return res.end(JSON.stringify({ ok: true, profile: want, msg: '已切换为「' + PROFILES[want].name + '」' }));
       }
 
       if (url === '/api/agentpanel/token' && req.method === 'POST') {
+        const previousToken = AGENT.token;
         AGENT.token = randomBytes(24).toString('hex');
-        try { writeFileSync(path.join(DATA_DIR, 'agent.json'), JSON.stringify(AGENT, null, 2), 'utf8'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+        try {
+          writeFileAtomic(path.join(DATA_DIR, 'agent.json'), JSON.stringify(AGENT, null, 2), 'utf8');
+        } catch (err) {
+          AGENT.token = previousToken;
+          log('GUARD-WARN', '', (err && err.message) || String(err));
+          res.writeHead(500, jh);
+          return res.end(JSON.stringify({ ok: false, msg: '重置 token 失败：' + err.message }));
+        }
         log('AGENT-TOKEN', '', 'token 已重置');
         res.writeHead(200, jh);
         return res.end(JSON.stringify({ ok: true, token: AGENT.token, msg: 'token 已重置，正在用的 agent 要重新配置' }));
@@ -7787,10 +7827,10 @@ function setPass(pwd) {
     console.log('密码至少 4 位。用法：node guard.mjs --setpass 你的密码');
     process.exit(1);
   }
-  const hash = createHash('sha256').update(pwd, 'utf8').digest('hex');
+  const hash = hashPasswordSalted(pwd);
   cfg.passwordHash = hash;
   writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  console.log(`已设置密码（SHA256 ${hash.slice(0, 12)}…）`);
+  console.log('已设置密码（PBKDF2-SHA256 加盐哈希）');
   console.log('提示：忘记密码就删掉 config.json 里的 passwordHash 字段。');
 }
 

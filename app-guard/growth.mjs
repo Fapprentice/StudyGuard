@@ -1076,6 +1076,48 @@ export function createGrowthEngine({
     return { ok: true, session };
   }
 
+  function pauseSession(expectedId) {
+    if (typeof expectedId !== 'string' || !expectedId.trim()) {
+      return { ok: false, error: 'session_id_required' };
+    }
+    const q = loadQuests();
+    const active = q.activeSession;
+    if (!active || active.sessionId !== expectedId.trim()) {
+      return { ok: false, error: 'session_mismatch' };
+    }
+    if (active.pausedAt) {
+      return { ok: true, paused: true, session: active };
+    }
+    active.pausedAt = nowFn().toISOString();
+    saveQuests(q);
+    return { ok: true, paused: true, session: active };
+  }
+
+  function resumeSession(expectedId) {
+    if (typeof expectedId !== 'string' || !expectedId.trim()) {
+      return { ok: false, error: 'session_id_required' };
+    }
+    const q = loadQuests();
+    const active = q.activeSession;
+    if (!active || active.sessionId !== expectedId.trim()) {
+      return { ok: false, error: 'session_mismatch' };
+    }
+    if (!active.pausedAt) {
+      return { ok: true, paused: false, session: active };
+    }
+    const pausedAtMs = Date.parse(active.pausedAt);
+    const nowMs = nowFn().getTime();
+    const deltaMs = Number.isFinite(pausedAtMs) ? Math.max(0, nowMs - pausedAtMs) : 0;
+    const prevEndMs = Date.parse(active.endAt || '');
+    if (Number.isFinite(prevEndMs)) {
+      active.endAt = new Date(prevEndMs + deltaMs).toISOString();
+    }
+    active.pausedMs = Math.max(0, Number(active.pausedMs) || 0) + deltaMs;
+    delete active.pausedAt;
+    saveQuests(q);
+    return { ok: true, paused: false, session: active };
+  }
+
   function clearSession(expectedId) {
     const q = loadQuests();
     if (expectedId !== undefined && (!expectedId || q.activeSession?.sessionId !== expectedId)) {
@@ -1147,6 +1189,9 @@ export function createGrowthEngine({
     const active = q.activeSession;
     if (!active || !active.questId || !active.endAt) {
       return { ok: true, settled: false, reason: 'no_active_session' };
+    }
+    if (active.pausedAt) {
+      return { ok: true, settled: false, reason: 'session_paused' };
     }
     const endMs = Date.parse(active.endAt);
     if (!Number.isFinite(endMs) || nowMs < endMs) {
@@ -1328,8 +1373,11 @@ export function createGrowthEngine({
     const baseCoins = (!pendingReview && ev.trustTier !== 'self_report') ? Math.max(8, Math.round(rewardExp * 0.4)) : 0;
     const rewardCoins = baseCoins + overflow.overflowCoins + critBonusCoins;
 
+    const activeSessionElapsedMs = (q.activeSession && q.activeSession.questId === item.id && q.activeSession.startedAt)
+      ? Math.max(0, ((q.activeSession.pausedAt ? Date.parse(q.activeSession.pausedAt) : nowFn().getTime()) || nowFn().getTime()) - (Date.parse(q.activeSession.startedAt) || nowFn().getTime()) - (Number(q.activeSession.pausedMs) || 0))
+      : 0;
     const sessElapsedMin = (q.activeSession && q.activeSession.questId === item.id && q.activeSession.startedAt)
-      ? Math.max(1, Math.round((nowFn().getTime() - (Date.parse(q.activeSession.startedAt) || nowFn().getTime())) / 60_000))
+      ? Math.max(1, Math.round(activeSessionElapsedMs / 60_000))
       : 0;
     const autoDurationMin = Math.max(
       0,
@@ -3475,7 +3523,7 @@ export function createGrowthEngine({
     return true;
   }
 
-  function setArtifactQuiz(artifactId, { quizQuestion = '', quizCheckpoints = [] } = {}) {
+  function setArtifactQuiz(artifactId, { quizQuestion = '', quizCheckpoints = [], quizContextualized } = {}) {
     if (!artifactId) return false;
     const q = loadQuests();
     const hit = (q.artifacts || []).find((a) => a && a.id === artifactId);
@@ -3484,6 +3532,22 @@ export function createGrowthEngine({
     if (Array.isArray(quizCheckpoints) && quizCheckpoints.length) {
       hit.quizCheckpoints = quizCheckpoints.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 6);
     }
+    if (typeof quizContextualized === 'boolean') {
+      hit.quizContextualized = quizContextualized;
+    }
+    saveQuests(q);
+    return true;
+  }
+
+  function recordArtifactMissedCheckpoints(artifactId, missed = []) {
+    if (!artifactId || !Array.isArray(missed) || !missed.length) return false;
+    const q = loadQuests();
+    const hit = (q.artifacts || []).find((a) => a && a.id === artifactId);
+    if (!hit) return false;
+    const prev = Array.isArray(hit.missedCheckpoints) ? hit.missedCheckpoints : [];
+    const clean = missed.map((x) => String(x || '').trim()).filter(Boolean);
+    if (!clean.length) return false;
+    hit.missedCheckpoints = [...new Set([...prev, ...clean])].slice(-12);
     saveQuests(q);
     return true;
   }
@@ -4504,6 +4568,8 @@ export function createGrowthEngine({
     restoreQuest,
     reorderMain,
     startSession,
+    pauseSession,
+    resumeSession,
     clearSession,
     settleSession,
     settleExpiredSession,
@@ -4528,6 +4594,7 @@ export function createGrowthEngine({
     upsertExternalArtifact,
     dismissExternalArtifact,
     setArtifactQuiz,
+    recordArtifactMissedCheckpoints,
     setArtifactObsidianLink,
     searchArtifacts,
     resolveReview,

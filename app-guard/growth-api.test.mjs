@@ -136,6 +136,29 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     const active = (await (await fetch(`${base}/api/growth/dashboard`)).json()).activeSession;
     assert.equal(active.sessionId, session.sessionId);
     assert.equal(active.estMin, 30);
+    const pause = sessionId => fetch(`${base}/api/growth/session/pause`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ sessionId }),
+    });
+    const resume = sessionId => fetch(`${base}/api/growth/session/resume`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ sessionId }),
+    });
+    assert.equal((await pause(undefined)).status, 400);
+    assert.equal((await pause('stale')).status, 409);
+    const pauseRes = await pause(session.sessionId);
+    assert.equal(pauseRes.status, 200);
+    const pausedSession = (await pauseRes.json()).session;
+    assert.ok(pausedSession.pausedAt);
+    await expectSessionChange();
+    assert.ok((await (await fetch(`${base}/api/growth/dashboard`)).json()).activeSession.pausedAt);
+    assert.equal((await resume('stale')).status, 409);
+    const resumeRes = await resume(session.sessionId);
+    assert.equal(resumeRes.status, 200);
+    const resumedSession = (await resumeRes.json()).session;
+    assert.equal(resumedSession.pausedAt, undefined);
+    assert.ok(Date.parse(resumedSession.endAt) >= Date.parse(session.endAt));
+    await expectSessionChange();
     const stop = sessionId => fetch(`${base}/api/growth/session/stop`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base },
       body: JSON.stringify({sessionId}),

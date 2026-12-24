@@ -48,7 +48,7 @@ function collectObsidianNotes(vaultPath, limit = 25) {
 
 function buildPilot(GROWTH, state, EVOLUTION) {
   const dash = GROWTH.getDashboard();
-  const evolutionStatus = EVOLUTION && typeof EVOLUTION.getStatus === 'function' ? EVOLUTION.getStatus() : null;
+  const evolutionStatus = EVOLUTION && typeof EVOLUTION.getSnapshot === 'function' ? EVOLUTION.getSnapshot() : null;
   return computePilotReport({ growthDashboard: dash, learningState: state, evolutionStatus });
 }
 
@@ -87,8 +87,12 @@ export async function handleLearningRoutes(req, res, {
     }
     if (url === '/api/learning-path/profile' && req.method === 'POST') {
       const body = await readBody(req);
-      const next = LEARNING_PATH.saveProfile(body.profile);
-      return sendJson(res, 200, { ok: true, state: next, readiness: profileReadiness(next.profile) }, cors);
+      try {
+        const next = LEARNING_PATH.saveProfile(body.profile);
+        return sendJson(res, 200, { ok: true, state: next, readiness: profileReadiness(next.profile) }, cors);
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error.message }, cors);
+      }
     }
     if (url === '/api/learning-path/reset' && req.method === 'POST') {
       return sendJson(res, 200, { ok: true, state: LEARNING_PATH.reset() }, cors);
@@ -242,7 +246,11 @@ export async function handleLearningRoutes(req, res, {
     }
     if (url === '/api/learning-path/choose' && req.method === 'POST') {
       const body = await readBody(req);
-      return sendJson(res, 200, { ok: true, state: LEARNING_PATH.chooseDirection(body.id) }, cors);
+      try {
+        return sendJson(res, 200, { ok: true, state: LEARNING_PATH.chooseDirection(body.id) }, cors);
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error.message }, cors);
+      }
     }
     if (url === '/api/learning-path/rollback' && req.method === 'POST') {
       try {
@@ -297,12 +305,20 @@ export async function handleLearningRoutes(req, res, {
     }
     if (url === '/api/learning-path/outcome' && req.method === 'POST') {
       const body = await readBody(req);
-      const next = LEARNING_PATH.recordOutcome(body);
-      return sendJson(res, 200, { ok: true, state: next, adjustment: computeAdaptiveAdjustment(next) }, cors);
+      try {
+        const next = LEARNING_PATH.recordOutcome(body);
+        return sendJson(res, 200, { ok: true, state: next, adjustment: computeAdaptiveAdjustment(next) }, cors);
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error.message }, cors);
+      }
     }
     if (url === '/api/learning-path/signals' && req.method === 'POST') {
       const body = await readBody(req);
-      return sendJson(res, 200, { ok: true, state: LEARNING_PATH.addSignal(body) }, cors);
+      try {
+        return sendJson(res, 200, { ok: true, state: LEARNING_PATH.addSignal(body) }, cors);
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error.message }, cors);
+      }
     }
     return sendJson(res, 404, { ok: false, error: '学习方向路由不存在' }, cors);
   }

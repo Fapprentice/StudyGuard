@@ -278,25 +278,34 @@
         activeToastTimer = null;
       }
       host.replaceChildren(el);
+      const dismiss = () => {
+        if (activeToastTimer) {
+          clearTimeout(activeToastTimer);
+          activeToastTimer = null;
+        }
+        if (el.parentNode === host) el.remove();
+      };
       const schedule = (delay) => {
         if (activeToastTimer) clearTimeout(activeToastTimer);
-        activeToastTimer = setTimeout(() => {
-          if (el.parentNode === host) el.remove();
-          activeToastTimer = null;
-        }, delay);
+        activeToastTimer = setTimeout(dismiss, delay);
       };
       schedule(ms);
-      function pause() {
-        clearTimeout(activeToastTimer);
-        activeToastTimer = null;
+      const hasActionControls = Boolean(el.querySelector && el.querySelector('button, a, input, select, textarea'));
+      if (hasActionControls) {
+        function pause() {
+          clearTimeout(activeToastTimer);
+          activeToastTimer = null;
+        }
+        function resume() {
+          if (el.parentNode === host && !el.matches(':hover,:focus-within')) schedule(Math.min(ms, 1500));
+        }
+        el.addEventListener('mouseenter', pause);
+        el.addEventListener('focusin', pause);
+        el.addEventListener('mouseleave', resume);
+        el.addEventListener('focusout', () => window.queueMicrotask(resume));
+      } else {
+        el.addEventListener('click', dismiss, { once: true });
       }
-      function resume() {
-        if (el.parentNode === host && !el.matches(':hover,:focus-within')) schedule(Math.min(ms, 1500));
-      }
-      el.addEventListener('mouseenter', pause);
-      el.addEventListener('focusin', pause);
-      el.addEventListener('mouseleave', resume);
-      el.addEventListener('focusout', () => window.queueMicrotask(resume));
       return host;
     }
 
@@ -982,7 +991,7 @@
           connected,
           errorUntil,
           breakUntil,
-          focusing: Boolean(runningSession),
+          focusing: Boolean(runningSession && !runningSession.pausedAt),
         });
         const changed = orbApi.applyOrbState([document.documentElement, desk], state);
         currentOrbState = state;
@@ -1634,19 +1643,24 @@
         openBtn.style.display = 'none';
       }
       const tick = () => {
-        const elapsedSec = Math.max(0, (Date.now() - runningSession.startedAt) / 1000);
+        const isPaused = Number.isFinite(runningSession.pausedAt) && runningSession.pausedAt > 0;
+        const refNow = isPaused ? runningSession.pausedAt : Date.now();
+        const pausedMs = Math.max(0, Number(runningSession.pausedMs) || 0);
+        const elapsedSec = Math.max(0, (refNow - runningSession.startedAt - pausedMs) / 1000);
         const targetSec = runningSession.targetMin * 60;
         const overtime = elapsedSec >= targetSec;
         const clock = overtime ? `+${fmtClock(elapsedSec - targetSec)}` : fmtClock(Math.ceil(targetSec - elapsedSec));
         document.getElementById('sessTimer').textContent = clock;
-        deskEl('SessionLabel').textContent = overtime ? '已达标 · 冲刺中' : '专注进行中';
-        deskEl('Time').textContent = (overtime ? '超时 ' : '剩余 ') + clock;
+        deskEl('SessionLabel').textContent = isPaused ? '专注已暂停' : (overtime ? '已达标 · 冲刺中' : '专注进行中');
+        deskEl('Time').textContent = (isPaused ? '已暂停 ' : (overtime ? '超时 ' : '剩余 ')) + clock;
         deskEl('Progress').value = 100 * elapsedSec / targetSec;
         deskEl('Value').textContent = Math.floor(elapsedSec / 60) + ' / ' + targetSec / 60 + ' 分钟';
+        const deskPauseBtn = deskEl('Pause');
+        if (deskPauseBtn) deskPauseBtn.textContent = isPaused ? '继续专注' : '暂停';
         bar.classList.toggle('overtime', overtime);
         const stLbl = document.getElementById('sessStateLabel');
-        if (stLbl) stLbl.textContent = overtime ? '已达标 · 破壁冲刺中' : '正在推进主线';
-        document.title = `▶ ${clock} · ${sessLabel.slice(0, 18)} — StudyGuard`;
+        if (stLbl) stLbl.textContent = isPaused ? '专注已暂停' : (overtime ? '已达标 · 破壁冲刺中' : '正在推进主线');
+        document.title = `${isPaused ? '⏸' : '▶'} ${clock} · ${sessLabel.slice(0, 18)} — StudyGuard`;
         const progEl = document.getElementById('sessProgressBar');
         if (progEl) {
           const pct = Math.min(100, Math.round((elapsedSec / targetSec) * 100));
@@ -1833,12 +1847,15 @@
         return;
       }
       if (STATE.activeSession && STATE.activeSession.questId && STATE.activeSession.startedAt) {
+        const pausedAtMs = STATE.activeSession.pausedAt ? Date.parse(STATE.activeSession.pausedAt) : 0;
         runningSession = {
           sessionId: STATE.activeSession.sessionId || '',
           questId: STATE.activeSession.questId,
           title: STATE.activeSession.title,
           targetMin: Number(STATE.activeSession.estMin) || 25,
           startedAt: Date.parse(STATE.activeSession.startedAt) || Date.now(),
+          pausedAt: Number.isFinite(pausedAtMs) ? pausedAtMs : 0,
+          pausedMs: Math.max(0, Number(STATE.activeSession.pausedMs) || 0),
         };
       } else {
         runningSession = null;
@@ -2956,6 +2973,13 @@
     };
     document.getElementById('sessFinishBtn').onclick = () => window.finishRunning();
     deskEl('Finish').onclick = () => window.finishRunning();
+    deskEl('Pause').onclick = async () => {
+      if (!runningSession?.sessionId) return refresh();
+      const endpoint = runningSession.pausedAt ? '/api/growth/session/resume' : '/api/growth/session/pause';
+      const r = await api(endpoint, { method: 'POST', body: JSON.stringify({ sessionId: runningSession.sessionId }) });
+      if (!r.ok) showToast('专注状态已变化，请重试。');
+      await refresh();
+    };
     deskEl('Cancel').onclick = () => document.getElementById('sessCancelBtn').click();
     document.getElementById('sessCancelBtn').onclick = async () => {
       if (!runningSession?.sessionId) return refresh();
@@ -3107,9 +3131,9 @@
     };
 
     window.addShopItemUi = async () => {
-      const title = await sysPrompt('新增现实奖励', '例如：一杯精品手冲 / 买一本心仪的书 / 周末看场电影', '');
+      const title = await sysPrompt('例如：一杯精品手冲 / 买一本心仪的书 / 周末看场电影', '', '新增现实奖励');
       if (!title || !title.trim()) return;
-      const costStr = await sysPrompt('设定所需成长币', '建议：小犒劳 50-80 币，中奖励 120-200 币，大休假 240+ 币', '80');
+      const costStr = await sysPrompt('建议：小犒劳 50-80 币，中奖励 120-200 币，大休假 240+ 币', '80', '设定所需成长币');
       const costCoins = Math.max(5, Math.round(Number(costStr) || 80));
       const res = await api('/api/growth/shop/add', {
         method: 'POST',
@@ -3124,7 +3148,7 @@
     };
 
     window.redeemShopItemUi = async (id, title, costCoins) => {
-      const ok = await sysConfirm('兑换现实奖励', `确认消耗 ${costCoins} 成长币兑换「${title}」吗？兑换后请无罪恶感地享受这份真实奖赏。`);
+      const ok = await sysConfirm(`确认消耗 ${costCoins} 成长币兑换「${title}」吗？兑换后请无罪恶感地享受这份真实奖赏。`, '兑换现实奖励');
       if (!ok) return;
       const res = await api('/api/growth/shop/redeem', {
         method: 'POST',
@@ -3417,7 +3441,7 @@
       }
     };
     window.logoutMijia = async () => {
-      const ok = await sysConfirm('解除米家绑定', '确认清除本机保存的米家授权凭据吗？');
+      const ok = await sysConfirm('确认清除本机保存的米家授权凭据吗？', '解除米家绑定');
       if (!ok) return;
       await api('/api/mijia/logout', { method: 'POST', body: '{}' });
       await refresh();
@@ -3448,7 +3472,7 @@
     };
 
     window.deleteShopItemUi = async (id, title) => {
-      const ok = await sysConfirm('移除奖励项', `确定从商店移除「${title}」吗？`);
+      const ok = await sysConfirm(`确定从商店移除「${title}」吗？`, '移除奖励项');
       if (!ok) return;
       const res = await api('/api/growth/shop/delete', {
         method: 'POST',
@@ -3462,9 +3486,9 @@
 
     window.completeEpiphanyUi = async (conceptA, conceptB, attrA, attrB) => {
       const note = await sysPrompt(
-        `跨界顿悟：${conceptA} × ${conceptB}`,
         '用至少 12 字写下这两个跨领域概念之间的共同规律或迁移思路，完成后将永久焊入知识星图并获 +45 EXP / +25 成长币',
-        ''
+        '',
+        `跨界顿悟：${conceptA} × ${conceptB}`
       );
       if (!note || !note.trim()) return;
       const res = await api('/api/growth/epiphany/complete', {
@@ -3497,7 +3521,7 @@
       } else if (cm.action === 'protocol_shield') {
         const firstProto = (STATE.protocols || [])[0];
         if (firstProto) {
-          const ok = await sysConfirm('启动 If-Then 行为护盾', `如果「${firstProto.ifTrigger}」，那么立刻「${firstProto.thenAction}」。现在践行一次吗？`);
+          const ok = await sysConfirm(`如果「${firstProto.ifTrigger}」，那么立刻「${firstProto.thenAction}」。现在践行一次吗？`, '启动 If-Then 行为护盾');
           if (ok) {
             await api('/api/growth/protocols/hit', { method: 'POST', body: JSON.stringify({ id: firstProto.id }) });
             await refresh();
@@ -3530,17 +3554,23 @@
         } else {
           inp.style.display = 'none';
         }
+        let settled = false;
+        const onClose = () => finish(mode === 'prompt' ? null : false);
         const finish = (val) => {
+          if (settled) return;
+          settled = true;
           okBtn.onclick = null;
           cancelBtn.onclick = null;
           inp.onkeydown = null;
           dlg.oncancel = null;
-          dlg.close();
+          dlg.removeEventListener('close', onClose);
+          if (dlg.open) dlg.close();
           resolve(val);
         };
         okBtn.onclick = () => finish(mode === 'prompt' ? inp.value : true);
         cancelBtn.onclick = () => finish(mode === 'prompt' ? null : false);
         dlg.oncancel = (e) => { e.preventDefault(); finish(mode === 'prompt' ? null : false); };
+        dlg.addEventListener('close', onClose, { once: true });
         inp.onkeydown = (e) => { if (e.key === 'Enter') finish(inp.value); };
         dlg.showModal();
         if (mode === 'prompt') setTimeout(() => { inp.focus(); inp.select(); }, 30);
@@ -5191,7 +5221,7 @@
       if (window.innerWidth > 860) setMobileCopilotOpen(false);
     });
     document.querySelectorAll('[data-cp-quick]').forEach((btn) => {
-      btn.onclick = () => sendCopilot(btn.dataset.cpQuick);
+      btn.onclick = () => sendCopilot(btn.dataset.cpQuick, false, cloudSelection, agentSelection);
     });
 
     (function initVoiceLink() {
@@ -5530,6 +5560,7 @@
       stopBreathingLoop();
       document.getElementById('breathDlg').close();
     };
+    document.getElementById('breathDlg').addEventListener('close', stopBreathingLoop);
     document.getElementById('breathStartBtn').onclick = () => {
       stopBreathingLoop();
       const sb = document.getElementById('breathStartBtn');
@@ -5687,17 +5718,36 @@
       });
     }
 
+    window.toggleStudyMode = () => {
+      const apiMode = window.StudyGuardSimpleMode;
+      if (!apiMode) return;
+      const next = apiMode.getMode() === 'simple' ? 'pro' : 'simple';
+      apiMode.setMode(next);
+      showToast(next === 'simple' ? '已切换至极简模式' : '已切换至专业模式');
+    };
+    window.openDecisionSettingsPanel = () => window.StudyGuardSimpleMode?.openDecisionSettings?.();
+    window.openQrSyncPanel = () => window.StudyGuardSimpleMode?.openQrSync?.();
+    window.toggleSimpleVoice = () => {
+      const enabled = window.StudyGuardSimpleMode?.toggleVoice?.();
+      if (typeof enabled === 'boolean') showToast(enabled ? '语音播报已开启' : '语音播报已关闭');
+    };
+
     window.toggleZenMode = () => {
       const on = document.body.classList.toggle('zen-mode');
       localStorage.setItem('sg3_zen', on ? '1' : '0');
       const btn = document.getElementById('zenModeBtn');
       if (btn) btn.textContent = on ? '◎ 退出极简' : '◎ 极简心流';
-      if (on) window.switchView('today');
+      if (on) {
+        desk.dispatchEvent(new Event('desk-pro'));
+        window.StudyGuardSimpleMode?.setMode?.('pro');
+        window.switchView('today');
+      }
     };
     document.getElementById('zenModeBtn').onclick = () => window.toggleZenMode();
     if (localStorage.getItem('sg3_zen') === '1') {
       document.body.classList.add('zen-mode');
       document.body.classList.remove('at-desk');
+      desk.dispatchEvent(new Event('desk-pro'));
       const zb = document.getElementById('zenModeBtn');
       if (zb) zb.textContent = '◎ 退出极简';
     }
@@ -5986,6 +6036,7 @@
             retryMs = 2000;
             try {
               const d = JSON.parse(ev.data || '{}');
+              window.dispatchEvent(new CustomEvent('sg:pulse', { detail: d }));
               if (d && d.kind === 'camera_disabled') {
                 window.dispatchEvent(new CustomEvent('sg:camera-force-stop'));
                 return;
@@ -6036,6 +6087,10 @@
           }
         }
       });
+      window.addEventListener('pagehide', () => {
+        clearTimeout(retryTimer);
+        if (es) { try { es.close(); } catch (err) { console.warn('[host3]', err); } es = null; }
+      }, { once: true });
       openStream();
     })();
 
@@ -6490,13 +6545,15 @@
       }
     };
 
-    // 全站 <dialog> 点击遮罩层自动关闭（丝滑退出体验）
+    // 全站 <dialog> 点击遮罩层自动关闭（派发可取消的 cancel 事件，保留未保存提醒与弹窗回调清理）
     document.querySelectorAll('dialog').forEach((dlg) => {
       dlg.addEventListener('click', (ev) => {
         if (ev.target !== dlg) return;
         const rect = dlg.getBoundingClientRect();
         const inside = ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom;
-        if (!inside) dlg.close();
+        if (!inside && dlg.dispatchEvent(new Event('cancel', { cancelable: true }))) {
+          dlg.close();
+        }
       });
     });
 
@@ -6690,4 +6747,6 @@
     refresh();
     window.loadLearningPath();
     window.refreshProactiveState();
-    setInterval(window.refreshProactiveState, 30_000);
+    setInterval(() => {
+      if (!document.hidden) window.refreshProactiveState();
+    }, 30_000);

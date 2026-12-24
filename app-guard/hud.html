@@ -102,6 +102,9 @@
     }
     .btn:hover { color: #f6f5f0; border-color: rgba(153,179,255,0.65); background: rgba(255,255,255,0.08); }
     .btn.on { background: #1d6f52; border-color: #1d6f52; color: #f6f5f0; }
+    .btn.paused { background: rgba(245, 158, 11, 0.22); border-color: rgba(245, 158, 11, 0.72); color: #fcd34d; }
+    .btn.cancel:hover { color: #fca5a5; border-color: rgba(248, 113, 113, 0.72); background: rgba(239, 68, 68, 0.16); }
+    .btn[hidden] { display: none; }
 
     @media(prefers-color-scheme:light) {
       .hud { background:linear-gradient(127deg,#fdfdff,#e8edff 54%,#fff0f6); border-color:#fff; border-radius:22px }
@@ -111,6 +114,8 @@
       .hud .sub b,.hud .hud-dot { color:#4058ca }
       .hud .btn { border-radius:50%; border-color:#ccd6f2 }
       .hud .btn:not(.on):hover { background:white }
+      .hud .btn.paused { background:rgba(245, 158, 11, 0.16); border-color:#d97706; color:#b45309 }
+      .hud .btn.cancel:hover { color:#dc2626; border-color:rgba(220, 38, 38, 0.55); background:#fef2f2 }
       .hud .hud-ring { stroke:#576fea }
       .hud .hud-orbit { stroke:#839bee }
       .hud .sound select { color-scheme:light; color:#202133; border-color:#cdd6ef; background:white; border-radius:12px }
@@ -227,6 +232,8 @@
     </div>
     <div class="actions">
       <button class="btn" id="hudStart" title="开始专注">▶</button>
+      <button class="btn" id="hudPause" title="暂停专注" aria-label="暂停专注" aria-pressed="false" hidden>⏸</button>
+      <button class="btn cancel" id="hudCancel" title="取消本轮专注" aria-label="取消本轮专注" hidden><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.6" fill="currentColor" /></svg></button>
       <button class="btn" id="hudAudio" title="播放专注音乐" aria-pressed="false">♪</button>
       <button class="btn" id="hudClose" title="隐藏悬浮窗 (Alt+Shift+H)">×</button>
     </div>

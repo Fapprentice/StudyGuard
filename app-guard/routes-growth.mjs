@@ -63,16 +63,24 @@ export function suggestPostSessionAction({
   };
 }
 
-export function finalizeSettledSession(r, { log, LEARNING_PATH, PROJECTS = null, EVAL_ENGINE = null, QUOTA2, MOBILE, quotaAudit, emitSystemPulse, note = '', nextSuggestion = null }) {
+export function finalizeSettledSession(r, {
+  log, LEARNING_PATH, PROJECTS = null, EVAL_ENGINE = null, QUOTA2, MOBILE, quotaAudit, emitSystemPulse,
+  note = '', nextSuggestion = null,
+  eventPrefix = 'session_settle',
+  quotaSource = 'growth_session_settle',
+  auditTitle = '专注会话结算',
+  fallbackEventTarget = '',
+}) {
   let creditedMin = 0;
   if (!r || !r.ok || r.alreadySettled || r.alreadyDone) {
     return { creditedMin, nextSuggestion };
   }
   const verified = !r.pendingReview && ['verified','mastery'].includes(r.trustTier);
+  const resolvedSessionId = String(r.sessionId || (r.artifact && r.artifact.sessionId) || '');
   if (verified && EVAL_ENGINE && typeof EVAL_ENGINE.recordCompletedIfAccepted === 'function') {
     EVAL_ENGINE.recordCompletedIfAccepted({
       itemId: String((r.item && r.item.id) || ''),
-      sessionId: String(r.sessionId || ''),
+      sessionId: resolvedSessionId,
     });
   }
   const linkedProjectId = (r.item && r.item.projectId) || (r.artifact && r.artifact.projectId) || '';
@@ -90,14 +98,17 @@ export function finalizeSettledSession(r, { log, LEARNING_PATH, PROJECTS = null,
     }
   }
   if (verified && r.rewardMin > 0 && QUOTA2 && typeof QUOTA2.addEarned === 'function') {
-    const eventId = `session_settle:${r.sessionId || (r.artifact ? r.artifact.id : '')}`;
+    const targetId = eventPrefix === 'quest'
+      ? (r.artifact ? r.artifact.id : fallbackEventTarget)
+      : (r.sessionId || (r.artifact ? r.artifact.id : fallbackEventTarget));
+    const eventId = `${eventPrefix}:${targetId}`;
     creditedMin = QUOTA2.addEarned(r.rewardMin, {
       eventId,
-      source: 'growth_session_settle',
-      meta: { sessionId: r.sessionId, questId: r.item && r.item.id, trustTier: r.trustTier },
+      source: quotaSource,
+      meta: { ...(r.sessionId ? { sessionId: r.sessionId } : {}), questId: (r.item && r.item.id) || fallbackEventTarget, trustTier: r.trustTier },
     });
     if (creditedMin > 0 && typeof quotaAudit === 'function') {
-      quotaAudit('earn_quest', creditedMin, `专注会话结算（${r.trustLabel || '已验证'}）：${r.item.title}`, { questId: r.item.id, sessionId: r.sessionId, eventId, trustTier: r.trustTier });
+      quotaAudit('earn_quest', creditedMin, `${auditTitle}（${r.trustLabel || '已验证'}）：${r.item.title}`, { questId: r.item.id, ...(r.sessionId ? { sessionId: r.sessionId } : {}), eventId, trustTier: r.trustTier });
     }
   }
   if (typeof emitSystemPulse === 'function') {
@@ -105,7 +116,7 @@ export function finalizeSettledSession(r, { log, LEARNING_PATH, PROJECTS = null,
     const notice = verified ? '专注结算完成' : (r.pendingReview ? '已提交，待核对' : '已记录，缺少可验证成果，未增加自由时间');
     emitSystemPulse('session_settled', `${notice}：${(r.item && r.item.title) || ''}${nextHint}`, {
       verified,
-      sessionId: r.sessionId || '',
+      sessionId: resolvedSessionId,
       questId: (r.item && r.item.id) || '',
       artifactId: (r.artifact && r.artifact.id) || '',
       title: (r.item && r.item.title) || '',
@@ -404,7 +415,16 @@ export async function handleGrowthRoutes(req, res, {
         }
       }
       if (url === '/api/memory/confirm' && req.method === 'POST') {
-        return sendJson(res, 200, MEMORY_STORE.confirmMemory(body?.id, { summary: body?.summary }), cors);
+        try {
+          const r = MEMORY_STORE.confirmMemory(body?.id, { summary: body?.summary });
+          if (r.ok && r.item && body?.summary !== undefined && typeof embedText === 'function' && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
+            const vec = await embedText(r.item.summary);
+            if (Array.isArray(vec) && vec.length) MEMORY_STORE.indexMemoryEmbedding(r.item.id, vec);
+          }
+          return sendJson(res, r.ok ? 200 : 404, r, cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
       }
       if (url === '/api/memory/correct' && req.method === 'POST') {
         try {
@@ -422,13 +442,31 @@ export async function handleGrowthRoutes(req, res, {
         return sendJson(res, 200, MEMORY_STORE.pruneExpiredMemories(), cors);
       }
       if (url === '/api/memory/update' && req.method === 'POST') {
-        return sendJson(res, 200, MEMORY_STORE.updateMemory(body?.id, { summary: body?.summary, locked: body?.locked }), cors);
+        try {
+          const r = MEMORY_STORE.updateMemory(body?.id, { summary: body?.summary, locked: body?.locked });
+          if (r.ok && r.item && body?.summary !== undefined && typeof embedText === 'function' && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
+            const vec = await embedText(r.item.summary);
+            if (Array.isArray(vec) && vec.length) MEMORY_STORE.indexMemoryEmbedding(r.item.id, vec);
+          }
+          return sendJson(res, r.ok ? 200 : 404, r, cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
       }
       if (url === '/api/memory/forget' && req.method === 'POST') {
-        return sendJson(res, 200, MEMORY_STORE.forgetMemory(body?.id, { hardDelete: body?.hardDelete === true }), cors);
+        try {
+          const r = MEMORY_STORE.forgetMemory(body?.id, { hardDelete: body?.hardDelete === true });
+          return sendJson(res, r.ok ? 200 : 404, r, cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
       }
       if (url === '/api/memory/never-record' && req.method === 'POST') {
-        return sendJson(res, 200, MEMORY_STORE.setNeverRecordTopics(body?.topics), cors);
+        try {
+          return sendJson(res, 200, MEMORY_STORE.setNeverRecordTopics(body?.topics), cors);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
+        }
       }
     }
 
@@ -585,6 +623,30 @@ export async function handleGrowthRoutes(req, res, {
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
+    if (url === '/api/growth/session/pause' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      const body = await readBody(req);
+      if (typeof body?.sessionId !== 'string' || !body.sessionId.trim()) {
+        return sendJson(res, 400, { ok: false, error: 'session_id_required' }, cors);
+      }
+      const r = GROWTH.pauseSession(body.sessionId);
+      if (r.ok) emitSystemPulse('session_changed', '');
+      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      return sendJson(res, r.ok ? 200 : 409, r, cors);
+    }
+
+    if (url === '/api/growth/session/resume' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      const body = await readBody(req);
+      if (typeof body?.sessionId !== 'string' || !body.sessionId.trim()) {
+        return sendJson(res, 400, { ok: false, error: 'session_id_required' }, cors);
+      }
+      const r = GROWTH.resumeSession(body.sessionId);
+      if (r.ok) emitSystemPulse('session_changed', '');
+      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      return sendJson(res, r.ok ? 200 : 409, r, cors);
+    }
+
     if (url === '/api/growth/session/stop' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
@@ -693,32 +755,21 @@ export async function handleGrowthRoutes(req, res, {
         watchSleepHours,
         remainMin: (QUOTA2.summary() || {}).remainMin,
       });
-      let creditedMin = 0;
-      const verified = r.ok && !r.alreadyDone && !r.pendingReview && ['verified','mastery'].includes(r.trustTier);
-      if (r.ok && !r.alreadyDone && !r.pendingReview && r.item && r.item.status) {
-        const learningResult = verified && LEARNING_PATH.get().tasks.some((task) => task.questId === r.item.id)
-          ? LEARNING_PATH.recordOutcome({ questId: r.item.id, result: r.item.status === 'done' ? 'completed' : 'partial', difficulty: String(body.note || '') })
-          : null;
-        if (learningResult) emitSystemPulse('learning_feedback', `学习方向任务已收到成长任务反馈：${r.item.title}`, { priority: 'low' });
-        const linkedProjectId = (r.item && r.item.projectId) || (r.artifact && r.artifact.projectId) || '';
-        if (linkedProjectId && r.artifact && r.artifact.id && PROJECTS && typeof PROJECTS.recordProjectArtifact === 'function') {
-          PROJECTS.recordProjectArtifact(linkedProjectId, r.artifact.id, {
-            progressNote: (typeof body.note === 'string' && body.note.trim()) || r.item.title || '',
-          });
-        }
-        if (verified && EVAL_ENGINE && typeof EVAL_ENGINE.recordCompletedIfAccepted === 'function') {
-          EVAL_ENGINE.recordCompletedIfAccepted({
-            itemId: String(r.item.id || ''),
-            sessionId: String((r.artifact && r.artifact.sessionId) || ''),
-          });
-        }
-      }
-      if (verified && r.rewardMin > 0) {
-        const eventId = `quest:${r.artifact ? r.artifact.id : body.id}`;
-        creditedMin = QUOTA2.addEarned(r.rewardMin, { eventId, source: 'growth_quest', meta: { questId: body.id, trustTier: r.trustTier } });
-        if (creditedMin > 0) quotaAudit('earn_quest', creditedMin, `成长任务（${r.trustLabel || '已验证'}）：${r.item.title}`, { questId: r.item.id, eventId, trustTier: r.trustTier });
-      }
-      MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      const { creditedMin } = finalizeSettledSession(r, {
+        log,
+        LEARNING_PATH,
+        PROJECTS,
+        EVAL_ENGINE,
+        QUOTA2,
+        MOBILE,
+        quotaAudit,
+        emitSystemPulse,
+        note: typeof body?.note === 'string' ? body.note : '',
+        eventPrefix: 'quest',
+        quotaSource: 'growth_quest',
+        auditTitle: '成长任务',
+        fallbackEventTarget: questIdStr,
+      });
       return sendJson(res, r.ok ? 200 : 400, { ...r, creditedMin, quota: QUOTA2.summary() }, cors);
     }
 
@@ -1282,7 +1333,7 @@ export async function handleGrowthRoutes(req, res, {
       if (!PROACTIVE) return sendJson(res, 503, { ok: false, error: 'proactive_unavailable' }, cors);
       const q = GROWTH.loadQuests();
       const ledgerEvents = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(400) : [];
-      const lifeEvents = EVOLUTION && typeof EVOLUTION.snapshot === 'function' ? (EVOLUTION.snapshot().lifeEvents || []) : [];
+      const lifeEvents = EVOLUTION && typeof EVOLUTION.getSnapshot === 'function' ? (EVOLUTION.getSnapshot().lifeContexts || []) : [];
       const memory = PROACTIVE.consolidateSemanticMemory({ artifacts: q.artifacts || [], ledgerEvents, lifeEvents });
       return sendJson(res, 200, { ok: true, semanticMemory: memory }, cors);
     }

@@ -213,18 +213,8 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
             GROWTH.setArtifactQuiz(pick.id, {
               quizQuestion: question,
               quizCheckpoints: checkpoints,
+              quizContextualized: true,
             });
-            // 标记已结合进度生成
-            try {
-              const latestQ = GROWTH.loadQuests();
-              const target = (latestQ.artifacts || []).find((a) => a && a.id === pick.id);
-              if (target) {
-                target.quizContextualized = true;
-                if (typeof GROWTH.saveQuests === 'function') GROWTH.saveQuests(latestQ);
-              }
-            } catch (error) {
-              console.warn(`[feynman] quiz context save failed: ${error.message}`);
-            }
           }
         } catch (error) {
           // 本地模型未响应时平滑降级到缓存/离线考题
@@ -259,7 +249,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       const body = await readBody(req);
       const artifactId = String((body && body.artifactId) || '').trim();
       const answer = String((body && (body.answer || body.userAnswer)) || '').trim();
-      const rewardMin = Math.max(5, Math.min(15, Number((body && body.rewardMin) || 10) || 10));
+      const rewardMin = 10;
   
       const q = GROWTH.loadQuests();
       const art = artifactId
@@ -269,9 +259,11 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
   
       // 每日防刷校验：检查今日已通过 feynman_unlock 次数
       const todayPrefix = new Date().toISOString().slice(0, 10);
-      const ledgerRecent = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(200) : [];
-      const usedToday = ledgerRecent.filter((e) => e && e.source === 'feynman_unlock' && String(e.ts || '').startsWith(todayPrefix)).length;
-      if (usedToday >= 4) {
+      const countFeynmanToday = () => {
+        const ledgerRecent = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(200) : [];
+        return ledgerRecent.filter((e) => e && e.source === 'feynman_unlock' && String(e.ts || '').startsWith(todayPrefix)).length;
+      };
+      if (countFeynmanToday() >= 4) {
         return sendJson(res, 429, { ok: false, error: '今日「费曼考题换娱乐」已达上限（4/4 次），请通过推进主线获取额度。' }, cors);
       }
   
@@ -302,24 +294,18 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
   
       let unlockedMin = 0;
       let recall = null;
-      if (Array.isArray(grade.missing) && grade.missing.length) {
-        try {
-          const latestQ = GROWTH.loadQuests();
-          const target = (latestQ.artifacts || []).find((a) => a && a.id === art.id);
-          if (target) {
-            const prev = Array.isArray(target.missedCheckpoints) ? target.missedCheckpoints : [];
-            target.missedCheckpoints = [...new Set([...prev, ...grade.missing])].slice(-12);
-            if (typeof GROWTH.saveQuests === 'function') GROWTH.saveQuests(latestQ);
-          }
-        } catch (error) {
-          console.warn(`[feynman] missed checkpoint save failed: ${error.message}`);
-        }
+      if (Array.isArray(grade.missing) && grade.missing.length && typeof GROWTH.recordArtifactMissedCheckpoints === 'function') {
+        GROWTH.recordArtifactMissedCheckpoints(art.id, grade.missing);
+      }
+      const usedBeforeCredit = countFeynmanToday();
+      if (grade.passed && usedBeforeCredit >= 4) {
+        return sendJson(res, 429, { ok: false, error: '今日「费曼考题换娱乐」已达上限（4/4 次），请通过推进主线获取额度。' }, cors);
       }
       if (grade.passed) {
         recall = GROWTH.completeRecall(art.id, { remembered: true });
         if (QUOTA2 && typeof QUOTA2.addEarned === 'function') {
           unlockedMin = QUOTA2.addEarned(rewardMin, {
-            eventId: `feynman_unlock:${art.id}:${todayPrefix}:${usedToday + 1}`,
+            eventId: `feynman_unlock:${art.id}:${todayPrefix}:${usedBeforeCredit + 1}`,
             source: 'feynman_unlock',
           });
           if (unlockedMin > 0 && typeof quotaAudit === 'function') {
@@ -344,7 +330,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
         grade,
         recall,
         unlockedMin,
-        remainingToday: Math.max(0, 4 - (usedToday + (grade.passed ? 1 : 0))),
+        remainingToday: Math.max(0, 4 - (usedBeforeCredit + (grade.passed ? 1 : 0))),
       }, cors);
     }
   
@@ -355,10 +341,11 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       const wSt = WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {};
       const watchSnapshots = [];
       if (wSt && wSt.latest) {
+        const wm = wSt.latest.metrics || {};
         watchSnapshots.push({
           ts: wSt.lastSyncAt || new Date().toISOString(),
-          sleepHours: wSt.latest.sleep && wSt.latest.sleep.hours,
-          stress: wSt.latest.stress && wSt.latest.stress.value,
+          sleepHours: wm.sleep && wm.sleep.hours != null ? wm.sleep.hours : (wSt.latest.sleep && wSt.latest.sleep.hours),
+          stress: wm.stress != null ? (typeof wm.stress === 'object' ? wm.stress.value : wm.stress) : (wSt.latest.stress && wSt.latest.stress.value),
         });
       }
       if (Array.isArray(wSt && wSt.history)) {
@@ -734,7 +721,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
           persona: profile.persona || {},
           stage,
           mainTitle: (activeMain && activeMain.title) || '',
-          sleepHours: wSt && wSt.latest && wSt.latest.sleep ? wSt.latest.sleep.hours : null,
+          sleepHours: wSt?.latest?.metrics?.sleep?.hours ?? wSt?.latest?.sleep?.hours ?? null,
           vitalLabel: (wSt.hostVitalState && wSt.hostVitalState.label) || '平稳',
           studyMinToday: Math.round(Number(qSum.earnedMin || 0) / 2),
           remainMin: Math.round(Number(qSum.remainMin || 0)),
@@ -839,7 +826,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
         const baseCfg = typeof getAiModelCfg === 'function' ? (getAiModelCfg() || {}) : {};
         const asrCfg = {
           ...baseCfg,
-          asrBaseUrl: String(body.asrBaseUrl || baseCfg.asrBaseUrl || baseCfg.baseUrl || '').trim(),
+          asrBaseUrl: String(baseCfg.asrBaseUrl || baseCfg.baseUrl || '').trim(),
           asrModel: String(body.asrModel || baseCfg.asrModel || 'whisper-1').trim(),
         };
         if (!asrCfg.asrBaseUrl) {
@@ -863,16 +850,13 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       let lifeContext = null;
       if (EVOLUTION && typeof EVOLUTION.detectLifeContextFromText === 'function') {
         const hit = EVOLUTION.detectLifeContextFromText(text);
-        if (hit) {
-          const added = EVOLUTION.addLifeContext({ label: hit.label || text.slice(0, 40), mode: hit.mode || 'gentle_override', ttlDays: hit.ttlDays || 3 });
-          if (added && added.ok) lifeContext = added.item;
-        }
+        if (hit && hit.ok && hit.item) lifeContext = hit.item;
       }
       let artifact = null;
-      if (GROWTH && typeof GROWTH.upsertArtifact === 'function') {
-        const up = GROWTH.upsertArtifact({
-          questId: `mobile_voice_${Date.now()}`,
-          questTitle: `📱 随身语音：${text.slice(0, 28)}`,
+      if (GROWTH && typeof GROWTH.upsertExternalArtifact === 'function') {
+        const up = GROWTH.upsertExternalArtifact({
+          id: `mobile_voice_${Date.now()}`,
+          title: `📱 随身语音：${text.slice(0, 28)}`,
           note: text.slice(0, 1800),
           tags: ['手机随身副脑', ...(lifeContext ? ['生活事件'] : [])],
           source: 'mobile',
@@ -891,7 +875,7 @@ export async function handleAiRoutes(req, res, { url, port, cors, originOk, toke
       const baseCfg = typeof getAiModelCfg === 'function' ? (getAiModelCfg() || {}) : {};
       const asrCfg = {
         ...baseCfg,
-        asrBaseUrl: String((body && body.asrBaseUrl) || baseCfg.asrBaseUrl || baseCfg.baseUrl || '').trim(),
+        asrBaseUrl: String(baseCfg.asrBaseUrl || baseCfg.baseUrl || '').trim(),
         asrModel: String((body && body.asrModel) || baseCfg.asrModel || 'whisper-1').trim(),
       };
       if (!asrCfg.asrBaseUrl) {

@@ -58,10 +58,16 @@
       <h2>系统设置</h2>
       <button data-click="openCloudHub">云端 AI 设置</button>
       <button data-click="customizeHost">定制专属系统</button>
+      <button data-click="toggleStudyMode">切换极简 / 专业模式</button>
+      <button data-click="openDecisionSettingsPanel">下一步建议与计时</button>
       <button data-click="openDevices" data-a0="apps">终端与白名单</button>
+      <button data-click="openMijiaModal">米家毫米波雷达</button>
+      <button data-click="openQrSyncPanel">连接手机（扫码）</button>
       <button data-click="__triggerClick" data-a0="budgetBox">时间钱包与额度</button>
+      <button data-click="__triggerClick" data-a0="pauseBtn">暂停 / 恢复计费</button>
       <button data-click="openProactiveModal">主动智能与记忆</button>
       <button data-click="__triggerClick" data-a0="sg31-btn-hub">进化中枢</button>
+      <button data-click="toggleSimpleVoice">语音播报开关</button>
       <button data-click="openHealthModal">功能运行健康</button>
       <button id="deskKeys">快捷键速查</button>
     </aside>
@@ -74,6 +80,7 @@
         <div class="desk-meter"><progress id="deskProgress" max="100" aria-label="专注进度"></progress><span id="deskValue"></span></div>
         <button id="deskStart" disabled>▶　开始专注</button> <span id="deskTime"></span>
         <div id="deskSessionActions" hidden>
+          <button id="deskPause">暂停</button>
           <button id="deskFinish">结束并结算</button>
           <button id="deskCancel">取消本轮</button>
         </div>
@@ -232,11 +239,12 @@
           <button type="button" class="icon-btn mobile-copilot-close" id="mobileCopilotClose" aria-label="关闭副脑">×</button>
         </div>
 
+        <button type="button" class="sb-memory-chip" id="sbMemoryChip" data-click="openProactiveModal" title="点击打开主动智能与 Sleep-Time 长期认知画像 (Alt+P)">
+          <strong>长期记忆</strong>
+          <span id="sbMemoryText"></span>
+        </button>
+
         <div class="side-copilot-stream" id="copilotLog">
-          <button type="button" class="sb-memory-chip" id="sbMemoryChip" data-click="openProactiveModal" title="点击打开主动智能与 Sleep-Time 长期认知画像 (Alt+P)">
-            <strong>长期记忆</strong>
-            <span id="sbMemoryText"></span>
-          </button>
           <div class="sb-thought" id="sbActiveThought">
             <div class="sb-thought-meta">副脑直觉</div>
             <div id="sbActiveBody">正在同步你的 Obsidian 笔记、体征与主线节奏…</div>

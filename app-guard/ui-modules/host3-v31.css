@@ -165,16 +165,10 @@ body.zen-mode .sg31-dock:hover {
   word-break: break-all;
 }
 /* Shared workspace, navigation and assistant */
-body:not(.dark-theme) {
-  --wash:radial-gradient(ellipse at 85% 42%,#fff0f5,transparent 46%),radial-gradient(ellipse at 20% 80%,#e1f5ff,transparent 54%),linear-gradient(145deg,#dce5ff,#f9f9ff 50%,#dae6ff);
-  --panel:#ffffff8c; --ink:#202133; --gold:#425ed0; --accent-fill:linear-gradient(120deg,#363643,#16161d);
-  --outline:#ffffffbf; --elevation:0 15px 44px #465f9710;
-}
 body:not(.at-desk):not(.zen-mode) #aurora { display:contents }
 body:not(.at-desk) #aurora :is(.desk-task,.desk-growth,.desk-track,#deskMore) { display:none }
 body:not(.at-desk) #aurora header { position:relative; z-index:4 }
-body:not(.at-desk) #deskAsk { position:fixed; z-index:45; bottom:22px; left:50%; transform:translateX(-50%); width:min(61%,880px); backdrop-filter:blur(24px); background:color-mix(in srgb,var(--surface) 78%,transparent); font-size:17px }
-body:not(.at-desk) #deskAnswer { position:fixed; z-index:46; bottom:104px }
+body:not(.at-desk) #deskAsk { width:min(61%,880px); backdrop-filter:blur(24px); background:color-mix(in srgb,var(--surface) 78%,transparent); font-size:17px }
 body:not(.at-desk) .desk-stage { display:none }
 body:not(.at-desk) :is(.simple-main,.main) { padding-bottom:160px }
 body .shell .topbar { margin-bottom:8px; padding-block:8px; position:relative; z-index:3; background:transparent; backdrop-filter:none; border:0 }
@@ -614,7 +608,8 @@ body #pilotDialog { width:min(474px,94vw); padding:clamp(18px,3vw,32px) }
 #detailActions,#detailDlg .dlg-actions,#ledgerDlg .dlg-actions {display:flex;gap:8px;flex-wrap:wrap}
 #detailDlg .dlg-actions {margin-top:14px}
 [role=button], [data-day] {cursor:pointer}
-#deskHello:hover,#deskTitle:hover,.toast-item[role=button]:hover {color:var(--blue)}
+#deskHello:hover,#deskTitle:hover {color:var(--blue)}
+.toast-item[role=button]:hover {color:#c7d6ff;border-color:rgba(153,179,255,.72)}
 :is(#weekTrend,#deskChart) [data-day]:is(:hover,:focus-visible) rect {fill:#789bff24;rx:10px}
 #aurora #deskMic[aria-pressed=true] {color:#cf4668;background:#ffedf3}
 #aurora .desk-core {filter:var(--orb-color-filter, none) drop-shadow(0 0 20px var(--orb-glow, transparent))}
@@ -969,6 +964,7 @@ body:not(.dark-theme) {
   --ink:#171f36;
   --ink-2:#384464;
   --muted:#5e6c8c;
+  --blue:#4a67f5;
   --gold:#4360d8;
   --gold-soft:rgba(76,108,242,.11);
   --wash:radial-gradient(ellipse 68% 54% at 86% 24%,rgba(255,214,235,.64),transparent 54%),
@@ -1003,6 +999,7 @@ body:not(.dark-theme) #aurora {
 
 /* Dark Theme (Midnight Obsidian Aurora) */
 body.dark-theme {
+  --blue:#9cb5ff;
   --bg:#090e1d;
   --sidebar:#0f162b;
   --surface:#16203a;
@@ -1332,9 +1329,14 @@ body.dark-theme :is(dialog,.simple-modal-card,.sensor-popover,.simple-menu-pop,.
 
 /* Remove redundant secondary toolbar rows on Tasks, Growth, and Knowledge Base pages */
 body:not(.at-desk) #simpleModeRoot .simple-topbar,
-body:not(.at-desk) .shell .topbar .topbar-right,
 body:not(.at-desk) .shell .topbar .workspace-controls {
   display:none !important;
+}
+@media(min-width:861px) {
+  body:not(.at-desk) .shell .topbar .topbar-right { display:none !important; }
+}
+@media(max-width:860px) {
+  body:not(.at-desk) .shell .topbar .topbar-right > :not(#mobileCopilotToggle) { display:none !important; }
 }
 body:not(.at-desk) #simpleModeRoot .simple-nav-tabs {
   margin-top:8px;

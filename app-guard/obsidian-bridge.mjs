@@ -32,13 +32,22 @@ function normRel(rel) {
   return String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
+function isPathInsideVault(vaultPath, candidate) {
+  const root = path.resolve(String(vaultPath || ''));
+  const target = path.resolve(String(candidate || ''));
+  if (!root) return false;
+  const rel = path.relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 function sanitizeFileName(name, fallback = '未命名成果') {
   const cleaned = String(name || '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 60);
-  return cleaned || fallback;
+  if (!cleaned || /^\.+$/.test(cleaned)) return fallback;
+  return cleaned;
 }
 
 function atomicWrite(filePath, content) {
@@ -457,6 +466,9 @@ export function createObsidianBridge({
     const safeTitle = sanitizeFileName(title, '视觉知识摘录');
     const rel = normRel(`${safeFolder}/${safeTitle}.md`);
     const full = path.join(st.vaultPath, ...rel.split('/'));
+    if (!isPathInsideVault(st.vaultPath, full)) {
+      return { ok: false, error: '目标路径超出 Obsidian 仓库范围' };
+    }
     const uniqTags = [...new Set(['StudyGuard', '视觉摘录', ...(Array.isArray(tags) ? tags : [])].map((t) => String(t).replace(/[,\[\]#]/g, '').trim()).filter(Boolean))];
     const content = [
       '---',
@@ -485,6 +497,7 @@ export function createObsidianBridge({
     if (!st.vaultPath) return '';
     const vaults = discoverObsidianVaults(appDataDir);
     const full = relPath ? path.join(st.vaultPath, ...normRel(relPath).split('/')) : st.vaultPath;
+    if (!isPathInsideVault(st.vaultPath, full)) return '';
     return resolveObsidianUri(full, vaults);
   }
 

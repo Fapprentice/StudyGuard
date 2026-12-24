@@ -648,11 +648,34 @@ export function createQuota2({
     };
   }
 
+  function listEvents(limit = 500) {
+    const lim = Math.max(1, Math.min(2000, Number(limit) || 500));
+    try {
+      const txt = readFileSync(ledgerEventsPath, 'utf8').trim();
+      if (!txt) return [];
+      const lines = txt.split('\n').slice(-lim);
+      const out = [];
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          out.push(JSON.parse(line));
+        } catch (err) {
+          log('QUOTA2-EVENT-PARSE', '', err.message || String(err));
+        }
+      }
+      return out;
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return [];
+      log('QUOTA2-EVENT-READ', '', err.message || String(err));
+      return [];
+    }
+  }
+
   return {
     conf, rollIfNeeded, remainSec, remainMin,
     applyEvent, addEarned, addBonusMin, addPenaltyMin, addAdjustmentSec, consumeSec,
     startPause, endPause, isPaused, activePauses,
-    flush, reload, summary, resetPool,
+    flush, reload, summary, resetPool, listEvents,
     state: () => p(),
   };
 }

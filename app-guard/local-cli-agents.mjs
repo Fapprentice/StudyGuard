@@ -248,12 +248,19 @@ export function resolveCliBinary(entry, { platform = process.platform, env = pro
   return '';
 }
 
+function quoteCmdArg(value) {
+  const s = String(value ?? '');
+  if (!s.length) return '""';
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+
 function buildSpawnSpec(executable, args, platform = process.platform, env = process.env) {
   if (platform === 'win32' && /\.(cmd|bat)$/i.test(executable)) {
     const comspec = env.ComSpec || 'cmd.exe';
-    return { command: comspec, args: ['/d', '/c', executable, ...args] };
+    const cmdLine = [quoteCmdArg(executable), ...args.map(quoteCmdArg)].join(' ');
+    return { command: comspec, args: ['/d', '/s', '/c', `"${cmdLine}"`], windowsVerbatimArguments: true };
   }
-  return { command: executable, args };
+  return { command: executable, args, windowsVerbatimArguments: false };
 }
 
 function probeVersion(executable, { platform = process.platform, env = process.env } = {}) {
@@ -263,6 +270,7 @@ function probeVersion(executable, { platform = process.platform, env = process.e
       encoding: 'utf8',
       timeout: 2500,
       windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: os.tmpdir(),
     });
@@ -279,6 +287,7 @@ function runProbeCommand(executable, args, { platform = process.platform, env = 
     encoding: 'utf8',
     timeout: timeoutMs,
     windowsHide: true,
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
     stdio: ['ignore', 'pipe', 'pipe'],
     cwd: os.tmpdir(),
     env: { ...env, NO_COLOR: '1', CI: '1' },
@@ -669,6 +678,7 @@ export function runCliProcess(entry, {
     const child = spawn(spec.command, spec.args, {
       cwd: spawnCwd,
       windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...env, NO_COLOR: '1', CI: '1' },
     });
@@ -934,20 +944,19 @@ export function createLocalCliAgents({
       }
     };
 
-    const prompt = formatMessagesForCli(messages, { toolPolicy: effectiveToolPolicy, imageFiles: tempImageFiles });
-
-    if (!agentId && meter) {
-      try {
-        meter.reserve({ dailyLimit: st.dailyLimit });
-      } catch (err) {
-        cleanupTempImages();
-        if (err instanceof BudgetExceededError) throw new CliAgentInputError(err.message);
-        throw err;
-      }
-    }
-
     let lastError = null;
     try {
+      const prompt = formatMessagesForCli(messages, { toolPolicy: effectiveToolPolicy, imageFiles: tempImageFiles });
+
+      if (!agentId && meter) {
+        try {
+          meter.reserve({ dailyLimit: st.dailyLimit });
+        } catch (err) {
+          if (err instanceof BudgetExceededError) throw new CliAgentInputError(err.message);
+          throw err;
+        }
+      }
+
       for (const id of validCandidates) {
         const entry = CATALOG_MAP.get(id);
         const info = detectedById.get(id);

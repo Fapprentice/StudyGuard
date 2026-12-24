@@ -203,18 +203,18 @@ function setupContextMenu() {
   if (!chrome.contextMenus) return;
   try {
     chrome.contextMenus.removeAll(() => {
+      void chrome.runtime.lastError;
       chrome.contextMenus.create({
         id: 'sg-explain-selection',
         title: '✦ StudyGuard 副脑大白话拆解并入库',
         contexts: ['selection'],
-      });
+      }, () => { void chrome.runtime.lastError; });
     });
   } catch (err) { console.warn('[sg-ext]', err); }
 }
 
 chrome.runtime.onInstalled.addListener(setupContextMenu);
 chrome.runtime.onStartup.addListener(setupContextMenu);
-setupContextMenu();
 
 if (chrome.contextMenus && chrome.contextMenus.onClicked) {
   chrome.contextMenus.onClicked.addListener((info, tab) => {

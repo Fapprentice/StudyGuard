@@ -495,14 +495,21 @@ export async function handleMobileRoutes(req, res, { ARCHIVE, mobileAttention, c
           const capturedAt = typeof body.capturedAt === 'string' && Number.isFinite(Date.parse(body.capturedAt))
             ? body.capturedAt
             : new Date().toISOString();
-          WATCH.ingestSnapshot({
-            batchId: typeof body.batchId === 'string' ? body.batchId : undefined,
-            device: typeof body.device === 'string' ? body.device : undefined,
-            capturedAt,
-            metrics: watchMetrics,
-            metricTimes: body.metricTimes,
-            metricMeta: body.metricMeta,
-          });
+          try {
+            WATCH.ingestSnapshot({
+              batchId: typeof body.batchId === 'string' ? body.batchId : undefined,
+              device: typeof body.device === 'string' ? body.device : undefined,
+              capturedAt,
+              metrics: watchMetrics,
+              metricTimes: body.metricTimes,
+              metricMeta: body.metricMeta,
+            });
+          } catch (error) {
+            if (error instanceof TypeError || error instanceof RangeError) {
+              return sendJson(res, 400, { ok: false, error: error.message }, cors);
+            }
+            throw error;
+          }
         }
       }
       if (HEALTH && typeof HEALTH.recordOk === 'function') {

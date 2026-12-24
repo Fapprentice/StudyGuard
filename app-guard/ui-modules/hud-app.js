@@ -20,7 +20,7 @@ function renderOrb(now = Date.now()) {
     connected: hudConnected && (STATE === null || STATE.ok !== false),
     errorUntil: Math.max(hudErrorUntil, sharedOrb.errorUntil),
     breakUntil: sharedOrb.breakUntil,
-    focusing: Boolean(STATE?.activeSession && STATE.activeSession.endAt),
+    focusing: Boolean(STATE?.activeSession && STATE.activeSession.endAt && !STATE.activeSession.pausedAt),
   });
   applyOrbState([document.documentElement, hudBox], orbState);
   if (orbState === 'focus' && lastOrbState !== 'focus' && metric && !reduced && typeof metric.animate === 'function') {
@@ -43,6 +43,8 @@ function render() {
   const title = document.getElementById('hudTitle');
   const sub = document.getElementById('hudSub');
   const startBtn = document.getElementById('hudStart');
+  const pauseBtn = document.getElementById('hudPause');
+  const cancelBtn = document.getElementById('hudCancel');
   const sess = STATE.activeSession;
   const lastTitle = title.textContent;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -53,22 +55,36 @@ function render() {
   const arc = document.getElementById('hudRingArc');
   num.classList.toggle('timing', Boolean(sess && sess.endAt));
   if (sess && sess.endAt) {
-    const diff = Math.ceil((Date.parse(sess.endAt) - Date.now()) / 1000);
+    const pausedAtMs = sess.pausedAt ? Date.parse(sess.pausedAt) : NaN;
+    const isPaused = Number.isFinite(pausedAtMs);
+    const refNow = isPaused ? pausedAtMs : Date.now();
+    const diff = Math.ceil((Date.parse(sess.endAt) - refNow) / 1000);
     num.textContent = diff > 0 ? fmtMMSS(diff) : '+' + fmtMMSS(-diff);
-    unit.textContent = diff > 0 ? '专注' : '冲刺';
+    unit.textContent = isPaused ? '暂停' : (diff > 0 ? '专注' : '冲刺');
     title.textContent = sess.title || '推进主线中';
+    startBtn.hidden = true;
     startBtn.style.display = 'none';
-    if (diff <= 0 && title.dataset.finished !== sess.sessionId) {
+    if (pauseBtn) {
+      pauseBtn.hidden = false;
+      pauseBtn.textContent = isPaused ? '▶' : '⏸';
+      pauseBtn.title = isPaused ? '继续专注' : '暂停专注';
+      pauseBtn.setAttribute('aria-label', pauseBtn.title);
+      pauseBtn.setAttribute('aria-pressed', String(isPaused));
+      pauseBtn.classList.toggle('paused', isPaused);
+    }
+    if (cancelBtn) cancelBtn.hidden = false;
+    if (!isPaused && diff <= 0 && title.dataset.finished !== sess.sessionId) {
       title.dataset.finished = sess.sessionId;
       if (!reduced) document.querySelector('.hud').animate([{filter:'brightness(1)'},{filter:'brightness(1.35)'},{filter:'brightness(1)'}],750);
     }
     if (arc && sess.startedAt) {
       const startMs = Date.parse(sess.startedAt);
       if (!Number.isFinite(startMs)) throw TypeError('专注开始时间无效');
-      const total = Math.max(60, (Date.parse(sess.endAt) - startMs) / 1000);
-      const ratio = Math.max(0, Math.min(1, ((Date.now() - startMs) / 1000) / total));
+      const pausedMs = Math.max(0, Number(sess.pausedMs) || 0);
+      const total = Math.max(60, (Date.parse(sess.endAt) - startMs - pausedMs) / 1000);
+      const ratio = Math.max(0, Math.min(1, ((refNow - startMs - pausedMs) / 1000) / total));
       arc.setAttribute('stroke-dashoffset', String((106.8 * (1 - ratio)).toFixed(1)));
-      arc.setAttribute('stroke', diff <= 0 ? '#4ade80' : '#38a8ff');
+      arc.setAttribute('stroke', isPaused ? '#f59e0b' : (diff <= 0 ? '#4ade80' : '#38a8ff'));
     }
   } else {
     const rem = STATE.quota && STATE.quota.remainMin != null ? Math.round(STATE.quota.remainMin) : '--';
@@ -76,7 +92,10 @@ function render() {
     unit.textContent = '自由';
     const mainTop = STATE.quests && STATE.quests.main && STATE.quests.main[0];
     title.textContent = mainTop ? mainTop.title : `${(STATE.profile && STATE.profile.hostName) || 'StudyGuard'} · Lv.${STATE.hostLevel || 1}`;
+    startBtn.hidden = !mainTop;
     startBtn.style.display = mainTop ? 'inline-flex' : 'none';
+    if (pauseBtn) pauseBtn.hidden = true;
+    if (cancelBtn) cancelBtn.hidden = true;
     if (arc) {
       const pct = (STATE.autopilot && STATE.autopilot.enabled) ? Number(STATE.autopilot.progressPct || 0) : 0;
       arc.setAttribute('stroke-dashoffset', String((106.8 * (1 - pct / 100)).toFixed(1)));
@@ -329,6 +348,44 @@ play.onclick = async () => {
 };
 
 document.getElementById('hudClose').addEventListener('click', () => window.close());
+const hudPauseBtn = document.getElementById('hudPause');
+const hudCancelBtn = document.getElementById('hudCancel');
+let sessionControlBusy = false;
+async function mutateSession(endpoint) {
+  const sessionId = STATE?.activeSession?.sessionId;
+  if (!sessionId || sessionControlBusy) return;
+  sessionControlBusy = true;
+  if (hudPauseBtn) hudPauseBtn.disabled = true;
+  if (hudCancelBtn) hudCancelBtn.disabled = true;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw Error(data.error || res.statusText);
+    await load();
+  } catch (err) {
+    console.warn('[hud] session action failed:', err);
+    await load();
+  } finally {
+    sessionControlBusy = false;
+    if (hudPauseBtn) hudPauseBtn.disabled = false;
+    if (hudCancelBtn) hudCancelBtn.disabled = false;
+  }
+}
+if (hudPauseBtn) {
+  hudPauseBtn.addEventListener('click', () => {
+    const paused = Boolean(STATE?.activeSession?.pausedAt);
+    void mutateSession(paused ? '/api/growth/session/resume' : '/api/growth/session/pause');
+  });
+}
+if (hudCancelBtn) {
+  hudCancelBtn.addEventListener('click', () => {
+    void mutateSession('/api/growth/session/stop');
+  });
+}
 subscribeOrbSignal((next) => {
   sharedOrb = next;
   render();
