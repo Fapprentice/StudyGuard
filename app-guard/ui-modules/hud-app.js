@@ -2,7 +2,6 @@ import { focusLoop } from './focus-audio.mjs';
 import { applyOrbState, readOrbSignal, resolveOrbState, subscribeOrbSignal } from './orb-state.mjs';
 
 let STATE = null;
-let PROACTIVE = null;
 let hudConnected = true;
 let hudErrorUntil = 0;
 let sharedOrb = readOrbSignal();
@@ -114,8 +113,7 @@ function render() {
   const chargeFill = document.getElementById('hudChargeFill');
   const charging = Boolean(studyLive && studyLive.learning);
   if (hudBox) {
-    const shielded = !!(PROACTIVE && PROACTIVE.interruptibility && PROACTIVE.interruptibility.allowImmediate === false);
-    hudBox.classList.toggle('shield', shielded);
+    hudBox.classList.toggle('shield', false);
     hudBox.classList.toggle('charging', charging);
     hudBox.style.borderColor = orbState === 'error'
       ? 'rgba(248, 113, 113, 0.78)'
@@ -127,7 +125,7 @@ function render() {
             ? 'rgba(176, 114, 255, 0.74)'
             : orbState === 'listening'
               ? 'rgba(96, 165, 250, 0.78)'
-              : (orbState === 'rest' || charging || shielded)
+              : (orbState === 'rest' || charging)
                 ? 'rgba(74, 222, 128, 0.65)'
                 : '';
   }
@@ -153,11 +151,6 @@ function render() {
       parts.push(`1:${ratioTxt} 兑换中`);
     }
   } else {
-    if (PROACTIVE && PROACTIVE.deferredCount > 0) {
-      parts.push(`${PROACTIVE.deferredCount} 条待看提醒`);
-    } else if (PROACTIVE && PROACTIVE.interruptibility && PROACTIVE.interruptibility.allowImmediate === false) {
-      parts.push('专注免打扰');
-    }
     if (rel && rel.level !== 'calm') {
       parts.push('专注度下降');
     } else if (remMin !== null && remMin <= 15 && quickRec && quickRec.remainingToday > 0) {
@@ -179,17 +172,12 @@ let dashboardRequest = 0;
 async function load() {
   const request = ++dashboardRequest;
   try {
-    const [r, pr] = await Promise.all([
-      fetch('/api/growth/dashboard'),
-      fetch('/api/proactive/state').catch(() => null),
-    ]);
+    const r = await fetch('/api/growth/dashboard');
     const dashboard = await r.json();
-    const proactive = pr && pr.ok ? await pr.json() : PROACTIVE;
     if (request !== dashboardRequest) return;
     hudConnected = Boolean(r.ok && dashboard && dashboard.ok !== false);
     if (!hudConnected) hudErrorUntil = Date.now() + 5000;
     STATE = dashboard;
-    PROACTIVE = proactive;
     render();
   } catch (err) {
     console.warn('[hud] dashboard load failed:', err);

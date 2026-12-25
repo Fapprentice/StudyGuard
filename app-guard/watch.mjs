@@ -471,5 +471,54 @@ export function createWatchSync({
     return { ...latest, metrics, metricTimes, metricMeta };
   }
 
-  return { sync, ingestSnapshot, status };
+  async function publishQuota(quota, getExtraQuota = null) {
+    const cfg = watchCfg();
+    const base = relayBase(cfg);
+    const token = loadPcToken();
+    const device = String(cfg.device || '').trim();
+    if (!cfg.enabled || !base || !device || !token || !quota || typeof quota.summary !== 'function') return false;
+    const q = quota.summary();
+    let extra = {};
+    if (typeof getExtraQuota === 'function') {
+      try {
+        const e = getExtraQuota();
+        if (e && typeof e === 'object') extra = e;
+      } catch (error) {
+        log('WATCH-QUOTA-READ', '', error.message || String(error));
+      }
+    }
+    const body = Buffer.from(JSON.stringify({
+      device,
+      quota: {
+        monthKey: q.monthKey,
+        baseMin: q.baseMin,
+        carryMin: q.carryMin,
+        earnedMin: q.earnedMin,
+        bonusMin: q.bonusMin,
+        penaltyMin: q.penaltyMin,
+        usedMin: q.usedMin,
+        totalMin: q.totalMin,
+        remainMin: q.remainMin,
+        ...extra,
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+    const headers = {
+      ...signatureHeaders({ token, device, body }),
+      'Content-Type': 'application/json',
+    };
+    const res = await fetchImpl(base + '/v1/quota', {
+      method: 'POST',
+      headers,
+      body,
+      signal: AbortSignal.timeout(Math.max(1000, Number(cfg.timeoutMs) || 10000)),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(`watch quota publish ${device} ${res.status}: ${data.error || data.msg || '失败'}`);
+    }
+    return true;
+  }
+
+  return { sync, ingestSnapshot, publishQuota, status };
 }

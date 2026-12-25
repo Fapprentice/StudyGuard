@@ -1,7 +1,5 @@
-﻿// StudyGuard 4.0 · 成长核心路由模块（从 guard.mjs 拆出）
+﻿// StudyGuard · 成长核心路由模块
 import { sendJson } from './http-utils.mjs';
-import { computeAutonomyMetrics } from './autonomy-metrics.mjs';
-import { buildDigitalTwinSnapshot } from './digital-twin.mjs';
 import { gradeFeynmanOffline } from './causal-insights.mjs';
 
 let lastCameraCarePulseAt = 0;
@@ -64,8 +62,8 @@ export function suggestPostSessionAction({
 }
 
 export function finalizeSettledSession(r, {
-  log, LEARNING_PATH, PROJECTS = null, EVAL_ENGINE = null, QUOTA2, MOBILE, quotaAudit, emitSystemPulse,
-  note = '', nextSuggestion = null,
+  log, QUOTA2, WATCH = null, quotaAudit, emitSystemPulse,
+  nextSuggestion = null,
   eventPrefix = 'session_settle',
   quotaSource = 'growth_session_settle',
   auditTitle = '专注会话结算',
@@ -77,26 +75,6 @@ export function finalizeSettledSession(r, {
   }
   const verified = !r.pendingReview && ['verified','mastery'].includes(r.trustTier);
   const resolvedSessionId = String(r.sessionId || (r.artifact && r.artifact.sessionId) || '');
-  if (verified && EVAL_ENGINE && typeof EVAL_ENGINE.recordCompletedIfAccepted === 'function') {
-    EVAL_ENGINE.recordCompletedIfAccepted({
-      itemId: String((r.item && r.item.id) || ''),
-      sessionId: resolvedSessionId,
-    });
-  }
-  const linkedProjectId = (r.item && r.item.projectId) || (r.artifact && r.artifact.projectId) || '';
-  if (!r.pendingReview && linkedProjectId && r.artifact && r.artifact.id && PROJECTS && typeof PROJECTS.recordProjectArtifact === 'function') {
-    PROJECTS.recordProjectArtifact(linkedProjectId, r.artifact.id, {
-      progressNote: (note && note.trim()) || (r.item && r.item.title) || '',
-    });
-  }
-  if (verified && r.item && r.item.status && LEARNING_PATH && typeof LEARNING_PATH.get === 'function') {
-    const learningResult = LEARNING_PATH.get().tasks.some((task) => task.questId === r.item.id)
-      ? LEARNING_PATH.recordOutcome({ questId: r.item.id, result: r.item.status === 'done' ? 'completed' : 'partial', difficulty: String(note || '') })
-      : null;
-    if (learningResult && typeof emitSystemPulse === 'function') {
-      emitSystemPulse('learning_feedback', `学习方向任务已收到成长任务反馈：${r.item.title}`, { priority: 'low' });
-    }
-  }
   if (verified && r.rewardMin > 0 && QUOTA2 && typeof QUOTA2.addEarned === 'function') {
     const targetId = eventPrefix === 'quest'
       ? (r.artifact ? r.artifact.id : fallbackEventTarget)
@@ -124,8 +102,8 @@ export function finalizeSettledSession(r, {
       nextSuggestion,
     });
   }
-  if (MOBILE && typeof MOBILE.publishQuota === 'function') {
-    MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+  if (WATCH && typeof WATCH.publishQuota === 'function') {
+    WATCH.publishQuota(QUOTA2).catch(error => log('WATCH-QUOTA', '', error.message || String(error)));
   }
   return { creditedMin, nextSuggestion };
 }
@@ -136,24 +114,15 @@ export async function handleGrowthRoutes(req, res, {
   cors,
   originOk,
   isExtOrigin,
-  allowDirectionDraft = () => false,
   readBody,
   GROWTH,
   QUOTA2,
   VALIDT,
   WATCH,
   OBSIDIAN,
-  MOBILE,
-  LEARNING_PATH,
   SENSOR_BUS,
   CAMERA_STATE,
-  PROACTIVE = null,
-  EVOLUTION = null,
-  STRENGTH_FRONTIER = null,
   MEMORY_STORE = null,
-  PROJECTS = null,
-  COMPANION = null,
-  EVAL_ENGINE = null,
   embedText = null,
   PAGE,
   cfg,
@@ -167,42 +136,11 @@ export async function handleGrowthRoutes(req, res, {
   flushValidStudy = null,
   log,
 }) {
-
-    if (url === '/api/twin/state' && req.method === 'GET') {
-      return sendJson(res, 200, buildDigitalTwinSnapshot({
-        GROWTH,
-        MEMORY_STORE,
-        PROJECTS,
-        WATCH,
-        EVOLUTION,
-        PROACTIVE,
-      }), cors);
-    }
-
-    if (url === '/api/growth/fsrs-shadow' && req.method === 'GET') {
-      return sendJson(res, 200, GROWTH.getFsrsShadowReport(), cors);
-    }
-
-    if (url.startsWith('/api/eval/') && EVAL_ENGINE) {
-      if (url === '/api/eval/summary' && req.method === 'GET') {
-        return sendJson(res, 200, EVAL_ENGINE.getEvalSummary({ days: 30 }), cors);
+    const publishWatchQuota = () => {
+      if (WATCH && typeof WATCH.publishQuota === 'function') {
+        WATCH.publishQuota(QUOTA2).catch(error => log('WATCH-QUOTA', '', error.message || String(error)));
       }
-      if (url === '/api/eval/recommendation' && req.method === 'POST') {
-        if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-        let body;
-        try { body = await readBody(req); } catch (err) {
-          return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
-        }
-        try {
-          if (body?.event === 'completed') {
-            return sendJson(res, 400, {ok:false, error:'completion_requires_verified_artifact'}, cors);
-          }
-          return sendJson(res, 200, EVAL_ENGINE.recordRecommendationOutcome(body || {}), cors);
-        } catch (err) {
-          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
-        }
-      }
-    }
+    };
 
     if (url === '/api/growth/capabilities' && req.method === 'GET') {
       return sendJson(res, 200, GROWTH.getCapabilitySummary({ days: 30 }), cors);
@@ -226,149 +164,6 @@ export async function handleGrowthRoutes(req, res, {
       } catch (err) {
         return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
       }
-    }
-
-    if (url.startsWith('/api/companion/') && COMPANION) {
-      if (url === '/api/companion/brief' && req.method === 'GET') {
-        COMPANION.syncEvidenceToMemory();
-        return sendJson(res, 200, COMPANION.buildCompanionBrief(), cors);
-      }
-      if (url === '/api/companion/strength-profile' && req.method === 'GET') {
-        return sendJson(res, 200, { ok: true, profile: COMPANION.getStrengthProfile() }, cors);
-      }
-      if (url === '/api/companion/chat' && req.method === 'GET') {
-        return sendJson(res, 200, { ok: true, history: COMPANION.getChatHistory() }, cors);
-      }
-      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      let body;
-      try {
-        body = await readBody(req);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
-      }
-      if (url === '/api/companion/chat' && req.method === 'POST') {
-        if (body && body.cloudConsent !== undefined && typeof body.cloudConsent !== 'boolean') {
-          return sendJson(res, 400, { ok: false, error: 'cloudConsent must be a boolean' }, cors);
-        }
-        try {
-          const r = await COMPANION.chatWithCompanion({
-            message: body?.message,
-            cloudConsent: body?.cloudConsent === true,
-          });
-          return sendJson(res, 200, r, cors);
-        } catch (err) {
-          if (err && err.code === 'CLOUD_CONSENT_REQUIRED') {
-            return sendJson(res, 403, { ok: false, code: err.code, error: err.message }, cors);
-          }
-          if (err instanceof TypeError) {
-            return sendJson(res, 400, { ok: false, error: err.message }, cors);
-          }
-          return sendJson(res, 502, { ok: false, error: err.message || String(err) }, cors);
-        }
-      }
-      if (url === '/api/companion/chat/clear' && req.method === 'POST') {
-        return sendJson(res, 200, COMPANION.clearChatHistory(), cors);
-      }
-      if (url === '/api/companion/strength-profile' && req.method === 'POST') {
-        try {
-          return sendJson(res, 200, COMPANION.saveStrengthProfile(body || {}), cors);
-        } catch (err) {
-          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
-        }
-      }
-      if (url === '/api/companion/discover' && req.method === 'POST') {
-        try {
-          return sendJson(res, 200, COMPANION.runDirectionDiscovery(body || {}), cors);
-        } catch (err) {
-          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
-        }
-      }
-      if (url === '/api/companion/experiment/launch' && req.method === 'POST') {
-        try {
-          if (body && (Object.hasOwn(body,'draft') || Object.hasOwn(body,'confirmed'))) {
-            const host = req.headers.host;
-            if (!['127.0.0.1:'+port,'localhost:'+port].includes(host) || req.headers.origin !== 'http://'+host ||
-                !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
-              return sendJson(res,403,{ok:false,error:'forbidden'},cors);
-            }
-            try {
-              if (!allowDirectionDraft()) return sendJson(res,409,{ok:false,error:'active'},cors);
-              const result = COMPANION.launchDirectionDraft(body);
-              const status = result.ok ? 200 : ['active','partial'].includes(result.error) ? 409 : result.error === 'invalid' ? 400 : 503;
-              return sendJson(res,status,status === 503 ? {ok:false,error:'unavailable'} : result,cors);
-            } catch {
-              return sendJson(res,503,{ok:false,error:'unavailable'},cors);
-            }
-          }
-          const r = COMPANION.launchDirectionExperiment(body || {});
-          return sendJson(res, r.ok ? 200 : 400, r, cors);
-        } catch (err) {
-          return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
-        }
-      }
-    }
-
-    if (url === '/api/growth/autonomy' && req.method === 'GET') {
-      const q = GROWTH.loadQuests();
-      const verified = (q.artifacts || []).filter((a) => a && a.status === 'verified');
-      const nowMs = Date.now();
-      const recent7 = verified.filter((a) => nowMs - (Date.parse(a.ts || '') || 0) <= 7 * 86_400_000);
-      const prior7 = verified.filter((a) => {
-        const age = nowMs - (Date.parse(a.ts || '') || 0);
-        return age > 7 * 86_400_000 && age <= 14 * 86_400_000;
-      });
-      const starts = (q.sessionStarts === undefined ? [] : q.sessionStarts).filter((entry) => {
-        const age = nowMs - Date.parse(entry.startedAt);
-        return age >= 0 && age <= 14 * 86_400_000;
-      });
-      const voluntary = starts.filter((entry) => entry.source === 'user');
-      const completed = new Set(verified.filter((a) => a.sessionId && a.trustTier !== 'self_report').map((a) => a.sessionId));
-      const quietStats = PROACTIVE && typeof PROACTIVE.getQuietStats === 'function' ? PROACTIVE.getQuietStats() : null;
-      const evSnap = EVOLUTION && typeof EVOLUTION.getSnapshot === 'function' ? EVOLUTION.getSnapshot() : null;
-      const expList = (evSnap && Array.isArray(evSnap.experienceFeedback)) ? evSnap.experienceFeedback : [];
-      const totalInterventions = Math.max(
-        Number((quietStats && quietStats.deliveredInterventions) || 0),
-        expList.length,
-      );
-      const declined = Math.max(
-        Number((quietStats && quietStats.declinedInterventions) || 0),
-        expList.filter((e) => e && e.response === 'declined_reminder').length,
-      );
-      const prevStageId = (quietStats && quietStats.lastAutonomyStageId) || '';
-      const autonomy = computeAutonomyMetrics({
-        totalSessions: starts.length,
-        selfInitiatedSessions: voluntary.length,
-        unforcedCompletions: voluntary.filter((entry) => completed.has(entry.sessionId)).length,
-        totalInterventions,
-        declinedInterventions: Math.min(declined, totalInterventions),
-        recentOutputCount: recent7.filter((a) => {
-          const tier = a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier;
-          return tier ? (tier === 'output' || tier === 'mastery' || tier === 'transfer') : !a.autoSettled;
-        }).length,
-        priorOutputCount: prior7.filter((a) => {
-          const tier = a.receipt && a.receipt.growthScore && a.receipt.growthScore.tier;
-          return tier ? (tier === 'output' || tier === 'mastery' || tier === 'transfer') : !a.autoSettled;
-        }).length,
-        prevStageId,
-      });
-      if (PROACTIVE && typeof PROACTIVE.setLastAutonomyStageId === 'function' && autonomy.stage && autonomy.stage.id) {
-        PROACTIVE.setLastAutonomyStageId(autonomy.stage.id);
-      }
-      return sendJson(res, 200, { ok: true, ...autonomy, restDayActive: quietStats?.restDayDate === todayStr() }, cors);
-    }
-
-    if (url === '/api/proactive/rest-day' && req.method === 'POST') {
-      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      if (!PROACTIVE || typeof PROACTIVE.setRestDay !== 'function') return sendJson(res, 503, { ok: false, error: 'proactive unavailable' }, cors);
-      const body = await readBody(req);
-      const enabled = body?.enabled !== false;
-      return sendJson(res, 200, PROACTIVE.setRestDay(enabled ? todayStr() : ''), cors);
-    }
-
-    if (url === '/api/proactive/decline' && req.method === 'POST') {
-      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      if (!PROACTIVE || typeof PROACTIVE.recordInterventionDecline !== 'function') return sendJson(res, 503, { ok: false, error: 'proactive unavailable' }, cors);
-      return sendJson(res, 200, PROACTIVE.recordInterventionDecline(), cors);
     }
 
     if (url.startsWith('/api/memory/') && MEMORY_STORE) {
@@ -470,128 +265,18 @@ export async function handleGrowthRoutes(req, res, {
       }
     }
 
-    if (url.startsWith('/api/projects') && PROJECTS) {
-      if (url === '/api/projects' && req.method === 'GET') {
-        return sendJson(res, 200, { ...PROJECTS.listProjects(), activeResume: PROJECTS.getActiveResumeContext() }, cors);
-      }
-      if (url.split('?')[0] === '/api/projects/coach' && req.method === 'GET') {
-        const parsed = new URL(req.url || url, 'http://127.0.0.1');
-        const pid = String(parsed.searchParams.get('id') || '').trim();
-        if (!pid) return sendJson(res, 400, { ok: false, error: 'id is required' }, cors);
-        const q = GROWTH.loadQuests();
-        const coached = PROJECTS.analyzeProjectCoaching(pid, {
-          artifacts: q.artifacts || [],
-          frictionTags: q.frictionTags || [],
-        });
-        return sendJson(res, coached.ok ? 200 : 404, coached, cors);
-      }
-      if (url.split('?')[0] === '/api/projects/export' && req.method === 'GET') {
-        const parsed = new URL(req.url, 'http://127.0.0.1');
-        const pid = String(parsed.searchParams.get('id') || '').trim();
-        if (!pid) return sendJson(res, 400, { ok: false, error: 'id is required' }, cors);
-        const q = GROWTH.loadQuests();
-        const byId = {};
-        for (const a of (q.artifacts || [])) {
-          if (a && a.id) byId[a.id] = a;
-        }
-        const exported = PROJECTS.exportProjectMarkdown(pid, byId);
-        return sendJson(res, exported.ok ? 200 : 404, exported, cors);
-      }
-      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      const body = await readBody(req);
-      if (url === '/api/projects' && req.method === 'POST') {
-        return sendJson(res, 200, PROJECTS.createProject(body || {}), cors);
-      }
-      if (url === '/api/projects/pilot-review' && req.method === 'POST') {
-        if (!req.headers?.origin || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)) {
-          return sendJson(res, 403, { ok: false, error: 'local_review_only' }, cors);
-        }
-        const result = PROJECTS.reviewPilot(body || {});
-        const conflict = result.error === 'stale_review' || result.error === 'stage_changed';
-        res.setHeader('Cache-Control', 'no-store');
-        return sendJson(res, result.ok ? 200 : conflict ? 409 : 400, result, cors);
-      }
-      if (url === '/api/projects/resume-task' && req.method === 'POST') {
-        const active = PROJECTS.getActiveResumeContext();
-        if (!active || !active.nextConcreteStep || active.projectId !== body?.projectId
-          || active.milestoneId !== body.milestoneId || active.nextConcreteStep !== body.nextConcreteStep) {
-          return sendJson(res, 409, { ok: false, error: '项目进度已变更，请刷新后重试' }, cors);
-        }
-        const { projectId, milestoneId, nextConcreteStep: title } = active;
-        const existing = GROWTH.loadQuests().main.find((task) => task.status === 'active'
-          && task.projectId === projectId && (task.milestoneId || '') === milestoneId && task.title === title);
-        const item = existing || GROWTH.createQuest({ kind: 'main', title, projectId, milestoneId, estMin: body.estMin });
-        return sendJson(res, 200, { ok: true, item }, cors);
-      }
-      if (url === '/api/projects/checkpoint' && req.method === 'POST') {
-        return sendJson(res, 200, PROJECTS.updateCheckpoint(body?.projectId, body || {}), cors);
-      }
-      if (url === '/api/projects/milestone/complete' && req.method === 'POST') {
-        return sendJson(res, 200, PROJECTS.completeMilestone(body?.projectId, body?.milestoneId), cors);
-      }
-    }
-
-    if (url === '/api/growth/strength-frontier' && req.method === 'GET') {
-      if (!STRENGTH_FRONTIER) return sendJson(res, 503, { ok: false, error: 'frontier store unavailable' }, cors);
-      const state = STRENGTH_FRONTIER.getState();
-      return sendJson(res, 200, { ok: true, state }, cors);
-    }
-
-    if (url === '/api/growth/strength-frontier/refresh' && req.method === 'POST') {
-      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      if (!STRENGTH_FRONTIER) return sendJson(res, 503, { ok: false, error: 'frontier store unavailable' }, cors);
-      let body;
-      try {
-        body = await readBody(req);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: `请求体解析失败：${err.message || String(err)}` }, cors);
-      }
-      if (body && body.force !== undefined && typeof body.force !== 'boolean') {
-        return sendJson(res, 400, { ok: false, error: 'force must be a boolean' }, cors);
-      }
-      if (body && body.cloudConsent !== undefined && typeof body.cloudConsent !== 'boolean') {
-        return sendJson(res, 400, { ok: false, error: 'cloudConsent must be a boolean' }, cors);
-      }
-      const dash = GROWTH.getDashboard({});
-      try {
-        const result = await STRENGTH_FRONTIER.refresh({
-          recentArtifacts: (dash && dash.recentArtifacts) || [],
-          force: body?.force === true,
-          cloudConsent: body?.cloudConsent === true,
-        });
-        if (result && result.ok && result.refreshed) {
-          emitSystemPulse(
-            'frontier-updated',
-            `时代前沿方向已更新：已结合 ${result.state.eraYear} 年趋势与你的近期成果完成前沿校准`,
-            {
-              title: '时代前沿方向已更新',
-              eraYear: result.state.eraYear,
-              source: result.state.source,
-              updatedAt: result.state.updatedAt,
-            },
-          );
-        }
-        return sendJson(res, 200, result, cors);
-      } catch (err) {
-        if (err && err.code === 'CLOUD_CONSENT_REQUIRED') {
-          return sendJson(res, 403, { ok: false, code: err.code, error: err.message }, cors);
-        }
-        return sendJson(res, 502, { ok: false, error: err.message || String(err) }, cors);
-      }
-    }
-
     if (url === '/api/growth/quests' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const item = GROWTH.createQuest(body || {});
-      MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      publishWatchQuota();
       return sendJson(res, 200, { ok: true, item }, cors);
     }
 
     if (url === '/api/growth/reentry' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const result = GROWTH.createReentryQuest();
-      if (result.ok) MOBILE.publishQuota().catch((e) => log('MOBILE-QUOTA', '', e.message || String(e)));
+      if (result.ok) publishWatchQuota();
       return sendJson(res, result.ok ? 200 : 409, result, cors);
     }
 
@@ -599,7 +284,7 @@ export async function handleGrowthRoutes(req, res, {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.updateQuest(String(body.id || ''), body || {});
-      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      if (r.ok) publishWatchQuota();
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
@@ -609,7 +294,7 @@ export async function handleGrowthRoutes(req, res, {
       const r = url.endsWith('/restore') ? GROWTH.restoreQuest(body.token)
         : url.endsWith('/reorder') ? GROWTH.reorderMain(body.ids)
         : GROWTH.deleteQuest(String(body.id || ''),body.allowUndo === true);
-      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      if (r.ok) publishWatchQuota();
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
@@ -619,7 +304,7 @@ export async function handleGrowthRoutes(req, res, {
       const validSec = (VALIDT.summary() || {}).validSec || 0;
       const r = GROWTH.startSession(String(body.id || ''), { validSec, durationMin: body.durationMin });
       if (r.ok) emitSystemPulse('session_changed', '');
-      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      if (r.ok) publishWatchQuota();
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
@@ -631,7 +316,7 @@ export async function handleGrowthRoutes(req, res, {
       }
       const r = GROWTH.pauseSession(body.sessionId);
       if (r.ok) emitSystemPulse('session_changed', '');
-      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      if (r.ok) publishWatchQuota();
       return sendJson(res, r.ok ? 200 : 409, r, cors);
     }
 
@@ -643,7 +328,7 @@ export async function handleGrowthRoutes(req, res, {
       }
       const r = GROWTH.resumeSession(body.sessionId);
       if (r.ok) emitSystemPulse('session_changed', '');
-      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      if (r.ok) publishWatchQuota();
       return sendJson(res, r.ok ? 200 : 409, r, cors);
     }
 
@@ -656,7 +341,7 @@ export async function handleGrowthRoutes(req, res, {
       const r = GROWTH.clearSession(body.sessionId);
       if (r.ok) emitSystemPulse('session_changed', '');
       if (r.ok && !r.decisionTimerOnly && typeof flushValidStudy === 'function') flushValidStudy(true);
-      if (r.ok && !r.decisionTimerOnly) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      if (r.ok && !r.decisionTimerOnly) publishWatchQuota();
       return sendJson(res, r.ok ? 200 : 409, r, cors);
     }
 
@@ -700,9 +385,6 @@ export async function handleGrowthRoutes(req, res, {
           return Boolean(a && a.status === 'verified' && dueAt && Date.parse(dueAt) <= nowMs);
         }).length
         : 0;
-      const resumeNext = PROJECTS && typeof PROJECTS.getActiveResumeContext === 'function'
-        ? (PROJECTS.getActiveResumeContext()?.nextConcreteStep || '')
-        : '';
       const firstActiveMain = afterQuests
         ? ((afterQuests.main || []).find((m) => m && !m.doneToday && (!m.status || m.status === 'active'))?.title || '')
         : '';
@@ -712,18 +394,15 @@ export async function handleGrowthRoutes(req, res, {
           continuousFocusMin: Math.round(currentValidSec / 60),
           vitalState: wStatus.hostVitalState || null,
           dueReviewCount,
-          nextTaskTitle: resumeNext || firstActiveMain,
+          nextTaskTitle: firstActiveMain,
         })
         : null;
       const { creditedMin } = finalizeSettledSession(r, {
-        log, LEARNING_PATH,
-        PROJECTS,
-        EVAL_ENGINE,
+        log,
         QUOTA2,
-        MOBILE,
+        WATCH,
         quotaAudit,
         emitSystemPulse,
-        note: typeof body?.note === 'string' ? body.note : '',
         nextSuggestion,
       });
       return sendJson(res, r.ok ? 200 : 400, { ...r, creditedMin, nextSuggestion, quota: QUOTA2.summary() }, cors);
@@ -757,14 +436,10 @@ export async function handleGrowthRoutes(req, res, {
       });
       const { creditedMin } = finalizeSettledSession(r, {
         log,
-        LEARNING_PATH,
-        PROJECTS,
-        EVAL_ENGINE,
         QUOTA2,
-        MOBILE,
+        WATCH,
         quotaAudit,
         emitSystemPulse,
-        note: typeof body?.note === 'string' ? body.note : '',
         eventPrefix: 'quest',
         quotaSource: 'growth_quest',
         auditTitle: '成长任务',
@@ -783,7 +458,7 @@ export async function handleGrowthRoutes(req, res, {
         QUOTA2.addAdjustmentSec(-r.revertMin * 60, `诚实撤回：${r.artifact.questTitle}`, { eventId, source: 'honest_revoke' });
         quotaAudit('adjustment', -r.revertMin, `诚实撤回：${r.artifact.questTitle}`, { eventId, artifactId });
       }
-      MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      publishWatchQuota();
       return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
     }
 
@@ -797,26 +472,6 @@ export async function handleGrowthRoutes(req, res, {
       }
       try {
         const r = GROWTH.recordFrictionTag(body || {});
-        if (r.ok && body?.tag === 'stuck' && PROJECTS && typeof PROJECTS.updateCheckpoint === 'function') {
-          let targetProjectId = typeof body?.projectId === 'string' ? body.projectId.trim() : '';
-          if (!targetProjectId && (body?.questId || body?.artifactId)) {
-            const q = GROWTH.loadQuests();
-            if (body?.questId) {
-              const allQ = [...(q.main || []), ...(q.daily || []), ...(q.events || [])];
-              const hitQ = allQ.find((item) => item && item.id === String(body.questId).trim());
-              if (hitQ && hitQ.projectId) targetProjectId = hitQ.projectId;
-            }
-            if (!targetProjectId && body?.artifactId) {
-              const hitA = (q.artifacts || []).find((a) => a && a.id === String(body.artifactId).trim());
-              if (hitA && hitA.projectId) targetProjectId = hitA.projectId;
-            }
-          }
-          if (targetProjectId) {
-            PROJECTS.updateCheckpoint(targetProjectId, {
-              currentBlocker: (typeof body?.note === 'string' && body.note.trim()) || '专注中途遇到卡点',
-            });
-          }
-        }
         return sendJson(res, 200, r, cors);
       } catch (err) {
         return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
@@ -876,7 +531,7 @@ export async function handleGrowthRoutes(req, res, {
         remembered: body.remembered !== false,
         rating: body.rating != null ? Number(body.rating) : null,
       });
-      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      if (r.ok) publishWatchQuota();
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
@@ -884,7 +539,7 @@ export async function handleGrowthRoutes(req, res, {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const vitalState = (WATCH.status() || {}).hostVitalState || null;
       const r = GROWTH.rollEncounter({ vitalState });
-      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      if (r.ok) publishWatchQuota();
       return sendJson(res, 200, r, cors);
     }
 
@@ -905,7 +560,7 @@ export async function handleGrowthRoutes(req, res, {
         if (got > 0) quotaAudit('earn_quest', got, `试炼通关：${r.trial.title}`, { eventId });
       }
       if (r.ok) {
-        MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+        publishWatchQuota();
         emitSystemPulse(r.cleared ? 'trial_clear' : 'trial_step', r.cleared ? `阶段试炼「${r.trial.title}」通关 +${r.rewardExp} EXP` : `推进试炼节点 +${r.rewardExp} EXP`, { rewardExp: r.rewardExp });
       }
       return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
@@ -926,7 +581,7 @@ export async function handleGrowthRoutes(req, res, {
         if (got > 0) quotaAudit('earn_quest', got, `试炼通关：${r.advance.trial.title}`, { eventId });
       }
       if (r.ok) {
-        MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+        publishWatchQuota();
         if (r.advance) emitSystemPulse(r.advance.cleared ? 'trial_clear' : 'trial_step', r.advance.cleared ? `阶段试炼「${r.advance.trial.title}」通关 +${r.advance.rewardExp} EXP` : `确认试炼关联并推进节点 +${r.advance.rewardExp} EXP`, { rewardExp: r.advance.rewardExp });
       }
       return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
@@ -976,13 +631,13 @@ export async function handleGrowthRoutes(req, res, {
       return sendJson(res, 200, { ok: true, cameraState: CAMERA_STATE }, cors);
     }
 
-    // (/api/devices/* 与 /api/mijia/* 已统一迁移至 routes-integration.mjs)
+    // (/api/watch/* 与 /api/obsidian/* 已统一迁移至 routes-integration.mjs)
 
     if (url === '/api/growth/trials/reset-step' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.resetTrialStep(String(body.trialId || ''), String(body.stepId || ''));
-      if (r.ok) MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+      if (r.ok) publishWatchQuota();
       return sendJson(res, r.ok ? 200 : 400, r, cors);
     }
 
@@ -1151,7 +806,7 @@ export async function handleGrowthRoutes(req, res, {
       const body = await readBody(req);
       const r = GROWTH.triggerProtocol(String(body.id || ''));
       if (r.ok && r.rewardExp > 0) {
-        MOBILE.publishQuota().catch(error => log('MOBILE-QUOTA', '', error.message || String(error)));
+        publishWatchQuota();
         emitSystemPulse('protocol_hit', `契约践行成功：+${r.rewardExp} EXP`, {
           fromExt: extOrigin,
           rewardExp: r.rewardExp,
@@ -1190,9 +845,7 @@ export async function handleGrowthRoutes(req, res, {
         if (creditedMin > 0 && typeof quotaAudit === 'function') {
           quotaAudit('earn_shop', creditedMin, `商城兑换「${r.item.title}」`, { eventId, itemId: r.item.id });
         }
-        if (MOBILE && typeof MOBILE.publishQuota === 'function') {
-          MOBILE.publishQuota().catch((error) => log('MOBILE-QUOTA', '', error.message || String(error)));
-        }
+        publishWatchQuota();
       }
       if (r.ok && r.item) {
         emitSystemPulse(
@@ -1239,9 +892,7 @@ export async function handleGrowthRoutes(req, res, {
         if (creditedMin > 0 && typeof quotaAudit === 'function') {
           quotaAudit('earn_recharge', creditedMin, `2 分钟速充（${r.kind === 'recall' ? '复习卡片' : '费曼复述'}）`, { eventId: r.eventId, kind: r.kind });
         }
-        if (MOBILE && typeof MOBILE.publishQuota === 'function') {
-          MOBILE.publishQuota().catch((error) => log('MOBILE-QUOTA', '', error.message || String(error)));
-        }
+        publishWatchQuota();
         if (typeof emitSystemPulse === 'function') {
           emitSystemPulse(
             'quick_recharge',
@@ -1298,52 +949,6 @@ export async function handleGrowthRoutes(req, res, {
         }));
       }
       return sendJson(res, 200, r, cors);
-    }
-
-    if (url === '/api/proactive/state' && req.method === 'GET') {
-      if (!PROACTIVE) return sendJson(res, 503, { ok: false, error: 'proactive_unavailable' }, cors);
-      const watchSt = WATCH.status();
-      const interruptibility = PROACTIVE.evaluateInterruptibility({
-        attentionCoherence: getAttentionCoherence(),
-        vitalState: watchSt.hostVitalState,
-      });
-      return sendJson(res, 200, { ...PROACTIVE.snapshot(), interruptibility }, cors);
-    }
-
-    if (url === '/api/proactive/feedback' && req.method === 'POST') {
-      if (!originOk(req, port) && !isExtOrigin(req)) return sendJson(res, 403, { ok: false, msg: '只接受本机或扩展调用' }, cors);
-      if (!PROACTIVE) return sendJson(res, 503, { ok: false, error: 'proactive_unavailable' }, cors);
-      const body = await readBody(req);
-      try {
-        const r = PROACTIVE.recordInteractionFeedback({
-          pulseId: String((body && body.pulseId) || ''),
-          kind: body && body.kind,
-          action: body && body.action,
-          contextKey: String((body && body.contextKey) || ''),
-          latencyMs: body && body.latencyMs != null ? Number(body.latencyMs) : null,
-        });
-        return sendJson(res, 200, r, cors);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message || String(err) }, cors);
-      }
-    }
-
-    if (url === '/api/proactive/consolidate' && req.method === 'POST') {
-      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      if (!PROACTIVE) return sendJson(res, 503, { ok: false, error: 'proactive_unavailable' }, cors);
-      const q = GROWTH.loadQuests();
-      const ledgerEvents = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(400) : [];
-      const lifeEvents = EVOLUTION && typeof EVOLUTION.getSnapshot === 'function' ? (EVOLUTION.getSnapshot().lifeContexts || []) : [];
-      const memory = PROACTIVE.consolidateSemanticMemory({ artifacts: q.artifacts || [], ledgerEvents, lifeEvents });
-      return sendJson(res, 200, { ok: true, semanticMemory: memory }, cors);
-    }
-
-    if (url === '/api/proactive/flush-deferred' && req.method === 'POST') {
-      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      if (!PROACTIVE) return sendJson(res, 503, { ok: false, error: 'proactive_unavailable' }, cors);
-      const body = await readBody(req);
-      const released = PROACTIVE.flushDeferred({ maxItems: Number(body && body.maxItems) || 5 });
-      return sendJson(res, 200, { ok: true, released }, cors);
     }
 
   return false;

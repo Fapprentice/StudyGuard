@@ -132,7 +132,7 @@ export function openStateDb(dbPath) {
     }
   }
 
-  function importJsonFiles(dataDir, keys = ['profile', 'quests', 'monthly', 'learning-path', 'evolution-state']) {
+  function importJsonFiles(dataDir, keys = ['profile', 'quests', 'monthly']) {
     if (typeof dataDir !== 'string' || !dataDir.trim()) throw new TypeError('dataDir is required');
     const imported = [];
     transaction(() => {

@@ -1,12 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createGrowthEngine } from './growth.mjs';
 import { createHealthMonitor } from './health-monitor.mjs';
 import { createSecretStore } from './secret-store.mjs';
-import { createMijiaRadarBridge } from './mijia-radar.mjs';
 
 test('offscreen exploit fix: pre-existing PC idle time cannot instantly pass newly spawned high-stress event', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-harden-offscreen-'));
@@ -67,7 +66,7 @@ test('createHealthMonitor tracks heartbeats, escalates consecutive errors, and c
   assert.equal(snap.nodes[0].consecutiveErrors, 0);
 });
 
-test('createSecretStore encrypts/decrypts transparently and auto-migrates plaintext mijia.json', () => {
+test('createSecretStore encrypts/decrypts transparently and preserves plaintext fallback for legacy values', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-harden-secret-'));
   try {
     const store = createSecretStore({ dataDir: dir, useDpapi: false });
@@ -75,20 +74,6 @@ test('createSecretStore encrypts/decrypts transparently and auto-migrates plaint
     assert.ok(enc.startsWith('enc:v1:'));
     assert.equal(store.decryptString(enc), 'super-secret-token');
     assert.equal(store.decryptString('legacy-plaintext'), 'legacy-plaintext');
-
-    // Write legacy plaintext mijia.json, then initialize bridge with secretStore
-    const mijiaPath = path.join(dir, 'mijia.json');
-    writeFileSync(mijiaPath, JSON.stringify({
-      userId: '10001',
-      ssecurity: 'plain-ssec',
-      serviceToken: 'plain-stoken',
-    }), 'utf8');
-
-    const bridge = createMijiaRadarBridge({ dataDir: dir, secretStore: store });
-    assert.equal(bridge.status().bound, true);
-    const onDisk = JSON.parse(readFileSync(mijiaPath, 'utf8'));
-    assert.ok(onDisk.serviceToken.startsWith('enc:v1:'), 'plaintext serviceToken should be migrated to ciphertext');
-    assert.ok(onDisk.ssecurity.startsWith('enc:v1:'), 'plaintext ssecurity should be migrated to ciphertext');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { Readable } from 'node:stream';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, utimesSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -8,31 +7,15 @@ import path from 'node:path';
 import { createQuota2 } from './quota2.mjs';
 import { createValidTime } from './validtime.mjs';
 import { createGrowthEngine } from './growth.mjs';
-import { createProactiveEngine } from './proactive-engine.mjs';
-import { createEvolutionEngine } from './evolution-engine.mjs';
-import { createAiAutopilot } from './ai-autopilot.mjs';
 import { createSensorBus } from './sensor-bus.mjs';
-import { createStrengthFrontierStore } from './strength-frontier.mjs';
 import { exportBackupArchive, restoreBackupArchive, BACKUP_WHITELIST } from './backup-diagnostics.mjs';
 import { handleSystemRoutes } from './routes-system.mjs';
 import { handleGrowthRoutes, finalizeSettledSession } from './routes-growth.mjs';
 import { handleCopilotRoutes } from './routes-copilot.mjs';
 import { gradeFeynmanOffline } from './causal-insights.mjs';
 import { readJsonBody } from './http-utils.mjs';
-import { chatText, resolveT2, isLocalModelConfig, isLocalEndpointUrl } from './pagebrain.mjs';
+import { resolveT2, isLocalModelConfig, isLocalEndpointUrl } from './pagebrain.mjs';
 import { modelCfgOf } from './brain.mjs';
-import {
-  STRENGTH_CATALOG,
-  getAutonomyMode,
-  getStrengthStageIndex,
-  detectStagePromotion,
-  applyStrengthProgressForCompletion,
-  revertStrengthProgressForUndo,
-  isCountableFocusArtifact,
-  reconcileUnseenFocusArtifacts,
-  timeDecayWeight,
-  buildTranscendenceChallenge,
-} from './ui-modules/strength-engine.mjs';
 
 function makeMockRes() {
   const out = { status: 0, headers: {}, body: '' };
@@ -57,15 +40,12 @@ function makeJsonReq(rawBody, { method = 'POST', url = '/' } = {}) {
   return stream;
 }
 
-test('v4.1 P1-4: backup restore reloads QUOTA2, VALIDT, EVOLUTION, AI_AUTOPILOT, SENSOR_BUS & PROACTIVE without stale resurrection', async () => {
+test('v4.1 P1-4: backup restore reloads QUOTA2, VALIDT & SENSOR_BUS without stale resurrection', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-v41-restore-all-'));
   try {
     const quota = createQuota2({ file: path.join(dir, 'monthly.json'), cfg: {} });
     const validt = createValidTime({ file: path.join(dir, 'validtime.json'), cfg: {} });
-    const evolution = createEvolutionEngine({ dataDir: dir });
-    const autopilot = createAiAutopilot({ dataDir: dir, getAiModelCfg: () => null });
     const sensorBus = createSensorBus({ dataDir: dir });
-    const proactive = createProactiveEngine({ dataDir: dir });
 
     // State A
     quota.addBonusMin(10, 'initial bonus');
@@ -75,16 +55,12 @@ test('v4.1 P1-4: backup restore reloads QUOTA2, VALIDT, EVOLUTION, AI_AUTOPILOT,
     validt.reload();
     assert.equal(validt.summary().validSec, 420);
 
-    evolution.addLifeContext({ label: '事件 A', mode: 'note', durationHours: 24 });
-    autopilot.updateCachedField('briefing', { text: '简报 A' });
     sensorBus.ingest({ deviceId: 'dev-a', deviceName: '设备 A', signals: { present: true } });
-    writeFileSync(path.join(dir, 'task-plan.json'), JSON.stringify({ plan: ['step-1'] }), 'utf8');
-    writeFileSync(path.join(dir, 'task-dispatch.json'), JSON.stringify({ dispatched: true }), 'utf8');
     writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ apiKey: 'sk-live-secret-999999999999', port: 39100 }), 'utf8');
 
-    assert.ok(BACKUP_WHITELIST.includes('task-plan.json'));
-    assert.ok(BACKUP_WHITELIST.includes('task-dispatch.json'));
-    assert.ok(BACKUP_WHITELIST.includes('proactive-state.json'));
+    assert.ok(BACKUP_WHITELIST.includes('profile.json'));
+    assert.ok(BACKUP_WHITELIST.includes('quests.json'));
+    assert.ok(BACKUP_WHITELIST.includes('monthly.json'));
 
     const exp = exportBackupArchive({ dataDir: dir, includeSecrets: false });
     assert.equal(exp.ok, true);
@@ -95,8 +71,6 @@ test('v4.1 P1-4: backup restore reloads QUOTA2, VALIDT, EVOLUTION, AI_AUTOPILOT,
     writeFileSync(path.join(dir, 'validtime.json'), JSON.stringify({ day: todayIso, bucket: null, minutes: [], pendingSec: 600, settledSec: 600, frontSec: 1200, sessionSec: 0, restUntil: 0, restCount: 0, suspectSec: 0 }), 'utf8');
     validt.reload();
     assert.equal(validt.summary().validSec, 1200);
-    evolution.addLifeContext({ label: '事件 B', mode: 'note', durationHours: 24 });
-    autopilot.updateCachedField('briefing', { text: '简报 B' });
     sensorBus.ingest({ deviceId: 'dev-b', deviceName: '设备 B', signals: { present: true } });
 
     let afterRestoreCalled = false;
@@ -114,10 +88,7 @@ test('v4.1 P1-4: backup restore reloads QUOTA2, VALIDT, EVOLUTION, AI_AUTOPILOT,
         emitSystemPulse: () => {},
         QUOTA2: quota,
         VALIDT: validt,
-        EVOLUTION: evolution,
-        AI_AUTOPILOT: autopilot,
         SENSOR_BUS: sensorBus,
-        PROACTIVE: proactive,
         dataDir: dir,
         onAfterRestore: () => { afterRestoreCalled = true; },
       },
@@ -135,13 +106,7 @@ test('v4.1 P1-4: backup restore reloads QUOTA2, VALIDT, EVOLUTION, AI_AUTOPILOT,
     assert.equal(createQuota2({ file: path.join(dir, 'monthly.json'), cfg: {} }).summary().bonusMin, 10);
     assert.equal(validt.summary().validSec, 420);
 
-    // Verify EVOLUTION rolled back to A, and adding C produces [C, A] (B does NOT resurrect!)
-    evolution.addLifeContext({ label: '事件 C', mode: 'note', durationHours: 24 });
-    const labels = evolution.getSnapshot().lifeContexts.map((x) => x.label);
-    assert.deepEqual(labels, ['事件 C', '事件 A']);
-
-    // Verify AI_AUTOPILOT & SENSOR_BUS rolled back to A
-    assert.equal(autopilot.getCache().briefing.text, '简报 A');
+    // Verify SENSOR_BUS rolled back to A
     assert.deepEqual(sensorBus.listDevices().devices.map((d) => d.deviceId), ['dev-a']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -222,13 +187,10 @@ test('v4.1 P1-1 & P1-3: /api/growth/session/settle enforces server-side evidence
     assert.equal(spoofed.body.trustTier, 'self_report');
     assert.equal(spoofed.body.creditedMin, 0);
     const unverified = finalizeSettledSession(spoofed.body, {
-      EVAL_ENGINE: {recordCompletedIfAccepted: () => assert.fail('unverified completion')},
-      LEARNING_PATH: {get: () => assert.fail('unverified learning outcome')},
-      QUOTA2: {addEarned: () => assert.fail('unverified credit')},
-      emitSystemPulse: (kind, message, meta) => assert.equal(meta.verified, false),
+      QUOTA2: { addEarned: () => assert.fail('unverified credit') },
+      emitSystemPulse: (_kind, _message, meta) => assert.equal(meta.verified, false),
     });
     assert.equal(unverified.creditedMin, 0);
-    assert.equal(isCountableFocusArtifact(spoofed.body.artifact), false);
     assert.equal(spoofed.body.rewardMin, 0);
     assert.equal(quota.summary().earnedMin, 0);
 
@@ -269,8 +231,7 @@ test('v4.1 P1-1 & P1-3: /api/growth/session/settle enforces server-side evidence
   }
 });
 
-test('v4.1 P2-2 & P2-3: real resolveT2/isLocalModelConfig classify remote Ollama & backup URLs as cloud, and real chatText + readJsonBody work end-to-end', async () => {
-  // 1) Endpoint-based local/cloud detection
+test('v4.1 P2-2: real resolveT2/isLocalModelConfig classify remote Ollama & backup URLs as cloud', () => {
   const localOllama = resolveT2({ t2: { provider: 'ollama', model: 'qwen3:8b' } });
   assert.equal(localOllama.local, true);
   assert.equal(isLocalModelConfig(localOllama), true);
@@ -282,135 +243,6 @@ test('v4.1 P2-2 & P2-3: real resolveT2/isLocalModelConfig classify remote Ollama
   const mixedBackup = resolveT2({ t2: { provider: 'ollama', baseUrl: 'http://127.0.0.1:11434', baseUrls: ['https://backup.example.com'], model: 'qwen3:8b' } });
   assert.equal(mixedBackup.local, false);
   assert.equal(isLocalModelConfig(mixedBackup), false);
-
-  // 2) Real HTTP mock + chatText + readJsonBody + routes-growth + proactive gatePulse
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-v41-frontier-e2e-'));
-  const server = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
-      choices: [{
-        message: {
-          content: JSON.stringify({
-            create: {
-              direction: '2026 AI 辅助系统工程与自动化交付',
-              why: '端到端系统验证能力决定长期杠杆',
-              stretchPrompt: '把重复流程封装成可验证的自动化脚本',
-            },
-          }),
-        },
-      }],
-    }));
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-
-  try {
-    const growth = createGrowthEngine({ dataDir: dir });
-    const proactive = createProactiveEngine({ dataDir: dir });
-    let activeModelCfg = resolveT2({ t2: { provider: 'ollama', baseUrl: 'https://remote-ollama.example.com', model: 'qwen3:8b' } });
-
-    const frontier = createStrengthFrontierStore({
-      dataDir: dir,
-      ttlDays: 30,
-      aiCall: async (prompt, { cloudConsent = false } = {}) => {
-        if (!isLocalModelConfig(activeModelCfg) && !cloudConsent) {
-          const err = new Error('cloud consent required');
-          err.code = 'CLOUD_CONSENT_REQUIRED';
-          throw err;
-        }
-        const out = await chatText(activeModelCfg, [{ role: 'user', content: prompt }], { maxTokens: 400, timeoutMs: 5000 });
-        return out && typeof out.text === 'string' ? out.text : '';
-      },
-    });
-
-    const deliveredPulses = [];
-    const emitSystemPulse = (kind, message, meta = {}) => {
-      const gate = proactive.gatePulse(kind, message, meta, {});
-      deliveredPulses.push({ kind, message, meta, gate });
-      return gate;
-    };
-
-    const callRefresh = async (rawJson) => {
-      const req = makeJsonReq(rawJson, { method: 'POST', url: '/api/growth/strength-frontier/refresh' });
-      const res = makeMockRes();
-      await handleGrowthRoutes(req, res, {
-        url: '/api/growth/strength-frontier/refresh',
-        port: 39100,
-        cors: {},
-        originOk: () => true,
-        isExtOrigin: () => false,
-        readBody: readJsonBody,
-        GROWTH: growth,
-        STRENGTH_FRONTIER: frontier,
-        emitSystemPulse,
-      });
-      return { status: res.out.status, body: JSON.parse(res.out.body) };
-    };
-
-    // Real malformed JSON -> 400
-    assert.equal((await callRefresh('{broken')).status, 400);
-    // Non-boolean force -> 400
-    assert.equal((await callRefresh(JSON.stringify({ force: 'false' }))).status, 400);
-    // Remote Ollama without cloudConsent -> 403
-    const blocked = await callRefresh(JSON.stringify({ force: true }));
-    assert.equal(blocked.status, 403);
-    assert.equal(blocked.body.code, 'CLOUD_CONSENT_REQUIRED');
-
-    // Local mock endpoint succeeds without cloudConsent and emits valid pulse
-    activeModelCfg = resolveT2({ t2: { provider: 'custom', protocol: 'openai', baseUrl: `http://127.0.0.1:${port}/v1`, model: 'mock-local' } });
-    assert.equal(isLocalModelConfig(activeModelCfg), true);
-    const ok = await callRefresh(JSON.stringify({ force: true }));
-    assert.equal(ok.status, 200);
-    assert.equal(ok.body.reason, 'ai-refreshed');
-    assert.equal(deliveredPulses.length, 1);
-    assert.equal(deliveredPulses[0].kind, 'frontier-updated');
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('v4.1 P1-2 & P4: strength progress counting, stage promotion dedup & Fail Fast input validation', () => {
-  const create = STRENGTH_CATALOG[0];
-  const now = Date.parse('2026-12-12T12:00:00Z');
-
-  // Strength progress increments once per unique sessionId and promotes cleanly at threshold
-  const profile = { primaryId: 'create', counts: { create: 0 }, highlights: [], countedSessionIds: [] };
-  const p1 = applyStrengthProgressForCompletion(profile, create, { sessionId: 'sess_01' });
-  assert.equal(p1.incremented, true);
-  assert.equal(p1.nextCount, 1);
-  assert.equal(p1.promoted, false);
-
-  // Duplicate window/event for same sessionId does NOT double-count
-  const p1Dup = applyStrengthProgressForCompletion(profile, create, { sessionId: 'sess_01' });
-  assert.equal(p1Dup.incremented, false);
-  assert.equal(profile.counts.create, 1);
-
-  // Second unique session triggers stage promotion (1 -> 2 = '拿手')
-  const p2 = applyStrengthProgressForCompletion(profile, create, { sessionId: 'sess_02' });
-  assert.equal(p2.incremented, true);
-  assert.equal(p2.nextCount, 2);
-  assert.equal(p2.promoted, true);
-  assert.equal(p2.stageLabel, '拿手');
-
-  // Fail Fast: invalid counts and half-life must throw
-  assert.throws(() => getAutonomyMode(-1), RangeError);
-  assert.throws(() => getAutonomyMode('abc'), RangeError);
-  assert.throws(() => getStrengthStageIndex(-1), RangeError);
-  assert.throws(() => detectStagePromotion(-1, 2), RangeError);
-  assert.throws(() => timeDecayWeight('2026-12-01T00:00:00Z', now, -2), RangeError);
-  assert.throws(() => timeDecayWeight('2026-12-01T00:00:00Z', now, 0), RangeError);
-  assert.throws(() => buildTranscendenceChallenge(create, -1), RangeError);
-  assert.throws(() => buildTranscendenceChallenge(create, 'abc'), RangeError);
-
-  // P2-1: undo reverts strength progress & dedup key cleanly (and double undo is safe)
-  const rev1 = revertStrengthProgressForUndo(profile, 'create', { sessionId: 'sess_02' });
-  assert.equal(rev1.reverted, true);
-  assert.equal(rev1.nextCount, 1);
-  assert.equal(profile.counts.create, 1);
-  const revDup = revertStrengthProgressForUndo(profile, 'create', { sessionId: 'sess_02' });
-  assert.equal(revDup.reverted, false);
-  assert.equal(profile.counts.create, 1);
 });
 
 test('v4.1 R3 P1-1: /api/growth/quests/complete rejects client-forged sessionValidSec, fileChanged & feynmanPassed', async () => {
@@ -660,7 +492,7 @@ test('v4.1 R4 P1-1 & P1-2: dynamic flow block durations credit all rounds withou
   }
 });
 
-test('v4.1 R4 P1-3 & P2-2 & P2-3: unified backend settle triggers learning feedback, dashboard artifacts feed AI frontier prompt & server Feynman pass unlocks 120% mastery once', async () => {
+test('v4.1 R4 P1-3 & P2-3: unified backend settle credits quota & server Feynman pass unlocks 120% mastery once', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-v41-r4-cross-'));
   try {
     let nowMs = Date.parse('2026-12-12T10:00:00Z');
@@ -668,7 +500,7 @@ test('v4.1 R4 P1-3 & P2-2 & P2-3: unified backend settle triggers learning feedb
     const quota = createQuota2({ file: path.join(dir, 'monthly.json'), cfg: {} });
     const validt = createValidTime({ file: path.join(dir, 'validtime.json'), cfg: {} });
 
-    // 1) P1-3: Backend expired session + finalizeSettledSession triggers learning-path feedback
+    // 1) P1-3: Backend expired session + finalizeSettledSession credits quota & emits session_settled pulse
     const q = growth.createQuest({ kind: 'main', title: 'TypeScript Demo 架构实战', estMin: 25, rewardMin: 15, rewardExp: 40 });
     const sess = growth.startSession(q.id, { validSec: 0, durationMin: 25 });
     nowMs += 26 * 60_000;
@@ -676,45 +508,19 @@ test('v4.1 R4 P1-3 & P2-2 & P2-3: unified backend settle triggers learning feedb
     assert.equal(exp.settled, true);
     assert.equal(exp.artifact.sessionId, sess.session.sessionId);
 
-    const learningOutcomes = [];
     const pulses = [];
     const fin = finalizeSettledSession(exp, {
-      LEARNING_PATH: {
-        get: () => ({ tasks: [{ questId: q.id }] }),
-        recordOutcome: (payload) => { learningOutcomes.push(payload); return { ok: true }; },
-      },
       QUOTA2: quota,
-      MOBILE: { publishQuota: async () => {} },
+      WATCH: { publishQuota: async () => {} },
       quotaAudit: () => {},
       emitSystemPulse: (kind, message, meta) => pulses.push({ kind, message, meta }),
     });
     assert.equal(fin.creditedMin, 15);
-    assert.equal(learningOutcomes.length, 1);
-    assert.equal(learningOutcomes[0].questId, q.id);
-    assert.ok(pulses.some((p) => p.kind === 'learning_feedback'));
     assert.ok(pulses.some((p) => p.kind === 'session_settled' && p.meta.artifactId === exp.artifact.id));
 
-    // 2) P2-2: Real dashboard recentArtifacts carries normalized `title` into STRENGTH_FRONTIER AI prompt
+    // 2) Dashboard recentArtifacts carries normalized `title`
     const dash = growth.getDashboard({});
     assert.equal(dash.recentArtifacts[0].title, 'TypeScript Demo 架构实战');
-    let capturedPrompt = '';
-    const frontier = createStrengthFrontierStore({
-      dataDir: dir,
-      ttlDays: 30,
-      aiCall: async (prompt) => {
-        capturedPrompt = prompt;
-        return JSON.stringify({
-          create: {
-            direction: '2026 TypeScript 类型系统与工程自动化',
-            why: '结合用户近期真实产出定向深化',
-            stretchPrompt: '重构一个带完整类型推导的工具模块',
-          },
-        });
-      },
-    });
-    const frRes = await frontier.refresh({ recentArtifacts: dash.recentArtifacts, force: true });
-    assert.equal(frRes.refreshed, true);
-    assert.match(capturedPrompt, /TypeScript Demo 架构实战/);
 
     // 3) P2-3: Real /api/growth/feynman/verify records one-time server pass -> /api/growth/quests/complete grants 120% mastery reward once
     const qFeyn = growth.createQuest({ kind: 'main', title: 'TCP 三次握手与四次挥手', estMin: 25, rewardMin: 15, rewardExp: 40 });
@@ -915,26 +721,7 @@ test('v4.1 R5 P1-2: modelCfgOf refuses to inherit base page.t2 apiKey when brain
   assert.equal(mergedSame.t2.apiKey, 'sk-service-a-secret');
 });
 
-test('v4.1 R5 P2-1 & P2-2 & P2-3: strength reconciliation catches up multiple offline sessions while filtering Obsidian imports, Feynman requires explicit token, and corrupt old snapshot does not block restore', async () => {
-  // P2-1: Multi-artifact catch-up + non-focus source filtering
-  const create = STRENGTH_CATALOG[0];
-  const profile = { primaryId: 'create', counts: { create: 0 }, highlights: [], countedSessionIds: [] };
-  const recentArtifacts = [
-    { id: 'art_note', questTitle: 'Obsidian 读书笔记', evidenceType: 'obsidian_import', durationMin: 0, rewardMin: 0, status: 'verified' },
-    { id: 'art_s2', questId: 'q2', sessionId: 'sess_offline_2', questTitle: '后端自动结算 2', evidenceType: 'process', durationMin: 25, rewardMin: 15, status: 'verified' },
-    { id: 'art_s1', questId: 'q1', sessionId: 'sess_offline_1', questTitle: '后端自动结算 1', evidenceType: 'process', durationMin: 25, rewardMin: 15, status: 'verified' },
-  ];
-  assert.equal(isCountableFocusArtifact(recentArtifacts[0]), false);
-  assert.equal(isCountableFocusArtifact(recentArtifacts[1]), true);
-  const rec = reconcileUnseenFocusArtifacts(profile, create, recentArtifacts);
-  assert.equal(rec.reconciledCount, 2);
-  assert.equal(profile.counts.create, 2);
-  assert.equal(rec.lastPromo.promoted, true);
-  assert.equal(rec.lastPromo.stageLabel, '拿手');
-
-  // Re-running reconciliation is idempotent (0 new)
-  assert.equal(reconcileUnseenFocusArtifacts(profile, create, recentArtifacts).reconciledCount, 0);
-
+test('v4.1 R5 P2-2 & P2-3: Feynman requires explicit token, and corrupt old snapshot does not block restore', async () => {
   // P2-2: Without explicit feynmanToken (e.g. user edited answer), server MUST NOT auto-consume prior pass
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-v41-r5-feyn-snap-'));
   try {

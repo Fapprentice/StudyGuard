@@ -79,10 +79,7 @@ test('copilot executable actions: deterministic intents, AI <<ACTION>> execution
       GROWTH: g,
       QUOTA2: q2,
       VALIDT: { summary: () => ({ validSec: 600 }) },
-      WATCH: { status: () => ({ hostVitalState: { label: '平稳' } }) },
-      MIJIA: { status: () => ({}) },
-      EVOLUTION: { detectLifeContextFromText: () => null },
-      MOBILE: { publishQuota: async () => true },
+      WATCH: { status: () => ({ hostVitalState: { label: '平稳' } }), publishQuota: async () => true },
       emitSystemPulse: () => {},
       getAttentionCoherence: () => ({ label: '稳定' }),
       buildFullObsidianContext: () => '',
@@ -199,16 +196,11 @@ test('copilot full-system actions: KB, growth, UI/device controls, vision captur
       GROWTH: g,
       QUOTA2: q2,
       VALIDT: { summary: () => ({ validSec: 1200 }) },
-      WATCH: { status: () => ({ hostVitalState: { label: '充沛', score: 86 }, hr: 68 }) },
-      MIJIA: { status: () => ({}) },
+      WATCH: { status: () => ({ hostVitalState: { label: '充沛', score: 86 }, hr: 68 }), publishQuota: async () => true },
       CAMERA_STATE: { enabled: true, present: true, awaySec: 0, ambientLuma: 112, postureHint: 'normal', updatedAt: Date.now() },
       OBSIDIAN: {
         syncNow: async () => { syncedObsidian += 1; return { ok: true, count: 4 }; },
       },
-      EVOLUTION: {
-        detectLifeContextFromText: () => null,
-      },
-      MOBILE: { publishQuota: async () => true },
       emitSystemPulse: () => {},
       getAttentionCoherence: () => ({ label: '稳定' }),
       buildFullObsidianContext: () => '',
@@ -264,7 +256,7 @@ test('copilot full-system actions: KB, growth, UI/device controls, vision captur
 
   const evo = await callRoute('/api/growth/chat', { message: '评估系统进化', localOnly: true });
   assert.equal(evo.payload.actionTaken.type, 'run_evolution');
-  assert.deepEqual(evo.payload.actionTaken.uiEffect, { type: 'navigate', view: 'growth', section: 'lab' });
+  assert.deepEqual(evo.payload.actionTaken.uiEffect, { type: 'navigate', view: 'growth', section: 'overview' });
 
   // 3) UI & device controls + explicit camera capture_vision
   const darkTheme = await callRoute('/api/growth/chat', { message: '切换深色模式', localOnly: true });

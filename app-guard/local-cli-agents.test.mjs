@@ -19,7 +19,6 @@ import {
 import { createAiDispatcher, createJournal, createMeter } from './ai-router.mjs';
 import { createSecretStore } from './secret-store.mjs';
 import { handleCopilotRoutes } from './routes-copilot.mjs';
-import { createAiAutopilot } from './ai-autopilot.mjs';
 
 test('CLI agent catalog covers mainstream agents with read-only / tool-disabled flags and discovers binaries from PATH', t => {
   const ids = CLI_AGENT_CATALOG.map((a) => a.id);
@@ -269,17 +268,6 @@ test('local CLI agents integrate with copilot, unified dispatcher, encrypted jou
   const modRes = await dispatcher.dispatch([{ role: 'user', content: '拆解目标' }], { scope: 'modules' });
   assert.equal(modRes.source, '本机Agent');
   assert.equal(modRes.agentId, 'codex');
-
-  // 5) Autopilot can run via CLI agent when 'background' scope is granted
-  const pilot = createAiAutopilot({
-    dataDir: dir,
-    getAiModelCfg: () => null,
-    cloudChat: { status: () => ({ enabled: false }) },
-    cliAgents,
-    GROWTH: { getProfile: () => ({ rules: { autopilot: true } }), loadQuests: () => ({ main: [] }) },
-  });
-  const tickRes = await pilot.tick({ maxTasksPerTick: 1 });
-  assert.ok(tickRes.executed.includes('briefing'));
 });
 
 test('formatMessagesForCli strips secrets and rejects invalid message payloads', () => {

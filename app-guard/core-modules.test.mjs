@@ -1,8 +1,5 @@
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { createProactiveEngine } from './proactive-engine.mjs';
-import { createEvolutionEngine } from './evolution-engine.mjs';
-import { createValidTime } from './validtime.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -348,7 +345,7 @@ test('成长分区只展示所选内容，非法分区不能清空当前页面',
   runInNewContext(trace + src.slice(src.indexOf('window.growthPage ='),src.indexOf('window.switchView =')), {
     window, reduceMotion, document: { querySelectorAll: sel => sel === '[data-growth]' ? panels : tabs },
   });
-  assert.equal(tabs.length, 6);
+  assert.equal(tabs.length, 3);
   for (const tab of tabs) {
     window.growthPage(tab.dataset.a0);
     if (tab !== tabs[0]) assert.equal(tab.style['--trace-from'], '-100px');
@@ -501,219 +498,31 @@ test('guard watch inputs require original metric timestamps, never packet captur
   }
 });
 
-test('guard 4s timer: delayed poll respects lower bounds and reports faulty providers without settlement', t => {
-  const start = new Date(2026, 5, 7, 12, 0, 40).getTime();
-  t.mock.timers.enable({ apis: ['Date'], now: start });
-  const guard = readFileSync(new URL('./guard.mjs', import.meta.url), 'utf8');
-  const section = (a, b) => guard.slice(guard.indexOf(a), guard.indexOf(b, guard.indexOf(a)));
-  const wiring = section('function readJson(p, def,', 'const WATCH = createWatchSync(') +
-    section('const readPauseUntil =', 'const readFocusUntil =') +
-    section('function runAutoExperiment(', 'const COMPANION = createCompanionEngine(');
-  const scheduler = guard.slice(guard.lastIndexOf('setInterval(() => {', guard.indexOf('const r = EVOLUTION.settlePendingEpisodes()')),
-    guard.indexOf('const archiveModel ='));
-  for (const continuous of [true, false]) {
-    t.mock.timers.setTime(start);
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-4s-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const vt = createValidTime({ file: path.join(dir, 'validtime.json'), cfg: { quota2: { validMinute: { enabled: true } } } });
-    const errors = [];
-    let poll, fault;
-    const boot = () => runInNewContext(wiring + scheduler + '\n({engine: EVOLUTION, observe: observeBrowserEntertainment})', {
-      norm: name => name.toLowerCase(), WATCH: null, AI_AUTOPILOT: { getCache: () => ({}) },
-      Date, DATA_DIR: dir, INTERVAL: 4000, UNLOCK_PATH: 'fixture', VALIDT: vt, GROWTH: null,
-      emitSystemPulse() { return { dispatchAccepted: true }; },
-      createEvolutionEngine: opts => createEvolutionEngine({ ...opts, rng: () => 0.8 }),
-      readFileSync() { if (fault) throw fault; return '{"until":null}'; },
-      setInterval(fn) { poll = fn; return { unref() {} }; },
-      HEALTH: { recordOk() {}, recordError(scope, e) { errors.push([scope, e]); } },
-    });
-    const { engine, observe } = boot();
-    const page = { fresh: true, ageSec: 2, visible: true, tier: 'entertain', browser: 'chrome' };
-    observe(page, 'Chrome');
-    assert.equal(engine.getSnapshot().pendingCount, 0);
-    vt.tick({ dtSec: 4 });
-    observe(page, 'msedge');
-    observe({ ...page, visible: false }, 'Chrome');
-    observe({ ...page, fresh: false }, 'Chrome');
-    assert.equal(engine.getSnapshot().pendingCount, 0);
-    observe(page, 'Chrome');
-    assert.equal(engine.getSnapshot().pendingCount, 1);
-    assert.equal(engine.getSnapshot().observationEndsAtMs, start + 600000);
-    for (let elapsed = 4; elapsed <= 648; elapsed += 4) {
-      t.mock.timers.tick(4000);
-      const learning = continuous || (elapsed >= 20 && elapsed < 140) || elapsed >= 560;
-      vt.tick({ dtSec: 4, learning, hasInput: learning });
-    }
-    assert.ok(vt.studySecToday(9000) >= 180); // The late total is deliberately misleading.
-    fault = Object.assign(Error('injected read failure'), { code: 'EACCES' });
-    poll();
-    assert.deepEqual(errors, [['evolution', fault]]);
-    assert.equal(engine.getSettledEpisodes().length, 0);
-    fault = null;
-    poll();
-    const [outcome] = engine.getSettledEpisodes();
-    assert.equal(outcome.measurementKind, 'lower_bound');
-    assert.ok(outcome.throughMs <= start + 600000);
-    assert.equal(outcome.reward, continuous ? 1 : null);
-    assert.equal(outcome.trained, continuous);
-    assert.equal(engine.getSnapshot().historyCount, Number(continuous));
-    assert.equal(engine.getSnapshot().lastTrainingBlocker, continuous ? '' : '已确认的时长不足以判定结果');
-    assert.equal(engine.getSnapshot().delayedCount, Number(continuous));
-    assert.equal(outcome.gainedSec, continuous ? 540 : null);
-    const restarted = boot();
-    assert.equal(restarted.engine.autoExperimentReadyAt(), start + 900000);
-    t.mock.timers.setTime(start + 899999);
-    vt.tick({ dtSec: 4 });
-    restarted.observe(page, 'Chrome');
-    assert.equal(restarted.engine.getSnapshot().pendingCount, 0);
-    t.mock.timers.tick(1);
-    restarted.observe(page, 'Chrome');
-    assert.equal(restarted.engine.getSnapshot().pendingCount, 1);
-  }
-});
-
-test('guard /api/page: assignment alone never proves an SSE dispatch; settlement reads the exact deadline', async t => {
-  const start = new Date(2026, 5, 7, 12).getTime();
-  t.mock.timers.enable({ apis: ['Date'], now: start });
-  const guard = readFileSync(new URL('./guard.mjs', import.meta.url), 'utf8');
-  const section = (a, b) => {
-    const at = guard.indexOf(a);
-    const end = guard.indexOf(b, at);
-    assert.ok(at >= 0 && end > at);
-    return guard.slice(at, end);
-  };
-  const code = [
-    section('function emitSystemPulse(', 'let lastUltradianPulseAt'),
-    section('function runAutoExperiment(', 'const COMPANION = createCompanionEngine('),
-    '(async () => {',
-    section("    if (url === '/api/page' && req.method === 'POST')", "    if (url === '/api/page/current')"),
-    '})().then(() => ({ engine: EVOLUTION, observe: observeBrowserEntertainment }))',
-  ].join('\n');
-  for (const example of ['none', 'disabled', 'budget', 'closed', 'throws', 'accepted', 'control', 'paused', 'pausedAtStart']) {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'studyguard-page-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const calls = [];
-    const messages = [];
-    const logErrors = [];
-    const receivers = new Set();
-    if (example !== 'none') receivers.add({
-      writableEnded: example === 'closed',
-      write(value) {
-        if (example === 'throws') throw new Error('simulated disconnect');
-        messages.push(value);
-        return false; // accepted by Node's stream, even with backpressure
-      },
-    });
-    const proactive = createProactiveEngine({
-      dataDir: dir,
-      attentionGuard: () => example === 'budget' ? { veto: 'hourly_limit' } : null,
-    });
-    let paused = example === 'pausedAtStart';
-    const page = { tier: 'entertain', visible: true, browser: 'msedge', fresh: true, ageSec: 0 };
-    const { engine, observe } = await runInNewContext(code, {
-      norm: name => name.toLowerCase(),
-      Date, DATA_DIR: dir, GROWTH: null, INTERVAL: 4000,
-      createEvolutionEngine: options => createEvolutionEngine({ ...options, rng: () => example === 'control' ? 0.1 : 0.8 }),
-      readPauseUntil: () => paused ? start + 700000 : 0,
-      VALIDT: { studySecAt(end, from, gap) {
-        calls.push([end, from, gap]);
-        return end === start ? 0 : 240;
-      }, studyObservationAt(end, from, gap) {
-        calls.push([end, from, gap]);
-        return { kind: 'exact', seconds: end === start + 600000 ? 179 : 240, throughMs: end };
-      } },
-      AI_AUTOPILOT: { getCache: () => ({}) }, SYS: { enabled: example !== 'disabled' },
-      WATCH: null, PROACTIVE: proactive, SSE_CLIENTS: receivers,
-      url: '/api/page', req: { method: 'POST' }, cors: {}, res: { writeHead() {}, end() {} },
-      readBody: async () => ({}), handlePage: async () => page,
-      recordAttentionTier() {}, log: (...args) => logErrors.push(args),
-    });
-    assert.equal(engine.getSnapshot().pendingCount, 0);
-    assert.deepEqual(messages, []);
-    observe(page, 'Chrome');
-    assert.equal(engine.getSnapshot().pendingCount, 0);
-    observe(page, 'MsEdge');
-    const read = () => JSON.parse(readFileSync(path.join(dir, 'evolution-state.json'), 'utf8'));
-    if (example === 'pausedAtStart') {
-      assert.equal(calls.length, 0);
-      assert.deepEqual(messages, []);
-      assert.deepEqual(logErrors, []);
-      assert.equal(engine.getSnapshot().pendingCount, 0);
-      continue;
-    }
-    const ep = read().pendingEpisodes[0];
-    assert.deepEqual(logErrors, [], example);
-    const accepted = example === 'accepted' || example === 'paused';
-    assert.equal(messages.length, Number(accepted), example);
-    if (example === 'control') assert.equal(ep.isControl, true);
-    else {
-      assert.equal(ep.delivery.delivered, accepted, example);
-      assert.equal(ep.delivery.reason, accepted ? 'dispatch_accepted' :
-        example === 'none' ? 'no_receiver' :
-        ['closed', 'throws'].includes(example) ? 'dispatch_failed' : 'attention_veto');
-    }
-    paused = example === 'paused';
-    engine.settlePendingEpisodes(start + 645000);
-    if (example === 'paused') {
-      assert.deepEqual(calls, [[start, start, 9000]]);
-      const audit = read().settledEpisodes[0];
-      assert.equal(audit.windowStatus, 'unavailable');
-      assert.equal(audit.delivery.delivered, true);
-      assert.equal(audit.reward, null);
-      assert.equal(audit.trained, false);
-      continue;
-    }
-    assert.deepEqual(calls, [[start, start, 9000], [start + 600000, start, 9000]]);
-    const outcome = read().settledEpisodes[0];
-    assert.equal(outcome.gainedSec, 179);
-    assert.equal(outcome.reward, 0);
-    assert.equal(outcome.trained, accepted || example === 'control', example);
-    if (example === 'budget') assert.equal(engine.getSnapshot().lastTrainingBlocker, '提醒被打扰限制拦截');
-    if (example === 'none') assert.equal(engine.getSnapshot().lastTrainingBlocker, '没有在线接收端');
-  }
-});
-
-test('主动提醒采纳动作路由覆盖全部脉冲类型并拒绝非法输入', () => {
+test('提醒点击动作路由覆盖脉冲类型并拒绝非法输入', () => {
   const source = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');
-  const start = source.indexOf('function resolveProactivePulseAction(');
-  const end = source.indexOf('async function executeProactivePulseAction(');
-  assert.ok(start > 0 && end > start, 'resolveProactivePulseAction should exist in host3-app.js');
-  const resolveAction = runInNewContext(`${source.slice(start, end)}; resolveProactivePulseAction`, {});
+  const start = source.indexOf('function resolvePulseAction(');
+  const end = source.indexOf('async function executePulseAction(');
+  assert.ok(start > 0 && end > start, 'resolvePulseAction should exist in host3-app.js');
+  const resolveAction = runInNewContext(`${source.slice(start, end)}; resolvePulseAction`, {});
 
   assert.throws(() => resolveAction(null, {}), { name: 'TypeError', message: /non-null object/ });
   assert.throws(() => resolveAction('bad', {}), { name: 'TypeError', message: /non-null object/ });
 
-  assert.equal(resolveAction({ kind: 'relapse_warning', message: '建议：立即生理叹息 60s', meta: { countermeasure: { action: 'breathing_reset', label: '立即生理叹息 60s' } } }, {}).type, 'breathing_reset');
-  assert.equal(resolveAction({ kind: 'relapse_warning', message: '心魔预警', meta: { countermeasure: { action: 'protocol_shield', label: '启动护盾' } } }, {}).type, 'relapse_countermeasure');
+  assert.equal(resolveAction({ kind: 'relapse_warning', message: '建议：立即生理叹息 60s' }, {}).type, 'breathing_reset');
   assert.equal(resolveAction({ kind: 'ultradian_rest', message: '离屏休息' }, {}).type, 'breathing_reset');
   assert.equal(resolveAction({ kind: 'cognitive_overload', message: '认知过载' }, {}).type, 'breathing_reset');
   assert.equal(resolveAction({ kind: 'camera_care', message: '护眼提醒' }, {}).type, 'breathing_reset');
-  assert.equal(resolveAction({ kind: 'desk_return', message: '回到工位', meta: { resumeCard: { title: '微积分' } } }, {}).type, 'desk_return');
-  assert.equal(resolveAction({ kind: 'morning_awaken', message: '晨间觉醒' }, {}).type, 'next_best_action');
   assert.equal(resolveAction({ kind: 'auto_encounter', message: '今日奇遇' }, { hiddenQuest: { accepted: false } }).type, 'accept_hidden_quest');
   assert.equal(resolveAction({ kind: 'auto_encounter', message: '今日奇遇' }, { hiddenQuest: { accepted: true } }).type, 'tasks');
   assert.equal(resolveAction({ kind: 'streak_guard', message: '护签提醒' }, {}).type, 'tasks');
   assert.equal(resolveAction({ kind: 'passive_study', message: '萃取笔记' }, {}).type, 'kb');
-  assert.equal(resolveAction({ kind: 'ai_autodraft', message: '草拟知识卡' }, {}).type, 'hub');
   assert.deepEqual(
     { type: resolveAction({ kind: 'auto_chronicle', message: '编年史' }, {}).type, section: resolveAction({ kind: 'auto_chronicle', message: '编年史' }, {}).section },
-    { type: 'growth', section: 'history' }
-  );
-  assert.deepEqual(
-    { type: resolveAction({ kind: 'system_evolve', message: '进化' }, {}).type, section: resolveAction({ kind: 'system_evolve', message: '进化' }, {}).section },
-    { type: 'growth', section: 'lab' }
-  );
-  assert.deepEqual(
-    { type: resolveAction({ kind: 'learning_feedback', message: '方向反馈' }, {}).type, section: resolveAction({ kind: 'learning_feedback', message: '方向反馈' }, {}).section },
-    { type: 'growth', section: 'plan' }
-  );
-  assert.deepEqual(
-    { type: resolveAction({ kind: 'auto_protocol', message: '铸造契约' }, {}).type, section: resolveAction({ kind: 'auto_protocol', message: '铸造契约' }, {}).section },
-    { type: 'growth', section: 'rhythm' }
+    { type: 'growth', section: 'history' },
   );
   assert.equal(resolveAction({ kind: 'remote_pause', message: '暂停托管' }, {}).type, 'autopilot');
   assert.equal(resolveAction({ kind: 'custom_nudge', message: '建议立即生理叹息 60s' }, {}).type, 'breathing_reset');
-  assert.equal(resolveAction({ kind: 'unknown_kind', message: '其他提示' }, {}).type, 'proactive_modal');
+  assert.equal(resolveAction({ kind: 'unknown_kind', message: '其他提示' }, {}).type, 'tasks');
 });
 
 test('副脑光球统一状态机：优先级一致、跨窗信号租约过期、全页面共享样式并拒绝非法输入', () => {
@@ -784,13 +593,12 @@ test('副脑光球统一状态机：优先级一致、跨窗信号租约过期�
   }
 });
 
-test('审计回归契约：日志不递归、本机 Host 校验、手机路由全转发、弹窗遮罩安全结束与扩展跨站隔离', async () => {
+test('审计回归契约：日志不递归、本机 Host 校验、凭据解密、弹窗遮罩安全结束与扩展跨站隔离', async () => {
   const guardSrc = readFileSync(new URL('./guard.mjs', import.meta.url), 'utf8');
   const logBody = guardSrc.slice(guardSrc.indexOf('function log('), guardSrc.indexOf('function quotaAudit('));
   assert.doesNotMatch(logBody, /catch\s*\([^)]*\)\s*\{[^}]*\blog\(/);
   assert.match(guardSrc, /forbidden_host/);
-  assert.match(guardSrc, /url\.startsWith\('\/api\/mobile\/'\)/);
-  assert.match(guardSrc, /SECRET_STORE\.decryptString\(rawTok\)/);
+  assert.match(guardSrc, /createSecretStore/);
   assert.match(guardSrc, /function setPass\(pwd\)[\s\S]*?hashPasswordSalted\(pwd\)/);
 
   const host3App = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');

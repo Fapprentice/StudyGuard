@@ -56,30 +56,21 @@ import {
 import { ensureToken, tokenOk, originOk, resolveListenHost, audit, scrub, manifest as agentManifest, runTool as agentRunTool, readAudit, profileOf, PROFILE_KEYS, PROFILES } from './agent.mjs';
 // 系统人格层：决定「该不该开口、开口说什么」。只产出文字，不产生动作
 import { decide as brainDecide, DEFAULT_BRAIN, PERSONAS, PERSONA_KEYS, looksLikeReport, modelCfgOf } from './brain.mjs';
-// 手机用量同步：云端只传累计秒数，本机负责分类与扣池
-import { createMobileSync, MOBILE_DEFAULT } from './mobile.mjs';
 import { createLocalAiRuntime } from './local-ai-runtime.mjs';
-import { createMdnsAdvertiser } from './mdns-advertiser.mjs';
 // 手表健康快照：只做证据留存，不参与扣费
 import { createWatchSync, WATCH_DEFAULT } from './watch.mjs';
 // 通用即插即用设备感知总线与多传感器融合引擎
 import { createSensorBus } from './sensor-bus.mjs';
-// 内置米家设备直连模块（支持官方扫码授权 + 领普 ES3BB 毫米波存在/光照自动接入）
-import { createMijiaRadarBridge } from './mijia-radar.mjs';
 // Obsidian 原生双向知识库桥接（单卡双链落盘 + 笔记自动吸收 + 实时监听）
 import { createObsidianBridge } from './obsidian-bridge.mjs';
 // 统一子系统健康诊断、DPAPI 凭据加密存储与外部集成路由模块
 import { createHealthMonitor } from './health-monitor.mjs';
 import { createSecretStore } from './secret-store.mjs';
-import { growthH1LanHttp } from './growth-h1-lan-route.mjs';
-import { growthContinuationHttp } from './growth-continuation-route.mjs';
-import { taskHttpController } from './shared-tasks-route.mjs';
-import { handleIntegrationRoutes, isAllowedLanRequest } from './routes-integration.mjs';
-import { createBehaviorArchive, dailyGuidance } from './behavior-archive.mjs';
+import { handleIntegrationRoutes } from './routes-integration.mjs';
 import { readJsonBody, sendJson } from './http-utils.mjs';
 import { handleGrowthRoutes, finalizeSettledSession, suggestPostSessionAction } from './routes-growth.mjs';
 import { createCloudChat, CloudInputError } from './cloud-chat.mjs';
-import { canRoute, createAiDispatcher, createJournal, createMeter } from './ai-router.mjs';
+import { createAiDispatcher, createJournal, createMeter } from './ai-router.mjs';
 import { createLocalCliAgents, CliAgentInputError } from './local-cli-agents.mjs';
 import { createPendingActionStore } from './copilot-actions.mjs';
 import { handleCopilotRoutes } from './routes-copilot.mjs';
@@ -90,29 +81,12 @@ import { cliArgs } from './guard-cli.mjs';
 import { classify, groupApps, evaluateStudyContext } from './guard-app-classifier.mjs';
 import { launchDetachedProcess } from './process-launch.mjs';
 import { buildFullObsidianContext, generateEmbedding, postOpenAiChat } from './local-ai.mjs';
-import { createAiAutopilot } from './ai-autopilot.mjs';
-import { createEvolutionEngine } from './evolution-engine.mjs';
-import { createEvalEngine } from './eval-engine.mjs';
-import { createLearningPath } from './learning-path.mjs';
 import { gradeFeynmanOffline } from './causal-insights.mjs';
-// StudyGuard 3.0 个人成长核心：宿主档案 + 多维属性 + 三类任务流
+// StudyGuard 个人成长核心：宿主档案 + 多维属性 + 三类任务流
 import { createGrowthEngine, isSubstantiveNote, deviceTask, readyForAutoFocus } from './growth.mjs';
-// StudyGuard 4.0 原生 SQLite WAL 事务状态库（FTS5 + Embedding 缓存）
+// 原生 SQLite WAL 事务状态库（FTS5 + Embedding 缓存）
 import { openStateDb } from './state-db.mjs';
-// StudyGuard 4.0 主动智能决策引擎（可打断性门控 + 隐式反馈闭环 + Sleep-Time 记忆整合 + 跨端联合推理）
-import { createProactiveEngine } from './proactive-engine.mjs';
-import { decisionShadow, saveDecisionFeedback, decisionReceipts, decisionQueue, verifiedTimerStart, startQueuedTimer, decisionSettings, updateDecisionSettings } from './decision-coordinator.mjs';
-import { createStrengthFrontierStore } from './strength-frontier.mjs';
-import { createMemoryStore, temporalMemoryAction } from './memory-store.mjs';
-import { createTutorPractice } from './tutor-practice.mjs';
-import { compareFsrs7 } from './fsrs7-shadow.mjs';
-import { knowledgeAction, readKnowledgeReceipts } from './knowledge-tracking.mjs';
-import { twinAction } from './twin-simulation.mjs';
-import { multimodalAction, multimodalPreview } from './multimodal-context.mjs';
-import { personalStateAction } from './personal-state.mjs';
-import { decisionReview, watchAvailability, readAttentionPolicy, updateAttentionPolicy, attentionBudget, attentionVeto, recordDailyEmission } from './decision-coordinator.mjs';
-import { createProjectStore } from './projects.mjs';
-import { createCompanionEngine } from './companion-engine.mjs';
+import { createMemoryStore } from './memory-store.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -162,9 +136,6 @@ const AI_DISPATCH = createAiDispatcher({
   isForbidden: (text) => (typeof MEMORY_STORE !== 'undefined' && MEMORY_STORE ? MEMORY_STORE.isTopicForbidden(text) : false),
   log: (...a) => log(...a),
 });
-const growthLan = growthH1LanHttp({dataDir: DATA_DIR,secrets: SECRET_STORE});
-const growthH1 = growthContinuationHttp({dataDir: DATA_DIR,secrets: SECRET_STORE});
-const sharedTasksHttp = taskHttpController({dataDir: DATA_DIR,secrets: SECRET_STORE});
 
 function isRawSecretKey(v) {
   const s = String(v || '').trim();
@@ -208,28 +179,6 @@ if (cfg.task?.autoDispatch && Object.prototype.hasOwnProperty.call(cfg.task.auto
   catch (e) { console.warn('[config] 无法移除已停用的 task.autoDispatch.context：' + e.message); }
 }
 
-// 旧配置没有 mobile 段：补默认值，避免手机分类全部落回娱乐 ×1
-if (!cfg.mobile || typeof cfg.mobile !== 'object') {
-  cfg.mobile = structuredClone(MOBILE_DEFAULT);
-  try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch (e) { console.warn('[mobile] 写入默认配置失败：' + e.message); }
-} else {
-  const m = cfg.mobile;
-  const merged = {
-    ...structuredClone(MOBILE_DEFAULT),
-    ...m,
-    categories: {
-      ...structuredClone(MOBILE_DEFAULT.categories),
-      ...(m.categories || {}),
-      multipliers: { ...MOBILE_DEFAULT.categories.multipliers, ...((m.categories || {}).multipliers || {}) },
-      overrides: { ...((m.categories || {}).overrides || {}) },
-      rules: Array.isArray((m.categories || {}).rules) ? m.categories.rules : MOBILE_DEFAULT.categories.rules,
-    },
-  };
-  if (JSON.stringify(merged) !== JSON.stringify(m)) {
-    cfg.mobile = merged;
-    try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-  }
-}
 // 旧配置没有 watch 段：补默认值
 if (!cfg.watch || typeof cfg.watch !== 'object') {
   cfg.watch = structuredClone(WATCH_DEFAULT);
@@ -541,120 +490,9 @@ const GROWTH = createGrowthEngine({
   log: (...a) => log(...a),
   stateDb: STATE_DB,
 });
-const TUTOR = createTutorPractice();
-const PROACTIVE = createProactiveEngine({
-  attentionGuard: pulseAttentionGuard,
-  dataDir: DATA_DIR,
-  stateDb: STATE_DB,
-  log: (...a) => log(...a),
-});
-const STRENGTH_FRONTIER = createStrengthFrontierStore({
-  dataDir: DATA_DIR,
-  ttlDays: 30,
-  aiCall: async (prompt, { cloudConsent = false } = {}) => {
-    const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-    const frontierMsgs = [
-      {
-        role: 'system',
-        content: '你是面向全年龄用户的时代前沿发展顾问。请严格返回 JSON 对象，不要包含额外解释。',
-      },
-      { role: 'user', content: prompt },
-    ];
-    if (canRoute(cloudChat.status(), 'modules') || CLI_AGENTS.canRoute(CLI_AGENTS.status(), 'modules')) {
-      const t0 = Date.now();
-      try {
-        const out = await AI_DISPATCH.dispatch(frontierMsgs, {
-          scope: 'modules',
-          deep: true,
-          localCfg: mcfg,
-          localOpts: { maxTokens: 900, temperature: 0.4, timeoutMs: Math.max(45000, Number(mcfg?.timeoutMs) || 45000), priority: 'interactive' },
-          useChatText: true,
-          textForPolicy: prompt,
-        });
-        if (typeof EVAL_ENGINE !== 'undefined') {
-          try {
-            EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: out.model, local: out.local, latencyMs: Date.now() - t0, ok: true });
-          } catch (evalErr) {
-            log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
-          }
-        }
-        return out && typeof out.text === 'string' ? out.text : '';
-      } catch (err) {
-        if (typeof EVAL_ENGINE !== 'undefined') {
-          try {
-            EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: cloudChat.status().model || mcfg?.model || '', local: false, latencyMs: Date.now() - t0, ok: false });
-          } catch (evalErr) {
-            log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
-          }
-        }
-        throw err;
-      }
-    }
-    if (!mcfg || !mcfg.baseUrl || !mcfg.model) {
-      return null;
-    }
-    const isLocal = isLocalModelConfig(mcfg);
-    if (!isLocal && !mcfg.apiKey && mcfg.protocol !== 'ollama') {
-      return null;
-    }
-    if (!isLocal && !cloudConsent) {
-      const err = new Error('当前配置为非本机模型端点，刷新前沿方向可能发送近期成果标题至外部服务，请先明确授权（cloudConsent: true）或改用本地模型');
-      err.code = 'CLOUD_CONSENT_REQUIRED';
-      throw err;
-    }
-    const t0 = Date.now();
-    try {
-      const out = await chatText(mcfg, frontierMsgs, {
-        maxTokens: 900,
-        temperature: 0.4,
-        timeoutMs: Math.max(45000, Number(mcfg.timeoutMs) || 45000),
-        priority: 'interactive',
-      });
-      if (typeof EVAL_ENGINE !== 'undefined') {
-        try {
-          EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: (out && out.model) || mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: true });
-        } catch (evalErr) {
-          log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
-        }
-      }
-      return out && typeof out.text === 'string' ? out.text : '';
-    } catch (err) {
-      if (typeof EVAL_ENGINE !== 'undefined') {
-        try {
-          EVAL_ENGINE.recordInferenceLatency({ route: '/api/growth/strength-frontier/refresh', model: mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: false });
-        } catch (evalErr) {
-          log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
-        }
-      }
-      throw err;
-    }
-  },
-});
-const LEARNING_PATH = createLearningPath(DATA_DIR);
 const MEMORY_STORE = createMemoryStore({ dataDir: DATA_DIR, stateDb: STATE_DB });
-const ARCHIVE = createBehaviorArchive(STATE_DB, DATA_DIR);
-const PROJECTS = createProjectStore({ dataDir: DATA_DIR, stateDb: STATE_DB });
 
 let ACTIVE_UI_PORT = 39100;
-let mobileFocusLease = null;
-function setMobileFocusLease({ title = '', projectId = '', durationMin = 10, nowMs = Date.now() }) {
-  if (!Number.isFinite(nowMs) || !Number.isInteger(durationMin) || durationMin < 1 || durationMin > 120) {
-    throw new TypeError('invalid mobile focus lease');
-  }
-  mobileFocusLease = {
-    title: String(title || '随身专注').slice(0, 80),
-    projectId: String(projectId || ''),
-    untilMs: nowMs + durationMin * 60_000,
-  };
-}
-function activeMobileFocus(nowMs = Date.now()) {
-  if (!mobileFocusLease) return null;
-  if (nowMs >= mobileFocusLease.untilMs) {
-    mobileFocusLease = null;
-    return null;
-  }
-  return mobileFocusLease;
-}
 function detectBestLanIp() {
   try {
     const nets = os.networkInterfaces();
@@ -689,77 +527,29 @@ function buildExtraQuotaPayload() {
     });
     const now = Date.now();
     const auto = dash.profile.rules.autopilot !== false;
-    const task = deviceTask({ ...dash.quests, activeSession: dash.activeSession },
-      PROJECTS.getActiveResumeContext(), auto ? studyPage : null, now);
-    const { quiet, paused, focused } = decisionContext(now, { activeSession: task.activeSession, attentionCoherence });
-    const allowNudge = auto && !quiet && !paused && !focused && !activeMobileFocus(now) && PROACTIVE.getQuietStats().restDayDate !== todayStr();
-    const events = ((dash.quests && dash.quests.events) || []).slice(0, 4).map((e) => ({
-      id: e.id,
-      title: e.title,
-      desc: e.desc || '',
-      rewardMin: e.rewardMin || 0,
-      rewardExp: e.rewardExp || 0,
-      status: e.status || 'active',
-    }));
-    const daily = ((dash.quests && dash.quests.daily) || []).slice(0, 6).map((d) => ({
-      id: d.id,
-      title: d.title,
-      rewardMin: d.rewardMin || 0,
-      rewardExp: d.rewardExp || 0,
-      status: d.status || 'active',
-    }));
-    const attrs = ((dash.profile && dash.profile.attributes) || []).slice(0, 6).map((a) => ({
-      id: a.id,
-      name: a.name,
-      icon: a.icon || '◆',
-      level: a.level || 1,
-      pct: a.pct || 0,
-    }));
+    const task = deviceTask({ ...dash.quests, activeSession: dash.activeSession }, null, auto ? studyPage : null, now);
     return {
       hostName: (dash.profile && dash.profile.hostName) || '宿主',
       hostLevel: dash.hostLevel || 1,
-      pcLanUrl: `http://${detectBestLanIp()}:${ACTIVE_UI_PORT || 39100}`,
-      pcToken: AGENT.token || '',
       coins: dash.coins || 0,
-      archetype: dash.archetype ? { name: dash.archetype.name, tShapeIndex: dash.archetype.tShapeIndex } : null,
-      dopamineBaseline: dash.dopamineBaseline ? {
-        score: dash.dopamineBaseline.score,
-        label: dash.dopamineBaseline.label,
-        insufficientData: dash.dopamineBaseline.insufficientData,
-        calibrationNote: dash.dopamineBaseline.calibrationNote,
-      } : null,
-      relapseRadar: dash.relapseRadar ? { hazardScore: dash.relapseRadar.hazardScore, level: dash.relapseRadar.level, label: dash.relapseRadar.label } : null,
-      attributes: attrs,
       nextQuestTitle: task.title,
       activeSession: task.activeSession,
-      nudgeUntilMs: allowNudge ? now + 5 * 60_000 : 0,
-      flowChannel: dash.flowChannel ? {
-        zone: dash.flowChannel.zone,
-        label: dash.flowChannel.label,
-        recommendedMin: !task.projectId && !task.activeSession && dash.focusPlan ? dash.focusPlan.durationMin : dash.flowChannel.recommendedMin,
-      } : null,
-      chronobiology: dash.chronobiology ? {
-        currentSlotLabel: dash.chronobiology.currentSlotLabel,
-        goldenSlotLabel: dash.chronobiology.goldenSlot ? dash.chronobiology.goldenSlot.label : '',
-        ultradianAlert: !!dash.chronobiology.ultradianAlert,
-        continuousFocusMin: dash.chronobiology.continuousFocusMin || 0,
-      } : null,
-      readiness: dash.readiness ? {
-        score: dash.readiness.score,
-        tier: dash.readiness.tier,
-        label: dash.readiness.label,
-      } : null,
-      events,
-      daily,
     };
   } catch (e) {
-    if (typeof HEALTH !== 'undefined') HEALTH.recordError('mobile', e, '手机 Relay 同步');
-    log('MOBILE-EXTRA-ERR', '', e && e.message ? e.message : String(e));
+    if (typeof HEALTH !== 'undefined') HEALTH.recordError('watch', e, '手表额度快照');
+    log('WATCH-EXTRA-ERR', '', e && e.message ? e.message : String(e));
     return {};
   }
 }
 
-// 实时系统脉冲（SSE）：跨端事件（如浏览器契约践行、任务结算、试炼通关）毫秒级直推桌面 HUD
+function publishWatchQuota() {
+  return WATCH.publishQuota(QUOTA2, buildExtraQuotaPayload).catch((error) => {
+    if (typeof HEALTH !== 'undefined') HEALTH.recordError('watch', error, '手表额度发布');
+    log('WATCH-QUOTA', '', error && error.message ? error.message : String(error));
+  });
+}
+
+// 实时系统脉冲（SSE）：跨端事件与本地专注会话变化毫秒级直推桌面与悬浮窗 HUD
 const SSE_CLIENTS = new Set();
 const MAX_SSE_CLIENTS = 20;
 setInterval(() => {
@@ -769,49 +559,23 @@ setInterval(() => {
   }
 }, 25_000).unref();
 function emitSystemPulse(kind, message, meta = {}) {
-  const reminder = ['morning_awaken', 'deadline_warning', 'auto_rescue', 'ultradian_rest',
-    'streak_guard', 'relapse_warning', 'offdesk_phone_trap', 'cognitive_overload',
-    'desk_return', 'camera_care', 'evolution_nudge'].includes(kind) && !meta.userInitiated;
-  let activeSession = null;
-  let unavailable = false;
-  if (GROWTH && typeof GROWTH.loadQuests === 'function') {
-    if (reminder) {
-      try {
-        // loadQuests can initialize a missing file or repair invalid data.
-        // Admission must never turn corruption into evidence of availability.
-        const quests = readJson(path.join(DATA_DIR, 'quests.json'), { main: [] }, true);
-        activeSession = quests.activeSession || null;
-        unavailable = !Array.isArray(quests.main);
-      } catch { unavailable = true; }
-    } else activeSession = GROWTH.loadQuests().activeSession || null;
+  if (!SSE_CLIENTS.size) return { ok: true, delivered: false, dispatchAccepted: false, reason: 'no_receiver' };
+  const payload = 'event: pulse\ndata: ' + JSON.stringify({
+    pulseId: `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    kind,
+    message,
+    meta,
+    ts: Date.now(),
+  }) + '\n\n';
+  let accepted = false;
+  for (const client of SSE_CLIENTS) {
+    if (client.destroyed || client.writableEnded || client.closed || client.writable === false) {
+      SSE_CLIENTS.delete(client);
+      continue;
+    }
+    try { client.write(payload); accepted = true; } catch { SSE_CLIENTS.delete(client); }
   }
-  const result = PROACTIVE.gatePulse(kind, message, meta, {
-    reminder, unavailable,
-    disabled: kind === 'evolution_nudge' && (SYS.enabled === false || SYS.notify?.enabled === false),
-    hasReceiver: SSE_CLIENTS.size > 0,
-    attentionCoherence: typeof getAttentionCoherence === 'function' ? getAttentionCoherence() : null,
-    vitalState: WATCH && typeof WATCH.status === 'function' ? WATCH.status().hostVitalState : null,
-    activeSession,
-    dispatch(gate) {
-      if (!SSE_CLIENTS.size) return 'no_receiver';
-      const payload = 'event: pulse\ndata: ' + JSON.stringify({
-        pulseId: gate.pulseId || '', kind, message, meta,
-        interruptibility: gate.interruptibility || null, ts: Date.now(),
-      }) + '\n\n';
-      let accepted = false;
-      for (const client of SSE_CLIENTS) {
-        if (client.destroyed || client.writableEnded || client.closed || client.writable === false) {
-          SSE_CLIENTS.delete(client);
-          continue;
-        }
-        // Node write(false) still accepted the event into its outgoing buffer.
-        try { client.write(payload); accepted = true; } catch { SSE_CLIENTS.delete(client); }
-      }
-      return accepted;
-    },
-  });
-  if (result.dispatchAccepted && result.countable) recordDailyEmission(STATE_DB, process.env);
-  return result;
+  return { ok: true, delivered: accepted, dispatchAccepted: accepted, reason: accepted ? 'sent' : 'no_receiver' };
 }
 
 // 全自动无感托管循环（每 60 秒静默巡检）：
@@ -864,8 +628,7 @@ function getAutopilotProgress(dash) {
   const remainingMin = Math.max(1, Math.ceil((blockSec - (deltaSec % blockSec)) / 60));
   const progressPct = Math.min(99, Math.round(((deltaSec % blockSec) / blockSec) * 100));
   const context = decisionContext(Date.now(), { activeSession: dash.activeSession, attentionCoherence: dash.attentionCoherence });
-  const reviewAllowed = enabled && !context.quiet && !context.paused && !context.focused &&
-    PROACTIVE.getQuietStats().restDayDate !== today;
+  const reviewAllowed = enabled && !context.quiet && !context.paused && !context.focused;
   return { enabled, blockMin, validSec, progressPct, remainingMin, reviewAllowed };
 }
 setInterval(() => {
@@ -914,7 +677,7 @@ setInterval(() => {
           const dueAt = a && (a.nextRecallAt || a.nextReviewAt);
           return Boolean(a && a.status === 'verified' && dueAt && Date.parse(dueAt) <= nowMs);
         }).length;
-        const nextTask = deviceTask(afterQuests, PROJECTS.getActiveResumeContext(), autopilotOn ? studyPage : null, nowMs);
+        const nextTask = deviceTask(afterQuests, null, autopilotOn ? studyPage : null, nowMs);
         const nextSuggestion = suggestPostSessionAction({
           continuousFocusMin: Number((dash.chronobiology && dash.chronobiology.continuousFocusMin) || 0),
           ultradianAlert: !!(dash.chronobiology && dash.chronobiology.ultradianAlert),
@@ -923,23 +686,14 @@ setInterval(() => {
           nextTaskTitle: nextTask.nextConcreteStep || nextTask.title || '',
         });
         finalizeSettledSession(expRes, {
-          log, LEARNING_PATH,
-          PROJECTS,
-          EVAL_ENGINE,
+          log,
           QUOTA2,
-          MOBILE,
+          WATCH,
           quotaAudit,
           emitSystemPulse,
           nextSuggestion,
         });
       }
-    }
-    // 0.6) 4.2/5.0 延迟真实成长复核与高阶成果自动沉淀能力记忆
-    if (EVOLUTION && typeof EVOLUTION.settleDelayedGrowthEvaluations === 'function') {
-      EVOLUTION.settleDelayedGrowthEvaluations({ nowMs: now.getTime() });
-    }
-    if (COMPANION && typeof COMPANION.syncEvidenceToMemory === 'function') {
-      COMPANION.syncEvidenceToMemory();
     }
 
     // 1) 无感深度学习自动结算（每满一轮推荐心流时长自动入账，自动叠加实时共鸣增益）
@@ -960,7 +714,7 @@ setInterval(() => {
           });
           if (creditedMin > 0) quotaAudit('earn_quest', creditedMin, `无感托管自动结算第 ${autoRes.blockIndex} 轮`, { eventId: autoRes.eventId });
         }
-        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
+        publishWatchQuota();
         emitSystemPulse(
           'ambient_settle',
           `✦ 无感结算第 ${autoRes.blockIndex} 轮（实测 ${autoRes.blockMin} 分）：+${autoRes.rewardExp} EXP · +${creditedMin} 分预算 · +${autoRes.rewardCoins || 0} 成长币`,
@@ -984,7 +738,7 @@ setInterval(() => {
             const got = QUOTA2.addEarned(gr.rewardMin, { eventId: gr.eventId, source: 'git_commit', meta: { hash } });
             if (got > 0) quotaAudit('earn_quest', got, `Git 提交自动结算：${message || hash.slice(0, 7)}`, { eventId: gr.eventId });
           }
-          MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
+          publishWatchQuota();
           emitSystemPulse('git_commit', `✦ 检测到真实代码提交「${String(message || '').slice(0, 26)}」· +${gr.rewardExp} EXP / +${gr.rewardMin} 分 / +${gr.rewardCoins || 0} 币`, { priority: 'high' });
         }
       });
@@ -1024,17 +778,14 @@ setInterval(() => {
           }
           emitSystemPulse('auto_daily', `✓ 自动点亮日常「${item.title}」：+${item.rewardExp} EXP`);
         }
-        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
+        publishWatchQuota();
       }
-      // 1.6) 通用设备网格多源融合 + 主动智能时间/睡眠/离屏/手机防刷/文件自动裁决 + 事前预警 + 卡顿降阻
+      // 1.6) 通用设备网格多源融合 + 主动智能时间/睡眠/离屏/文件自动裁决 + 事前预警 + 卡顿降阻
       const camFresh = CAMERA_STATE.enabled && (Date.now() - CAMERA_STATE.updatedAt < 30_000);
       const qNow = QUOTA2.summary() || {};
-      const curMobSec = Number(qNow.usedMobileSec) || 0;
-      const mobileRecentSec = (lastMobSecCheck >= 0 && curMobSec > lastMobSecCheck) ? (curMobSec - lastMobSecCheck) : 0;
-      lastMobSecCheck = curMobSec;
       const pcIdleSecNow = (typeof lastIdleMs === 'number' && lastIdleMs > 0) ? Math.round(lastIdleMs / 1000) : 0;
 
-      // 将内置传感器（PC / 手表 / 手机）统一注入通用设备网格，与未来外接设备完全同权参与融合
+      // 将内置传感器（PC / 手表）统一注入通用设备网格
       SENSOR_BUS.ingest({
         deviceId: 'pc-os',
         deviceName: '本机桌面',
@@ -1066,20 +817,8 @@ setInterval(() => {
           });
         }
       }
-      if (mobileRecentSec > 0) {
-        SENSOR_BUS.ingest({
-          deviceId: 'phone-primary',
-          deviceName: '智能手机',
-          deviceType: 'phone',
-          capabilities: ['activity'],
-          ttlSec: 180,
-          confidence: 0.9,
-          signals: { entertainSec: mobileRecentSec },
-        });
-      }
 
       const fused = SENSOR_BUS.fuse();
-      // 若未来接入了智能戒指/睡眠垫等外接睡眠设备且置信度高于手表，自动合成兼容 watchLatest 结构供裁决引擎使用
       let effectiveWatchLatest = watchSt.latest;
       if (fused.sleep && fused.sleep.source !== 'watch-primary') {
         const wakeIso = fused.sleep.wakeMs ? new Date(fused.sleep.wakeMs).toISOString() : new Date().toISOString();
@@ -1107,7 +846,7 @@ setInterval(() => {
         watchLatest: effectiveWatchLatest,
         pcIdleSec: pcIdleSecNow,
         cameraAwaySec: fused.presence.present === false ? fused.presence.awaySec : (camFresh ? (Number(CAMERA_STATE.awaySec) || 0) : 0),
-        mobileRecentSec: Math.max(mobileRecentSec, fused.mobileEntertainSec || 0),
+        mobileRecentSec: 0,
         remainMin: qNow.remainMin,
       });
       if (adj && ((adj.passed && adj.passed.length) || (adj.failed && adj.failed.length) || (adj.warnings && adj.warnings.length) || (adj.rescues && adj.rescues.length))) {
@@ -1128,7 +867,7 @@ setInterval(() => {
         for (const item of adj.failed || []) {
           emitSystemPulse('auto_adjudicate_fail', `⏰ 「${item.title}」已自动判定超时失败：${item.reason}`, { priority: 'high' });
         }
-        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
+        publishWatchQuota();
       }
 
       // 1.7) 浏览器深度阅读自动萃取（同一学习页停留满 12 分钟自动沉淀入知识星图与 FSRS）+ 自动感知开干启动专注
@@ -1149,23 +888,21 @@ setInterval(() => {
             dwellMin: Math.round((nowMs - STUDY_PAGE_TRACK.firstSeenAt) / 60_000),
           });
           if (cap && cap.ok && !cap.duplicate) {
-            emitSystemPulse('passive_study', `📚 深度阅读自动萃取「${STUDY_PAGE_TRACK.title.slice(0, 24)}」入知识星图 · +${cap.rewardExp} EXP`);
+            emitSystemPulse('passive_study', `📚 深度阅读自动萃取「${STUDY_PAGE_TRACK.title.slice(0, 24)}」入知识库 · +${cap.rewardExp} EXP`);
           }
         }
       } else {
         STUDY_PAGE_TRACK.url = '';
       }
       const plan = dash.focusPlan;
-      if (plan && !dash.activeSession && !activeMobileFocus(nowMs) && dash.nextBestAction.action !== 'breathing_reset' &&
+      if (plan && !dash.activeSession && dash.nextBestAction.action !== 'breathing_reset' &&
           coh.switches30m === 0 && readyForAutoFocus(valid, nowMs) &&
-          PROACTIVE.getQuietStats().restDayDate !== today &&
-          (plan.basis !== 'only' || !PROJECTS.getActiveResumeContext()?.nextConcreteStep) &&
           VALIDT.studySecToday(INTERVAL + 5000) !== null) {
         const context = decisionContext(nowMs, { activeSession: null, reminder: true });
         if (!context.quiet && !context.paused && !context.focused) {
           const st = GROWTH.startSession(plan.questId, { validSec, durationMin: plan.durationMin, source: 'automatic' });
           if (st.ok) {
-            MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '自动专注同步'));
+            publishWatchQuota();
             emitSystemPulse('auto_focus', `已检测到 5 分钟有效学习，自动开始「${st.session.title}」${st.session.estMin} 分钟。`);
           } else if (st.error !== 'automatic_focus_blocked') throw new Error(st.error);
         }
@@ -1176,7 +913,7 @@ setInterval(() => {
     if (autopilotOn && (!dash.quests || !dash.quests.main || dash.quests.main.length === 0)) {
       const rep = GROWTH.autoReplenishMainQuest({ flowChannel: dash.flowChannel });
       if (rep && rep.created && rep.item) {
-        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
+        publishWatchQuota();
         emitSystemPulse('auto_quest', `✦ 系统已为你自动续接主线：「${rep.item.title}」`);
       }
     }
@@ -1186,7 +923,7 @@ setInterval(() => {
       lastAutoEncounterDate = today;
       const enc = GROWTH.rollEncounter({ vitalState: watchSt.hostVitalState });
       if (enc && enc.ok && !enc.alreadyTriggered && enc.event) {
-        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
+        publishWatchQuota();
         emitSystemPulse('auto_encounter', `✦ 今日限定奇遇已自动觉醒：「${enc.event.title}」`);
       }
     }
@@ -1198,20 +935,15 @@ setInterval(() => {
       if (todayArts.length > 0 && !alreadyHas) {
         lastAutoChronicleDate = today;
         const p = dash.profile || {};
-        const detail = `${p.hostName || '宿主'}今日共沉淀 ${todayArts.length} 条真实成长成果（代表：「${todayArts[0].questTitle}」），系统在「${(dash.flowChannel && dash.flowChannel.label) || '稳健通道'}」下自动封存本日纪要，秩序度 ${(dash.telemetry && dash.telemetry.orderIndex) || '--'}/100。`;
+        const detail = `${p.hostName || '宿主'}今日共沉淀 ${todayArts.length} 条真实成长成果（代表：「${todayArts[0].questTitle}」），系统在「${(dash.flowChannel && dash.flowChannel.label) || '稳健通道'}」下自动封存本日纪要。`;
         const ins = GROWTH.inscribeDailyChronicle({ title: `${today} 宿主修行纪要`, detail });
         if (ins && ins.ok) emitSystemPulse('auto_chronicle', `史官已自动封存「${today} 宿主修行纪要」`);
-        // 同步自动归档 Obsidian 兼容 Markdown 知识年鉴至本地 vault 目录 + 7 天滚动备份核心数据 + 每日自我进化评估
         try {
           const vaultDir = path.join(DATA_DIR, 'vault');
           mkdirSync(vaultDir, { recursive: true });
           const alm = GROWTH.exportMarkdownAlmanac();
           writeFileSync(path.join(vaultDir, alm.filename), alm.markdown, 'utf8');
           runRollingBackup(today);
-          const evo = GROWTH.evolveSystem({ force: false, vitalState: watchSt.hostVitalState, attentionCoherence: coh });
-          if (evo && evo.evolved) {
-            emitSystemPulse('system_evolve', `🧬 系统已完成自我进化（Gen ${evo.generation}）：${evo.entry.summary}`, { priority: 'high' });
-          }
         } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       }
     }
@@ -1229,53 +961,6 @@ setInterval(() => {
       lastStreakGuardDate = today;
       emitSystemPulse('streak_guard', `🛡️ ${dash.forecast.streakRisk.message}`, { priority: 'high' });
     }
-    // 5) JITAI 心魔雷达主动预警（风险 >= 68% 时提前提醒，45 分钟冷却）
-    if (dash.relapseRadar && dash.relapseRadar.level === 'critical' && nowMs - lastRelapsePulseAt >= 45 * 60_000) {
-      lastRelapsePulseAt = nowMs;
-      const cm = dash.relapseRadar.countermeasure;
-      emitSystemPulse(
-        'relapse_warning',
-        `⚠ 心魔雷达预警（风险 ${dash.relapseRadar.hazardScore}%）：${(dash.relapseRadar.triggers || []).join(' · ')}。建议：${cm ? cm.label : '先深呼吸 60 秒'}`,
-        { priority: 'high', hazardScore: dash.relapseRadar.hazardScore, countermeasure: cm || null }
-      );
-    }
-    // 6) 跨端联合状态迁移推理（雷达 + 手机 + 手表 + 桌面心流）与 Sleep-Time Compute 空闲期记忆整合
-    const mjSt = MIJIA && typeof MIJIA.status === 'function' ? MIJIA.status() : null;
-    const radarReading = mjSt && mjSt.lastReading ? mjSt.lastReading : null;
-    const radarPresent = radarReading && typeof radarReading.present === 'boolean' ? radarReading.present : null;
-    const radarAwayMin = radarReading && radarReading.present === false && radarReading.updatedAt
-      ? Math.max(0, (nowMs - Date.parse(radarReading.updatedAt)) / 60_000)
-      : 0;
-    const mStNow = MOBILE.status();
-    const mobileEntSec = Number((mStNow && mStNow.lastEntertainDeltaSec) || 0);
-    const watchStressHigh = !!(watchSt && watchSt.hostVitalState && watchSt.hostVitalState.level === 'high_stress');
-    const qNow = GROWTH.loadQuests();
-    const activeMainNow = (qNow.main || []).find((m) => m && m.status !== 'done') || (qNow.main || [])[0] || null;
-    const compositeTriggers = PROACTIVE.evaluateCompositeTransitions({
-      radarPresent,
-      radarAwayMin,
-      mobileEntertainDeltaSec: mobileEntSec,
-      watchStressHigh,
-      attentionCoherence: coh,
-      activeMain: activeMainNow,
-      artifacts: qNow.artifacts || [],
-      nowMs,
-    });
-    for (const tr of compositeTriggers) {
-      emitSystemPulse(tr.kind, tr.message, {
-        priority: tr.priority || 'high',
-        targetChannel: tr.targetChannel || 'desktop',
-        resumeCard: tr.resumeCard || null,
-        releasedDeferred: tr.releasedDeferred || null,
-      });
-    }
-    const lastConsolMs = Date.parse(PROACTIVE.snapshot().lastConsolidationAt || 0) || 0;
-    const idleSecNow = (typeof lastIdleMs === 'number' && lastIdleMs > 0) ? Math.round(lastIdleMs / 1000) : 0;
-    if (PROACTIVE.isSleepWindow({ idleSec: idleSecNow, hour: now.getHours(), activeSession: qNow.activeSession }) && (nowMs - lastConsolMs >= 12 * 3600_000)) {
-      const ledgerEvents = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(400) : [];
-      const lifeEvents = EVOLUTION && typeof EVOLUTION.getSnapshot === 'function' ? (EVOLUTION.getSnapshot().lifeContexts || []) : [];
-      PROACTIVE.consolidateSemanticMemory({ artifacts: qNow.artifacts || [], ledgerEvents, lifeEvents, nowMs });
-    }
     HEALTH.recordOk('autopilot', `有效学习 ${Math.round(validSec / 60)} 分 · 余量 ${(QUOTA2.summary() || {}).remainMin || 0} 分`, '成长无感巡检');
     HEALTH.recordOk('quota', `月度余量 ${(QUOTA2.summary() || {}).remainMin || 0} 分`, 'P0 账本守护');
     const wLast = watchSt && watchSt.lastSyncAt ? watchSt.lastSyncAt : '';
@@ -1287,19 +972,6 @@ setInterval(() => {
       if (vitalCode === 'unavailable') HEALTH.recordWarn('watch', vitalLabel, '智能手表体征');
       else HEALTH.recordOk('watch', vitalLabel, '智能手表体征');
     }
-    const mSt = MOBILE.status();
-    if (mSt && mSt.lastError) HEALTH.recordError('mobile', mSt.lastError, '手机 Relay 同步');
-    else if (mSt && mSt.lastSyncAt) HEALTH.recordOk('mobile', `上次同步 ${mSt.lastSyncAt.slice(11, 19)}`, '手机 Relay 同步');
-    if (EVOLUTION && typeof EVOLUTION.getSnapshot === 'function') {
-      const evSnap = EVOLUTION.getSnapshot();
-      HEALTH.recordOk('evolution', `已训练 ${evSnap.historyCount || 0} · 延迟复核 ${(evSnap.delayedEvaluations || []).length} · 技能 ${(evSnap.skills || []).length}`, '4.0 自主进化引擎');
-    }
-    if (AI_AUTOPILOT && typeof AI_AUTOPILOT.getCache === 'function') {
-      const apCache = AI_AUTOPILOT.getCache();
-      if (apCache && apCache.updatedAt) {
-        HEALTH.recordOk('aiAutopilot', `简报${apCache.briefing ? '已生成' : '待生成'} · 破冰${apCache.icebreaker ? '就绪' : '待生成'}`, 'AI 无感托管');
-      }
-    }
     if (SENSOR_BUS && typeof SENSOR_BUS.listDevices === 'function') {
       const meshNow = SENSOR_BUS.listDevices();
       HEALTH.recordOk('sensorBus', `在线 ${meshNow.online || 0}/${meshNow.total || 0} 台设备`, '通用感知总线');
@@ -1309,7 +981,6 @@ setInterval(() => {
     log('AUTOPILOT-ERR', '', e && e.message ? e.message : String(e));
   }
 }, 60_000).unref();
-let lastRelapsePulseAt = 0;
 
 // 本地隐私优先摄像头视觉遥测（纯内存 JSON，绝不保存或上传任何图像帧）
 const CAMERA_STATE = {
@@ -1320,52 +991,15 @@ const CAMERA_STATE = {
   postureHint: 'normal', // normal | too_close | dark_room
   updatedAt: 0,
 };
-let lastCameraCarePulseAt = 0;
-let lastMobSecCheck = -1;
 const STUDY_PAGE_TRACK = { url: '', title: '', tags: [], firstSeenAt: 0, captured: false };
 const HEALTH = createHealthMonitor();
 HEALTH.register('quota', 'P0 账本守护');
-HEALTH.register('mobile', '手机 Relay 同步');
 HEALTH.register('watch', '智能手表体征');
-HEALTH.register('mijia', '米家存在雷达');
 HEALTH.register('obsidian', 'Obsidian 双向库');
-HEALTH.register('aiAutopilot', 'AI 无感托管');
-HEALTH.register('evolution', '4.0 自主进化引擎');
 HEALTH.register('sensorBus', '通用感知总线');
 HEALTH.register('autopilot', '成长无感巡检');
 
 const SENSOR_BUS = createSensorBus({ dataDir: DATA_DIR });
-const MIJIA = createMijiaRadarBridge({
-  dataDir: DATA_DIR,
-  sensorBus: SENSOR_BUS,
-  secretStore: SECRET_STORE,
-  log,
-  onEvent: (kind, msg) => emitSystemPulse(kind, msg, { priority: 'high' }),
-});
-let lastMijiaSig = '';
-async function pollMijiaAndBroadcast(forceEmit = false) {
-  const r = await MIJIA.pollNow({ force: forceEmit }).catch((e) => {
-    HEALTH.recordError('mijia', e, '米家存在雷达');
-    return { ok: false, error: e.message || String(e) };
-  });
-  if (r && r.ok && r.reading) {
-    HEALTH.recordOk('mijia', `${r.reading.present ? '在座' : '离座'}${r.reading.lux != null ? ` · ${r.reading.lux}lx` : ''}`, '米家存在雷达');
-    const sig = `${r.reading.present}|${r.reading.lux}|${r.reading.awaySec}|${r.reading.battery}`;
-    if (forceEmit || sig !== lastMijiaSig) {
-      lastMijiaSig = sig;
-      emitSystemPulse('sensor_update', '', { mijia: r.reading });
-    }
-  } else if (r && !r.skipped && r.error) {
-    HEALTH.recordError('mijia', r.error, '米家存在雷达');
-  }
-  return r;
-}
-setInterval(() => {
-  pollMijiaAndBroadcast(false).catch((e) => HEALTH.recordError('mijia', e, '米家存在雷达'));
-}, 20_000).unref();
-setTimeout(() => {
-  pollMijiaAndBroadcast(true).catch((e) => HEALTH.recordError('mijia', e, '米家存在雷达'));
-}, 2500).unref();
 
 // Obsidian 原生双向知识库桥接（默认绑定 D:\work_S\Study\StudyGuard-CG，支持界面随时切换）
 const OBSIDIAN = createObsidianBridge({
@@ -1383,134 +1017,9 @@ const OBSIDIAN = createObsidianBridge({
 });
 OBSIDIAN.startWatcher();
 
-// StudyGuard 4.0 自主进化核心引擎（LLM+TS 策略自学习 + 生活事件记忆 + 客观 Reward 自动结算）
-function runAutoExperiment(trigger) {
-  try {
-    const readyAt = EVOLUTION.autoExperimentReadyAt();
-    if (readyAt !== null && Date.now() < readyAt) return;
-    const wSt = WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {};
-    const vitalState = (wSt.hostVitalState && (wSt.hostVitalState.code || wSt.hostVitalState.state)) || 'steady';
-    const pick = EVOLUTION.selectAction({ vitalState, trigger, recordEpisode: true, requireBaseline: true });
-    if (pick?.ok && pick.episodeId && !pick.isControl && pick.selected && pick.selected.id !== 'silent_observe') {
-      let reason = 'dispatch_failed';
-      try {
-        const ice = AI_AUTOPILOT.getCache().icebreaker;
-        const tip = pick.selected.id === 'icebreaker_2m' && ice && ice.microStep
-          ? `${ice.nudge} ▶ ${ice.microStep}`
-          : `${pick.selected.name}：${pick.selected.desc}`;
-        const result = emitSystemPulse('evolution_nudge', `🧬 自主策略触发 [${pick.contextKey}] · ${tip}`, { priority: 'low', episodeId: pick.episodeId });
-        reason = result.dispatchAccepted === true ? 'dispatch_accepted'
-          : ['no_receiver', 'dispatch_failed'].includes(result.reason) ? result.reason : 'attention_veto';
-      } finally {
-        EVOLUTION.recordDelivery({ episodeId: pick.episodeId, delivered: reason === 'dispatch_accepted',
-          reason, nowMs: Date.now() });
-      }
-    }
-  } catch (err) { HEALTH.recordError('evolution', err, '自主进化实验'); }
-}
-let entertainmentSec = 0;
-function observeBrowserEntertainment(page, app) {
-  if (page?.fresh && page.ageSec >= 0 && page.visible && page.tier === 'entertain' && page.browser === norm(app)) {
-    runAutoExperiment('browser');
-  }
-}
-let lastDesktopSample = 0;
-function todayGuidance(watch) {
-  const today = todayStr();
-  return dailyGuidance({ today, window: ARCHIVE.recentWindow(today), days: ARCHIVE.enabled() ? ARCHIVE.days() : {},
-    mobile: MOBILE.status(), watch, pageAt: readPage()?.at, valid: VALIDT.summary(),
-    due: GROWTH.getCapabilitySummary().dueCheckCount, lift: EVOLUTION.computeCausalLift().overall });
-}
-const EVOLUTION = createEvolutionEngine({
-  dataDir: DATA_DIR,
-  GROWTH,
-  // Only exact baselines; endpoints may prove a threshold from closed buckets.
-  // Pause is missing evidence. Faults must reach the scheduling boundary.
-  getStudySecAt: (asOfMs, startedAtMs = asOfMs) => readPauseUntil(true) > Date.now()
-    ? null : VALIDT.studySecAt(asOfMs, startedAtMs, INTERVAL + 5000),
-  getStudyObservationAt: (asOfMs, startedAtMs) => readPauseUntil(true) > Date.now()
-    ? null : VALIDT.studyObservationAt(asOfMs, startedAtMs, INTERVAL + 5000),
-  emitSystemPulse,
-});
-const COMPANION = createCompanionEngine({
-  dataDir: DATA_DIR,
-  GROWTH,
-  MEMORY_STORE,
-  PROJECTS,
-  STRENGTH_FRONTIER,
-  PROACTIVE,
-  EVOLUTION,
-  aiCall: async (messages, { cloudConsent = false } = {}) => {
-    const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-    if (canRoute(cloudChat.status(), 'modules') || CLI_AGENTS.canRoute(CLI_AGENTS.status(), 'modules')) {
-      const t0 = Date.now();
-      try {
-        const out = await AI_DISPATCH.dispatch(messages, {
-          scope: 'modules',
-          localCfg: mcfg,
-          localOpts: { maxTokens: 600, temperature: 0.5, timeoutMs: Math.max(35000, Number(mcfg?.timeoutMs) || 35000), priority: 'interactive' },
-          useChatText: true,
-        });
-        if (typeof EVAL_ENGINE !== 'undefined') {
-          try {
-            EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: out.model, local: out.local, latencyMs: Date.now() - t0, ok: true });
-          } catch (evalErr) {
-            log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
-          }
-        }
-        return { text: out.text, model: out.model, local: out.local };
-      } catch (err) {
-        if (typeof EVAL_ENGINE !== 'undefined') {
-          try {
-            EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: cloudChat.status().model || mcfg?.model || '', local: false, latencyMs: Date.now() - t0, ok: false });
-          } catch (evalErr) {
-            log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
-          }
-        }
-        throw err;
-      }
-    }
-    if (!mcfg || !mcfg.baseUrl || !mcfg.model) return null;
-    const isLocal = isLocalModelConfig(mcfg);
-    if (!isLocal && !mcfg.apiKey && mcfg.protocol !== 'ollama') return null;
-    if (!isLocal && !cloudConsent) {
-      const err = new Error('当前配置为非本机模型端点，深度伙伴对话会发送长期记忆摘要与近期成果上下文至外部服务，请先明确授权（cloudConsent: true）或切换本地模型');
-      err.code = 'CLOUD_CONSENT_REQUIRED';
-      throw err;
-    }
-    const t0 = Date.now();
-    try {
-      const out = await chatText(mcfg, messages, { maxTokens: 600, temperature: 0.5, timeoutMs: Math.max(35000, Number(mcfg.timeoutMs) || 35000), priority: 'interactive' });
-      if (typeof EVAL_ENGINE !== 'undefined') {
-        try {
-          EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: (out && out.model) || mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: true });
-        } catch (evalErr) {
-          log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
-        }
-      }
-      return {
-        text: out && typeof out.text === 'string' ? out.text : '',
-        model: (out && out.model) || mcfg.model,
-        local: isLocal,
-      };
-    } catch (err) {
-      if (typeof EVAL_ENGINE !== 'undefined') {
-        try {
-          EVAL_ENGINE.recordInferenceLatency({ route: '/api/companion/chat', model: mcfg.model, local: isLocal, latencyMs: Date.now() - t0, ok: false });
-        } catch (evalErr) {
-          log('EVAL-WARN', '', (evalErr && evalErr.message) || String(evalErr));
-        }
-      }
-      throw err;
-    }
-  },
-});
-const EVAL_ENGINE = createEvalEngine({
-  dataDir: DATA_DIR,
-  GROWTH,
-  EVOLUTION,
-  PROACTIVE,
-});
+const getLocalAiModelCfg = () => resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {}));
+const getCloudAiModelCfg = () => (cfg && cfg.cloud && cfg.cloud.enabled !== false ? resolveT2({ t2: cfg.cloud }) : resolveT2(PAGE));
+
 async function embedMemoryText(text) {
   const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
   if (!mcfg || !mcfg.local || !mcfg.baseUrl || !mcfg.model) return null;
@@ -1522,61 +1031,9 @@ async function embedMemoryText(text) {
     return null;
   }
 }
-setInterval(() => {
-  try {
-    const r = EVOLUTION.settlePendingEpisodes();
-    if (r.settled > 0) HEALTH.recordOk('evolution', `训练 ${r.settled - r.neutral} 回合 · 未训练 ${r.neutral} 回合`, '4.0 自主进化引擎');
-  } catch (e) {
-    HEALTH.recordError('evolution', e, '4.0 自主进化引擎');
-  }
-}, 10 * 1000).unref();
-
-const archiveModel = () => resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {}));
-function startArchive() {
-  setTimeout(archiveTick, 3000).unref();
-  setInterval(archiveTick, 15 * 60_000).unref();
-}
-async function archiveTick() {
-  try {
-    if (!ARCHIVE.enabled()) return ARCHIVE.refresh();
-    const { validSec, restCount, resting } = VALIDT.summary();
-    ARCHIVE.sample('pc', Date.now(), { validSec, restCount, resting });
-    ARCHIVE.refresh();
-    const period = ARCHIVE.pending(todayStr());
-    if (period && GROWTH.getProfile().rules?.autopilot !== false && !ARCHIVE.busy()) {
-      await ARCHIVE.analyze(period, archiveModel());
-    }
-    HEALTH.recordOk('archive', '已归档', '长期行为档案');
-  } catch (error) {
-    ARCHIVE.recordError(error);
-    HEALTH.recordError('archive', error, '长期行为档案');
-  }
-}
 
 const LOCAL_AI_RUNTIME = createLocalAiRuntime({ dataDir: DATA_DIR });
 
-// StudyGuard 3.1 本地 AI 全自动无感托管引擎（串行防并发、后台自动补齐播报/跨界顿悟/破冰/盲区/草稿/奇遇/语义链/自主调参）
-const AI_AUTOPILOT = createAiAutopilot({
-  cloudChat,
-  cliAgents: CLI_AGENTS,
-  dataDir: DATA_DIR,
-  getAiModelCfg: () => resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {})),
-  GROWTH,
-  QUOTA2,
-  WATCH,
-  MIJIA,
-  HEALTH,
-  EVOLUTION,
-  PROACTIVE,
-  PROJECTS,
-  VALIDT,
-  currentStudyPage,
-  stateDb: STATE_DB,
-  emitSystemPulse,
-  log,
-});
-setTimeout(() => { AI_AUTOPILOT.tick({ maxTasksPerTick: 2 }).catch(() => {}); }, 6000).unref();
-setInterval(() => { AI_AUTOPILOT.tick({ maxTasksPerTick: 2 }).catch(() => {}); }, 2 * 60 * 1000).unref();
 setTimeout(() => {
   OBSIDIAN.syncNow({ reason: 'boot' }).then((r) => {
     if (r && r.ok) HEALTH.recordOk('obsidian', `已关联 ${r.totalLinked || 0} 篇`, 'Obsidian 双向库');
@@ -1618,7 +1075,6 @@ function recordAttentionTier(tier, urlStr = '') {
   }
   if (lastAttentionTier && lastAttentionTier !== t) {
     ATTENTION_LOG.push({ at: now, from: lastAttentionTier, to: t });
-    ARCHIVE.sample('switch', now, { from: lastAttentionTier, to: t });
     while (ATTENTION_LOG.length && ATTENTION_LOG[0].at < cutoff) ATTENTION_LOG.shift();
   }
   lastAttentionTier = t;
@@ -1663,46 +1119,6 @@ function attentionSnapshot(now, switches30m, validSec) {
     advice: switches30m > 0 ? `近 30 分钟切换 ${switches30m} 次，尽量减少任务间跳转。` : '当前专注上下文干净，无明显注意力残留。',
   };
 }
-
-const MOBILE = createMobileSync({
-  dataDir: DATA_DIR,
-  getConfig: () => cfg,
-  quota: QUOTA2,
-  secretStore: SECRET_STORE,
-  getExtraQuota: buildExtraQuotaPayload,
-  onRemoteCommand: (cmd) => {
-    if (!cmd || !cmd.action) return { ok: false, error: 'invalid_command' };
-    if (cmd.action === 'hit_protocol') {
-      const q = GROWTH.loadQuests();
-      const today = todayStr();
-      const target = (q.protocols || []).find((pr) => pr && pr.lastHitDate !== today) || (q.protocols || [])[0];
-      if (!target) return { ok: false, error: 'protocol_not_found' };
-      const r = GROWTH.triggerProtocol(target.id);
-      if (!r || !r.ok) return { ok: false, error: (r && r.error) || 'protocol_not_applied' };
-      if (r.rewardExp > 0) emitSystemPulse('remote_protocol', `手机远控践行契约：+${r.rewardExp} EXP`, { priority: 'high' });
-      return { ok: true, message: '已执行契约指令' };
-    }
-    if (cmd.action === 'pause_30') {
-      QUOTA2.startPause({ durationMin: 30, scope: 'consume', reason: 'remote_pause' });
-      emitSystemPulse('remote_pause', '手机远控已暂停计费 30 分钟');
-      return { ok: true, message: '已暂停计费 30 分钟' };
-    }
-    if (cmd.action === 'roll_encounter') {
-      const r = GROWTH.rollEncounter({ vitalState: WATCH.status().hostVitalState });
-      if (!r || !r.ok || !r.event) return { ok: false, error: (r && r.error) || 'encounter_not_created' };
-      emitSystemPulse('remote_encounter', `手机远控触发奇遇：「${r.event.title}」`);
-      return { ok: true, message: `已触发奇遇：${r.event.title}` };
-    }
-    if (cmd.action === 'create_quest' && cmd.payload && cmd.payload.title) {
-      const item = GROWTH.createQuest({ kind: 'main', title: String(cmd.payload.title).trim(), attrId: 'auto' });
-      emitSystemPulse('remote_quest', `手机远控立项主线：「${item.title}」`);
-      return { ok: true, message: `已创建主线：${item.title}` };
-    }
-    return { ok: false, error: 'unsupported_command' };
-  },
-  audit: quotaAudit,
-  log: (...a) => log(...a),
-});
 
 const readPauseUntil = (strict = false) => {
   const u = readJson(UNLOCK_PATH, {}, strict);
@@ -4317,17 +3733,7 @@ async function notifierTick(force = false, wait = false) {
   const quiet = qs > qe ? (h >= qs || h < qe) : (h >= qs && h < qe);
   if (quiet && !force) return [];
   // Force is a deliberate manual request. For automatic candidates the check
-  // before inference is only an optimization; the final gate decides again.
-  const initial = force ? null : decisionSettings(STATE_DB, process.env);
-  const inboxContext = () => {
-    const settings = decisionSettings(STATE_DB, process.env);
-    if (!settings.ok || settings.revision !== initial.revision || settings.previewEnabled !== initial.previewEnabled ||
-        SYS.enabled === false || SYS.notify?.enabled === false) return { disabled: true };
-    if (!settings.previewEnabled) return {};
-    try { return { attentionCoherence: getAttentionCoherence() }; }
-    catch { return { unavailable: true }; }
-  };
-  if (!force && !PROACTIVE.gateInbox('notifier', inboxContext()).delivered) return [];
+  if (!force && (SYS.enabled === false || SYS.notify?.enabled === false)) return [];
 
   const today = todayStr();
   let s = sysLoad();
@@ -4356,22 +3762,15 @@ async function notifierTick(force = false, wait = false) {
   const deliverCandidate = (candidate, message) => {
     if (force) return pushMsg(s, message);
     if (committed) return null;
-    let item = null;
-    const result = PROACTIVE.gateInbox(candidate?.key || 'idle', inboxContext(), () => {
-      // An asynchronous model response may have raced a different inbox writer.
-      const latest = sysLoad();
-      const next = pushMsg(latest, message);
-      if (!next) return 'duplicate';
-      sysSettleBoost(latest);
-      pruneSeen(latest);
-      if (sysSave(latest) !== true) return false;
-      committed = true;
-      s = latest;
-      item = next;
-      return true;
-    });
-    if (result.dispatchAccepted && result.countable) recordDailyEmission(STATE_DB, process.env);
-    return item;
+    const latest = sysLoad();
+    const next = pushMsg(latest, message);
+    if (!next) return null;
+    sysSettleBoost(latest);
+    pruneSeen(latest);
+    if (sysSave(latest) !== true) return null;
+    committed = true;
+    s = latest;
+    return next;
   };
 
   const emitFallback = (pool) => {
@@ -4702,17 +4101,15 @@ function resetDeveloperMonthQuota() {
   if (devUnlockedUntil <= Date.now()) return { ok: false, msg: '开发权限已锁定，请重新解锁' };
   const before = QUOTA2.summary();
   const after = QUOTA2.resetPool({ reason: 'dev_month_reset' });
-  const clearedMobileRows = MOBILE.resetAccounting(monthKeyOf());
   const st = readState();
   st.usedSec = 0;
   writeState(st);
-  quotaAudit('reset_quota', 0, `开发重置本月额度｜epoch ${before.epoch || 1}→${after.epoch || 1}｜重置前剩余 ${before.remainMin} 分｜手机账本 ${clearedMobileRows} 行`);
-  log('DEV-QUOTA-MONTH-RESET', '', `本月额度重置：epoch ${before.epoch || 1}→${after.epoch || 1}｜剩余 ${before.remainMin} → ${after.remainMin} 分；手机账本清零 ${clearedMobileRows} 行`);
+  quotaAudit('reset_quota', 0, `开发重置本月额度｜epoch ${before.epoch || 1}→${after.epoch || 1}｜重置前剩余 ${before.remainMin} 分`);
+  log('DEV-QUOTA-MONTH-RESET', '', `本月额度重置：epoch ${before.epoch || 1}→${after.epoch || 1}｜剩余 ${before.remainMin} → ${after.remainMin} 分`);
   return {
     ok: true,
-    msg: `本月额度已重置，当前可用 ${after.remainMin} 分钟；手机本月已扣记录已清零`,
+    msg: `本月额度已重置，当前可用 ${after.remainMin} 分钟`,
     summary: after,
-    clearedMobileRows,
   };
 }
 
@@ -5190,7 +4587,7 @@ async function quotaScan(report = false) {
       const nowPub = Date.now();
       if (nowPub - (globalThis.__sgLastQuotaPublishMs || 0) >= 15_000) {
         globalThis.__sgLastQuotaPublishMs = nowPub;
-        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
+        publishWatchQuota();
       }
     }
     // 娱乐/游戏各自单独记「今天在双倍档待了多久」，播报规则要用。
@@ -5214,8 +4611,6 @@ async function quotaScan(report = false) {
   // 「在学」= 学习页在前台、专注会话/专注模式（无计费分心进程）、或前台学习/开发/阅读应用；
   // 若已接入本地视觉感知/毫米波在座雷达且确认宿主在座、无违规娱乐进程、未刷手机，支持「纸质书/手写演算」离线在座有效续计。
   const chargeable = counting.filter((r) => weightOf(r) > 0);
-  if (paused || dt <= 0 || now - lastDesktopSample > INTERVAL + 5000) entertainmentSec = 0;
-  lastDesktopSample = now;
   if (dt > 0 && !paused) {
     const foreground = snap.rows.find(row => row.fg);
     const cpg = foreground && isBrowserProc(foreground.name, PAGE) ? readPage(foreground.name) : null;
@@ -5231,7 +4626,7 @@ async function quotaScan(report = false) {
       idle,
       hasPhysicalSensor,
       physicalPresent: fusedNow.presence.present === true,
-      mobileEntertainSec: fusedNow.mobileEntertainSec || 0,
+      mobileEntertainSec: 0,
       studyApps: Array.isArray(STUDY.apps) ? STUDY.apps : null,
       nowMs: now,
     });
@@ -5250,22 +4645,8 @@ async function quotaScan(report = false) {
     }
 
     VALIDT.tick({ dtSec: dt, hasInput, pageActive, learning, maxGapMs: INTERVAL + 5000 });
-    if (!learning && !focused && !developerPaused && !idle && !activeSessionNow && !activeMobileFocus(now)) {
-      observeBrowserEntertainment(cpg, foreground?.name);
-    }
     if (learning) settleValidStudy(false);
     else if (VALIDT.summary().pendingSec >= 60) settleValidStudy(true);
-    entertainmentSec = !learning && !focused && !developerPaused && !idle && counting.some(row => row.fg && isChargeGame(row))
-      ? entertainmentSec + dt : 0;
-    if (entertainmentSec >= 180) {
-      entertainmentSec = 0;
-      try {
-        if (STATE_DB.getJson('desktop-experiments', false) === true && ARCHIVE.enabled() &&
-            GROWTH.getProfile().rules?.autopilot !== false && !activeMobileFocus(now) &&
-            !attentionVeto(attentionBudget(readAttentionPolicy(STATE_DB, now), PROACTIVE.attentionUsage(now), now),
-              decisionContext(now, { reminder: true }))) runAutoExperiment('desktop');
-      } catch (error) { HEALTH.recordError('evolution', error, '桌面干预'); }
-    }
   }
 
   const remain = totalSec - st.usedSec;
@@ -5874,17 +5255,6 @@ function agentGuard(req, res) {
   return true;
 }
 
-// One synchronous, veto-only policy for the existing desktop intervention
-// gateway. It must never become another scheduler or decide a task is complete.
-function allowDirectionDraft() {
-  const now = Date.now();
-  const attention = readAttentionPolicy(STATE_DB, now);
-  const context = decisionContext(now, {reminder:true});
-  return !attention.unavailable && attention.workMode !== 'working' &&
-    !context.quiet && !context.paused && !context.focused &&
-    !activeMobileFocus(now) && PROACTIVE.getQuietStats().restDayDate !== todayStr(now);
-}
-
 function decisionContext(nowMs, context = {}) {
   const notify = SYS.notify || {};
   const from = Number(notify.quietStart ?? 23);
@@ -5906,279 +5276,6 @@ function decisionContext(nowMs, context = {}) {
     quiet, paused: readPauseUntil() > nowMs || !!cfg.developer?.quotaPaused || valid?.restUntil > nowMs,
     focused: !!active || readFocusUntil() > nowMs || context.attentionCoherence?.status === 'deep',
   };
-}
-
-function pulseAttentionGuard(usage, nowMs, context) {
-  const settings = decisionSettings(STATE_DB, process.env);
-  if (!settings.ok) return { veto: 'unavailable' };
-  if (!settings.previewEnabled) return null;
-  const attention = attentionBudget(readAttentionPolicy(STATE_DB, nowMs), usage, nowMs);
-  const veto = attentionVeto(attention, decisionContext(nowMs, context));
-  return { veto: veto || (context.hasReceiver === false ? 'no_receiver' : null) };
-}
-
-// Routes authenticate the pairing group. No credential or claim travels into logs.
-function mobileAttention(action, body, binding) {
-  const mode = action === 'mode';
-  try {
-    const nowMs = Date.now();
-    const settings = decisionSettings(STATE_DB, process.env);
-    const policy = settings.previewEnabled && readAttentionPolicy(STATE_DB, nowMs);
-    if (!settings.ok || policy?.unavailable) throw new Error('unavailable');
-    if (!policy?.mobileOptIn) return mode ? 'legacy' : { ok: false, error: 'denied' };
-    if (mode) return 'shared';
-    const result = PROACTIVE.mobilePermit(action, body, binding, {
-      nowMs, attentionCoherence: action === 'claim' ? getAttentionCoherence() : null,
-    });
-    if (result.status === 'channel_accepted') recordDailyEmission(STATE_DB, process.env, nowMs);
-    return result;
-  } catch { return mode ? 'silent' : { ok: false, error: 'unavailable' }; }
-}
-
-function currentReview(results) {
-  const nowMs = Date.now();
-  const attention = attentionBudget(readAttentionPolicy(STATE_DB, nowMs), PROACTIVE.attentionUsage(nowMs), nowMs);
-  attention.watchOptIn = cfg?.personalState?.watchOptIn === true;
-  const review = decisionReview(readDecisionPreview(), attention, results, decisionContext(nowMs));
-  review.dispatch = PROACTIVE.dispatchSnapshot?.() ?? { scope: 'process', receipts: [] };
-  return review;
-}
-
-async function evidenceAction(source, body, reviewOnly = false) {
-  const invalid = { ok: false, error: 'invalid' };
-  if (body?.consent !== true || Array.isArray(body)) return invalid;
-  // Tutor checks per-operation consent and revision before using its
-  // single delayed-transfer slot. Never accept a client-provided clock.
-  if (source === 'tutor') {
-    if (reviewOnly) return invalid;
-    const evidence = ['delayed-evidence', 'delayed-archive', 'delayed-withdraw'].includes(body.action);
-    if (evidence && (body.delayedConsent !== true || body.evidenceConsent !== true)) return invalid;
-    return TUTOR(body, Date.now(), STATE_DB);
-  }
-  if (source === 'recall-comparison') {
-    if (reviewOnly || Object.keys(body).sort().join() !== 'action,consent' || body.action !== 'compare') return invalid;
-    // Read the unmodified snapshot only after explicit consent. Do not call
-    // loadQuests(), which can backfill and write to an older profile.
-    let q;
-    try { q = JSON.parse(readFileSync(path.join(DATA_DIR, 'quests.json'), 'utf8')); }
-    catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      q = {};
-    }
-    if (!q || typeof q !== 'object' || Array.isArray(q)) throw new Error('invalid recall snapshot');
-    const { recallReviewLogs = [], artifacts = [] } = q;
-    if (!Array.isArray(recallReviewLogs) || recallReviewLogs.length > 1000 ||
-        !Array.isArray(artifacts) || artifacts.length > 500) throw new Error('invalid recall snapshot');
-    return compareFsrs7({
-      recallReviewLogs: recallReviewLogs.map(row => row && ({
-        artifactId: row.artifactId, reviewedAt: row.reviewedAt, rating: row.rating, actual: row.actual,
-        fsrs6Prob: row.fsrs6Prob, shadowProb: row.shadowProb, predictorVersion: row.predictorVersion,
-        elapsedDays: row.elapsedDays,
-      })),
-      artifacts: artifacts.map(card => ({id:card.id, recallCount:card.recallCount, lastRecalledAt:card.lastRecalledAt})),
-    }, Date.now());
-  }
-  if (source === 'receipts') {
-    if (reviewOnly || Object.keys(body).join() !== 'consent') return invalid;
-    let readError;
-    const result = decisionReceipts(STATE_DB, readKnowledgeReceipts, Date.now(), () => {
-      try {
-        return JSON.parse(readFileSync(path.join(DATA_DIR, 'quests.json'), 'utf8')).sessionStarts;
-      } catch (error) {
-        readError = error instanceof SyntaxError ? 'invalid_history' : 'history_unavailable';
-        return null;
-      }
-    });
-    return readError ? { ...result, ok: false, error: readError } : result;
-  }
-  if (source === 'memory') {
-    if (reviewOnly && (body.action !== 'search' || body.includeInferred)) return invalid;
-    const result = temporalMemoryAction(MEMORY_STORE, body);
-    if (!result.ok) return result;
-    // Only explicit review issues edit tokens. Keep lineage, evidence IDs,
-    // old links and internal ranking data out of the search and write replies.
-    if (reviewOnly) return { ok:true, items:result.items.map(({provenance}) => ({provenance})) };
-    const publicSummary = ({id,type,summary,provenance,validFrom,expiresAt,createdAt}) =>
-      ({id,type,summary,provenance,validFrom,expiresAt,createdAt});
-    if (body.action === 'search') return {ok:true,items:result.items.map(publicSummary)};
-    if (body.action === 'remember' || body.action === 'correct') return {ok:true,item:publicSummary(result.item)};
-    return result;
-  }
-  if (source === 'knowledge') {
-    if (reviewOnly && body.action !== 'review') return invalid;
-    const context = { nowMs: Date.now(), combined: reviewOnly };
-    // Only the validated graph can request references. Do not use loadQuests:
-    // it can repair state, and an unreadable store is not a missing artifact.
-    if (body.useArtifacts === true) context.readArtifacts = ids => {
-      const linked = new Set(ids);
-      if (!linked.size) return [];
-      const { artifacts } = JSON.parse(readFileSync(path.join(DATA_DIR, 'quests.json'), 'utf8'));
-      if (!Array.isArray(artifacts) || artifacts.length > 500) throw new Error('unavailable');
-      const rows = [];
-      const seen = new Set();
-      for (const row of artifacts) {
-        if (!linked.has(row?.id)) continue;
-        const { id, status, ts, nextRecallAt, delayedChecks = [] } = row;
-        if (seen.has(id) || !status || typeof status !== 'string') throw new Error('unavailable');
-        seen.add(id);
-        if (status !== 'verified') continue;
-        if (!Array.isArray(delayedChecks) || typeof ts !== 'string' || !Number.isFinite(Date.parse(ts)) ||
-            (nextRecallAt && (typeof nextRecallAt !== 'string' || !Number.isFinite(Date.parse(nextRecallAt))))) {
-          throw new Error('unavailable');
-        }
-        const checks = delayedChecks.map(({ intervalDay, dueAt, checkedAt, passed, status, assistanceLevel }) => {
-          if (![1, 7, 30].includes(intervalDay) || !Number.isFinite(Date.parse(dueAt)) ||
-              (status !== 'pending' && (typeof passed !== 'boolean' ||
-                status !== (passed ? 'passed' : 'retry') || !Number.isFinite(Date.parse(checkedAt))))) {
-            throw new Error('unavailable');
-          }
-          return { intervalDay, dueAt, checkedAt, passed, status, assistanceLevel };
-        });
-        rows.push({ id, status, ts, nextRecallAt, delayedChecks: checks });
-      }
-      return rows;
-    };
-    const report = knowledgeAction(STATE_DB, body, context);
-    if (reviewOnly && report.ok && (report.planStale ||
-        Date.parse(report.plan?.dueAt) > context.nowMs || Date.parse(report.proposal?.dueAt) > context.nowMs)) {
-      return { ...report, nextPractice: null };
-    }
-    return report;
-  }
-  if (source === 'twin') {
-    // The combined review is limited to historical output. The voluntary
-    // completion ledger is a separate explicit decision, even for list.
-    if (reviewOnly && Object.keys(body).some(key => !['consent', 'minutes'].includes(key))) return invalid;
-    // A general completion opt-in is not permission to disclose, store or
-    // erase effort. The engine validates the narrow action-specific schema.
-    if (('effort' in body || 'effortConsent' in body || body.action === 'completion-clear-effort') &&
-        body.effortConsent !== true) return invalid;
-    return twinAction(STATE_DB, body, Date.now());
-  }
-  // This endpoint (also used in combined review) accepts enums only.
-  if (source === 'multimodal') return multimodalAction(body);
-  if (!reviewOnly && source === 'multimodal-image') {
-    const image = body.image;
-    if (!image || body.manual !== true || body.sensitive !== false || body.context !== 'unknown' ||
-        ('domRole' in body && body.domRole !== 'unknown') || image.consent !== true ||
-        image.ocrConsent !== true || typeof image.visionConsent !== 'boolean') return invalid;
-    return multimodalPreview(body, () => {
-      // The OCR stage may have taken time. Recheck the local switch before
-      // consulting model settings; never downgrade an OCR-only request.
-      if (!image.visionConsent || !decisionSettings(STATE_DB, process.env).previewEnabled) return null;
-      return resolveT2(modelCfgOf(PAGE, cfg?.brain || {}));
-    });
-  }
-  if (source === 'personal-state') {
-    if (body.mode === 'device' && cfg?.personalState?.watchOptIn !== true) {
-      return { ok: false, error: 'watch_not_authorized' };
-    }
-    const context = decisionContext(Date.now());
-    const mode = readAttentionPolicy(STATE_DB).workMode;
-    return personalStateAction(body, {
-      readWatch: () => WATCH.status(), watchOptIn: cfg?.personalState?.watchOptIn === true,
-      work: mode === 'unknown' ? undefined : mode === 'working',
-      quiet: context.quiet || context.paused || context.focused,
-    });
-  }
-  if (source === 'review' && !reviewOnly) {
-    if (Object.keys(body).length !== 2 || !body.sources || typeof body.sources !== 'object') return invalid;
-    const entries = Object.entries(body.sources);
-    if (!entries.length || entries.some(([key, request]) =>
-      !['memory', 'knowledge', 'multimodal', 'personal-state', 'twin'].includes(key) || request?.consent !== true)) return invalid;
-    const results = {};
-    for (const [key, request] of entries) {
-      try { results[key] = await evidenceAction(key, request, true); }
-      catch { results[key] = { ok: false, error: 'unavailable' }; }
-    }
-    return currentReview(results);
-  }
-  return invalid;
-}
-
-// A navigation recheck must not invoke dashboard synchronization, quest
-// migrations, valid-time rollover, or pruning of the live attention log.
-function readDecisionPreview(dash, snapshot) {
-  const settings = decisionSettings(STATE_DB, process.env);
-  if (settings.ok && !settings.previewEnabled) return undefined;
-  return decisionShadow('1', () => {
-    const nowMs = Date.now();
-    const attention = readAttentionPolicy(STATE_DB, nowMs);
-    if (!settings.ok || attention.unavailable) throw new Error('decision settings unavailable');
-    if (!dash) {
-      const optional = (file, fallback) => {
-        try { return JSON.parse(readFileSync(file, 'utf8')); }
-        catch (error) {
-          if (error.code === 'ENOENT') return fallback;
-          throw error;
-        }
-      };
-      const quests = snapshot || optional(path.join(DATA_DIR, 'quests.json'), { main: [] });
-      const profile = optional(path.join(DATA_DIR, 'profile.json'), {});
-      const valid = optional(VALID_PATH, null);
-      if (!Array.isArray(quests.main)) throw new Error('invalid quests snapshot');
-      if (valid?.restUntil > nowMs) return { nowMs, dash: {}, system: SYS, paused: true };
-      const seconds = valid && valid.day === todayStr(nowMs) ? valid.settledSec + valid.pendingSec : 0;
-      if (!Number.isFinite(seconds) || seconds < 0 || !profile) throw new Error('invalid preview context');
-      const switches = ATTENTION_LOG.filter(item => item.at >= nowMs - 30 * 60_000).length;
-      dash = {
-        quests: { main: quests.main }, activeSession: quests.activeSession, profile,
-        attentionCoherence: attentionSnapshot(nowMs, switches, Math.round(seconds)),
-      };
-    }
-    return {
-      nowMs, dash, system: SYS,
-      working: ({ working: true, off_work: false })[attention.workMode],
-      savedKey: STATE_DB.getJson('decision-preview-key-v1', null),
-      paused: readPauseUntil() > nowMs || !!cfg.developer?.quotaPaused,
-      focused: readFocusUntil() > nowMs,
-      project: PROJECTS.getActiveResumeContext(),
-      arbitrate: PROACTIVE.arbitrateIntervention,
-    };
-  });
-}
-
-// Private target resolution: never serialize the target into a queue response.
-function readTimerCandidate(snapshot) {
-  let q = snapshot;
-  if (!q) {
-    try { q = JSON.parse(readFileSync(path.join(DATA_DIR, 'quests.json'), 'utf8')); }
-    catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      q = { main: [] };
-    }
-  }
-  if (!Array.isArray(q.main)) throw new Error('invalid quests snapshot');
-  if (q.activeSession) return { active: true };
-  const settings = decisionSettings(STATE_DB, process.env);
-  if (!settings.ok) return { reason: 'unavailable' };
-  if (!settings.startEnabled) return {};
-  const current = readDecisionPreview(undefined, q);
-  const task = q.main?.[current?.mainIndex];
-  if (current?.action !== 'preview_resume_main' || current.executable !== false ||
-      !task || task.resumeTarget || task.status !== 'active' || task.doneToday ||
-      q.main.filter(row => row?.id === task.id).length !== 1) return current || {};
-  return { ...current, startAllowed: true, target: task.id };
-}
-
-function startConfirmedTimer(target, previewId, decisionClaimId) {
-  const valid = VALIDT.summary();
-  if (!valid || valid.resting || !Number.isFinite(valid.validSec)) return null;
-  const result = GROWTH.startSession(target, {
-    validSec: valid.validSec, durationMin: 5, decisionClaimId,
-    decisionCheck: q => {
-      const fresh = readTimerCandidate(q);
-      return fresh.startAllowed && fresh.target === target && fresh.previewId === previewId &&
-        fresh.expiresAtMs > Date.now();
-    },
-  });
-  if (!result.ok || !result.session?.sessionId) return null;
-  const {activeSession: actual, sessionStarts} = JSON.parse(readFileSync(path.join(DATA_DIR, 'quests.json'), 'utf8'));
-  if (!actual?.decisionTimerOnly || actual.sessionId !== result.session.sessionId ||
-      actual.questId !== target || actual.estMin !== 5 ||
-      Date.parse(actual.endAt) - Date.parse(actual.startedAt) !== 300000) return null;
-  const at = verifiedTimerStart(decisionClaimId, sessionStarts, actual.sessionId);
-  return at === Date.parse(actual.startedAt) ? at : null;
 }
 
 function startUi(port) {
@@ -6227,11 +5324,13 @@ function startUi(port) {
       return res.end();
     }
 
-    // 局域网零信任隔离：非本机回环 IP 仅放行带 Bearer Token 的设备/手机同步与拍照接口、公开协议与局域网 APK 下载
+    // 回环隔离：非本机回环 IP 仅放行带有效局域网令牌的设备感知接口
     const remoteIp = String((req.socket && req.socket.remoteAddress) || '');
     const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
     if (!isLoopback) {
-      const allowedLan = isAllowedLanRequest({ url, method: req.method, req, lanToken: AGENT.lanToken, tokenOk });
+      const allowedLan = (url === '/api/devices/ingest' || url === '/api/ai/vision-note' || url === '/api/ai/icebreaker')
+        && req.method === 'POST'
+        && tokenOk(req, AGENT.lanToken);
       if (!allowedLan) {
         res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
         return res.end(JSON.stringify({ ok: false, error: 'lan_forbidden' }));
@@ -6252,18 +5351,14 @@ function startUi(port) {
 
     // 统一跨源防护：所有写操作（除使用 Bearer 鉴权的接口）及敏感 GET 均须通过 Origin 校验
     const isAgentApi = url.startsWith('/api/agent/') || url === '/api/agent' || url === '/mcp';
-    const isPairExchange = url === '/api/mobile/complete-pair' && req.method === 'POST';
     const isDeviceIngestWithToken = (
       url === '/api/devices/ingest' ||
-      url === '/api/mobile/lan-sync' ||
-      url === '/api/mobile/jitai-policy' ||
-      (req.method === 'POST' && ['/api/mobile/attention/claim', '/api/mobile/attention/ack'].includes(url)) ||
       url === '/api/ai/vision-note' ||
       url === '/api/ai/icebreaker'
     ) && tokenOk(req, AGENT.lanToken);
     const isMutating = req.method !== 'GET' && req.method !== 'HEAD';
     const isSensitiveGet = req.method === 'GET' && SENSITIVE_GET_PREFIXES.some((p) => url === p || url.startsWith(p + '/'));
-    if (!isAgentApi && !isDeviceIngestWithToken && !isPairExchange && (isMutating || isSensitiveGet)) {
+    if (!isAgentApi && !isDeviceIngestWithToken && (isMutating || isSensitiveGet)) {
       const okOrigin = originOk(req, port) || (EXT_ROUTES.has(url) && isExtOrigin(req));
       if (!okOrigin) {
         res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
@@ -6276,9 +5371,6 @@ function startUi(port) {
       return res.end();
     }
 
-    if (url === '/api/growth-h1-lan') return await growthLan(req,res,{port,isLoopback,readBody});
-    if (url === '/api/growth-continuation') return await growthH1(req,res,{port,isLoopback,readBody});
-    if (url === '/api/shared-tasks') return await sharedTasksHttp(req,res,{port,isLoopback,readBody});
     if (url === '/api/snapshot') {
       const data = await uiSnapshot();
       res.writeHead(data ? 200 : 500, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -6354,152 +5446,11 @@ function startUi(port) {
       }
     }
 
-    if (url === '/api/behavior') {
-      const headers = { ...cors, 'Cache-Control': 'no-store' };
-      if (!isLoopback || !originOk(req, port)) return sendJson(res, 403, { error: '只接受本机调用' }, headers);
-      if (req.method === 'POST') {
-        const body = await readBody(req, 4096);
-        if (!body || !['analyze','remember','pause','resume','clear','desktop-on','desktop-off'].includes(body.action))
-          return sendJson(res, 400, { error: '未知归档操作' }, headers);
-        if (body.action === 'desktop-on' || body.action === 'desktop-off') {
-          STATE_DB.setJson('desktop-experiments', body.action === 'desktop-on');
-          entertainmentSec = 0;
-        } else if (body.action === 'analyze') {
-          try {
-            await ARCHIVE.analyze(body.period, archiveModel());
-          } catch (error) {
-            return sendJson(res, 422, { error: error.message }, headers);
-          }
-        } else if (body.action === 'remember') {
-          if (typeof body.summary !== 'string' || !body.summary.trim() || body.summary.length > 320)
-            return sendJson(res, 400, { error: '请输入 1 至 320 字的行为规律' }, headers);
-          const result = ARCHIVE.remember(MEMORY_STORE, body.period, body.summary);
-          if (!result.ok) return sendJson(res, 400, { error: result.reason || result.error }, headers);
-        } else {
-          ARCHIVE.control(body.action);
-          if (body.action === 'clear') STATE_DB.deleteKey('desktop-experiments');
-        }
-      } else if (req.method !== 'GET') return sendJson(res, 405, { error: '方法错误' }, headers);
-      ARCHIVE.refresh();
-      return sendJson(res, 200, { ok: true, ...ARCHIVE.view(MEMORY_STORE),
-        desktopExperiments: STATE_DB.getJson('desktop-experiments', false) === true, guidance: todayGuidance(WATCH.status()) }, headers);
-    }
     if (url === '/api/quota/audit' && req.method === 'GET') {
       const u = new URL(req.url, 'http://127.0.0.1');
       const limit = Number(u.searchParams.get('limit')) || 60;
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify({ ok: true, entries: readQuotaAudit(limit) }));
-    }
-
-    if (url === '/api/mobile/status' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify(MOBILE.status()));
-    }
-
-    if (url === '/api/mobile/sync' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' }));
-      }
-      const r = await MOBILE.sync();
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify(r));
-    }
-
-    if (url === '/api/mobile/test' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' }));
-      }
-      const r = await MOBILE.sync({ preview: true });
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify(r));
-    }
-
-    if (url === '/api/mobile/config' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' }));
-      }
-      const body = await readBody(req);
-      const m = { ...(cfg.mobile || {}) };
-      if (Object.prototype.hasOwnProperty.call(body, 'enabled')) m.enabled = !!body.enabled;
-      if (Object.prototype.hasOwnProperty.call(body, 'relayBaseUrl')) {
-        const raw = String(body.relayBaseUrl || '').trim().replace(/\/+$/, '');
-        if (raw) {
-          let u;
-          try { u = new URL(raw); } catch {
-            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-            return res.end(JSON.stringify({ ok: false, msg: 'relay 地址无效' }));
-          }
-          if (u.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(u.hostname)) {
-            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-            return res.end(JSON.stringify({ ok: false, msg: 'relay 必须使用 HTTPS（本机调试除外）' }));
-          }
-        }
-        m.relayBaseUrl = raw;
-      }
-      if (Object.prototype.hasOwnProperty.call(body, 'device')) m.device = String(body.device || '').trim().slice(0, 60);
-      if (Object.prototype.hasOwnProperty.call(body, 'pollSec')) m.pollSec = Math.max(15, Math.min(3600, Number(body.pollSec) || 60));
-      if (Object.prototype.hasOwnProperty.call(body, 'lookbackDays')) m.lookbackDays = Math.max(1, Math.min(14, Number(body.lookbackDays) || 2));
-      if (Object.prototype.hasOwnProperty.call(body, 'crossMonthPolicy')) m.crossMonthPolicy = body.crossMonthPolicy === 'skip' ? 'skip' : 'current';
-      cfg.mobile = m;
-      try {
-        writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-        try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-      } catch (e) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '配置写入失败：' + e.message }));
-      }
-      const tokenPath = path.join(DATA_DIR, 'mobile.json');
-      if (typeof body.token === 'string' && body.token.trim()) {
-        try {
-          let old = {};
-          try { old = JSON.parse(readFileSync(tokenPath, 'utf8')); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-          const protectedToken = SECRET_STORE ? SECRET_STORE.encryptString(body.token.trim()) : body.token.trim();
-          writeFileAtomic(tokenPath, JSON.stringify({ ...old, pcToken: protectedToken, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
-        } catch (e) {
-          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-          return res.end(JSON.stringify({ ok: false, msg: 'token 写入失败：' + e.message }));
-        }
-      }
-      if (body.clearToken) {
-        try { unlinkSync(tokenPath); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-      }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify({ ok: true, status: MOBILE.status() }));
-    }
-
-    if (url === '/api/mobile/category' && req.method === 'POST') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' }));
-      }
-      const body = await readBody(req);
-      const pkg = String(body.package || '').trim();
-      const category = String(body.category || '').trim();
-      if (!pkg) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '缺少包名' }));
-      }
-      const cats = (cfg.mobile && cfg.mobile.categories) || {};
-      cats.overrides = { ...(cats.overrides || {}) };
-      if (!category) delete cats.overrides[pkg];
-      else if (['study', 'video', 'game', 'entertainment'].includes(category)) cats.overrides[pkg] = category;
-      else {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '分类无效' }));
-      }
-      cfg.mobile.categories = cats;
-      try {
-        writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-        try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-      } catch (e) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '配置写入失败：' + e.message }));
-      }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify({ ok: true, status: MOBILE.status() }));
     }
 
     if (url === '/api/watch/status' && req.method === 'GET') {
@@ -6515,6 +5466,50 @@ function startUi(port) {
       const r = await WATCH.sync();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(r));
+    }
+
+    if (url === '/api/watch/config' && req.method === 'POST') {
+      if (!originOk(req, port)) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+        return res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' }));
+      }
+      const body = await readBody(req);
+      const w = { ...(cfg.watch || WATCH_DEFAULT) };
+      if (Object.prototype.hasOwnProperty.call(body, 'enabled')) w.enabled = !!body.enabled;
+      if (Object.prototype.hasOwnProperty.call(body, 'device')) w.device = String(body.device || '').trim().slice(0, 60);
+      if (Object.prototype.hasOwnProperty.call(body, 'relayBaseUrl')) {
+        const raw = String(body.relayBaseUrl || '').trim().replace(/\/+$/, '');
+        if (raw) {
+          let u;
+          try { u = new URL(raw); } catch {
+            return sendJson(res, 400, { ok: false, msg: 'relay 地址无效' }, cors);
+          }
+          if (u.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(u.hostname)) {
+            return sendJson(res, 400, { ok: false, msg: 'relay 必须使用 HTTPS（本机调试除外）' }, cors);
+          }
+        }
+        w.relayBaseUrl = raw;
+      }
+      if (Object.prototype.hasOwnProperty.call(body, 'pollSec')) w.pollSec = Math.max(15, Math.min(3600, Number(body.pollSec) || 60));
+      cfg.watch = w;
+      try {
+        writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+        try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+      } catch (e) {
+        return sendJson(res, 500, { ok: false, msg: '配置写入失败：' + e.message }, cors);
+      }
+      const tokenPath = path.join(DATA_DIR, 'mobile.json');
+      if (typeof body.token === 'string' && body.token.trim()) {
+        try {
+          let old = {};
+          try { old = JSON.parse(readFileSync(tokenPath, 'utf8')); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+          const protectedToken = SECRET_STORE ? SECRET_STORE.encryptString(body.token.trim()) : body.token.trim();
+          writeFileAtomic(tokenPath, JSON.stringify({ ...old, pcToken: protectedToken, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
+        } catch (e) {
+          return sendJson(res, 500, { ok: false, msg: 'token 写入失败：' + e.message }, cors);
+        }
+      }
+      return sendJson(res, 200, { ok: true, status: WATCH.status() }, cors);
     }
 
     // ---------- StudyGuard 3.0 个人成长系统面板与 API ----------
@@ -6556,154 +5551,6 @@ function startUi(port) {
       return res.end('asset not found');
     }
 
-    if ((url === '/api/growth/decision-review' && req.method === 'GET') ||
-        ((url === '/api/growth/decision-attention' || url.startsWith('/api/growth/decision-evidence/')) && req.method === 'POST')) {
-      const headers = { ...cors, 'Cache-Control': 'no-store' };
-      const host = req.headers.host;
-      const deny = () => sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
-      if (!isLoopback || !['127.0.0.1:' + port, 'localhost:' + port].includes(host) ||
-          !originOk(req, port) || ((req.method === 'POST' || req.headers.origin) && req.headers.origin !== 'http://' + host) ||
-          !decisionSettings(STATE_DB, process.env).previewEnabled) return deny();
-      const invalid = () => sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
-      const source = url.slice('/api/growth/decision-evidence/'.length);
-      // Revoking and re-enabling while an old tab streams a mutation does
-      // not authorize that request. Review can also contain a memory search.
-      const checkRevision = ['tutor','memory','review'].includes(source);
-      const initialRevision = checkRevision ? decisionSettings(STATE_DB, process.env).revision : null;
-      let body;
-      if (req.method === 'POST') {
-        if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return invalid();
-        const limit = ['receipts', 'recall-comparison'].includes(source) ? 128 : ['tutor', 'twin'].includes(source) ? 1024 :
-          source === 'memory' ? 16 * 1024 : source === 'multimodal' ? 512 : source === 'multimodal-image' ? 150 * 1024 : 512 * 1024;
-        if (Number(req.headers['content-length']) > limit) return invalid();
-        try { body = await readBody(req, limit); }
-        catch { return invalid(); }
-        const current = decisionSettings(STATE_DB, process.env);
-        if (!current.previewEnabled || (checkRevision && current.revision !== initialRevision)) return deny();
-      }
-      try {
-        let result;
-        if (req.method === 'GET') result = currentReview();
-        else if (url === '/api/growth/decision-attention') {
-          result = updateAttentionPolicy(body, STATE_DB);
-          if (result.ok && body.mobileOptIn === false) PROACTIVE.clearMobilePermit?.();
-          if (result.ok) result = currentReview();
-        } else result = await evidenceAction(source, body);
-        if (!decisionSettings(STATE_DB, process.env).previewEnabled) return deny();
-        if (result.ok) return sendJson(res, 200, result, headers);
-        if (result.error === 'conflict') return sendJson(res, 409, { ok: false, error: 'conflict' }, headers);
-        if (result.error === 'invalid') return invalid();
-        if (source === 'personal-state' && body?.mode === 'device') {
-          const availability = watchAvailability(result);
-          if (availability) return sendJson(res, 503, { ok: false, error: 'unavailable', availability }, headers);
-        }
-      } catch {
-        // Never echo a user note, sensor reading, or model/transport exception.
-      }
-      return sendJson(res, 503, { ok: false, error: 'unavailable' }, headers);
-    }
-
-    if (url === '/api/growth/decision-settings' && (req.method === 'GET' || req.method === 'POST')) {
-      const headers = { ...cors, 'Cache-Control': 'no-store' };
-      const host = req.headers.host;
-      if (!isLoopback || !['127.0.0.1:' + port, 'localhost:' + port].includes(host) ||
-          !originOk(req, port) ||
-          ((req.method === 'POST' || req.headers.origin) && req.headers.origin !== 'http://' + host)) {
-        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
-      }
-      if (req.method === 'GET') {
-        const settings = decisionSettings(STATE_DB, process.env);
-        return sendJson(res, settings.ok ? 200 : 503, settings, headers);
-      }
-      if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
-        return sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
-      }
-      let body;
-      try { body = await readBody(req, 512); }
-      catch { return sendJson(res, 400, { ok: false, error: 'invalid' }, headers); }
-      const result = updateDecisionSettings(body, STATE_DB, process.env);
-      if (result.body.ok && !result.body.previewEnabled) {
-        PROACTIVE.clearDispatch?.();
-        TUTOR.clear();
-      }
-      return sendJson(res, result.status, result.body, headers);
-    }
-
-    if (url === '/api/growth/decision-preview' && req.method === 'GET') {
-      const preview = readDecisionPreview();
-      const unavailable = preview?.reason === 'unavailable';
-      res.writeHead(unavailable ? 503 : 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...cors });
-      return res.end(JSON.stringify(unavailable ? { ok: false, error: 'unavailable' } : { ok: true, decisionShadow: preview }));
-    }
-
-    if (url === '/api/growth/decision-feedback' && req.method === 'POST') {
-      const headers = { ...cors, 'Cache-Control': 'no-store' };
-      if (!isLoopback || !req.headers.origin || !originOk(req, port) ||
-          req.headers.origin !== 'http://' + req.headers.host) {
-        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
-      }
-      if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
-        return sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
-      }
-      let feedback;
-      try { feedback = await readBody(req, 512); }
-      catch { return sendJson(res, 400, { ok: false, error: 'invalid' }, headers); }
-      const settings = decisionSettings(STATE_DB, process.env);
-      if (!settings.ok) return sendJson(res, 503, { ok: false, error: 'unavailable' }, headers);
-      if (!settings.previewEnabled) {
-        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
-      }
-      const result = saveDecisionFeedback(feedback, STATE_DB, readDecisionPreview);
-      return sendJson(res, result.status, result.body, headers);
-    }
-
-    if (url === '/api/growth/decision-queue' && (req.method === 'GET' || req.method === 'POST')) {
-      const headers = { ...cors, 'Cache-Control': 'no-store' };
-      const host = req.headers.host;
-      const writing = req.method === 'POST';
-      if (!isLoopback ||
-          !['127.0.0.1:' + port, 'localhost:' + port].includes(host) || !originOk(req, port) ||
-          ((writing || req.headers.origin) && req.headers.origin !== 'http://' + host)) {
-        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
-      }
-      let action = null;
-      if (writing) {
-        if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
-          return sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
-        }
-        try { action = await readBody(req, 512); }
-        catch { return sendJson(res, 400, { ok: false, error: 'invalid' }, headers); }
-        if (!action) return sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
-      }
-      const { ok, previewEnabled, startEnabled } = decisionSettings(STATE_DB, process.env);
-      if (!ok) return sendJson(res, 503, { ok: false, error: 'unavailable' }, headers);
-      if (!previewEnabled) return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
-      const result = decisionQueue(action, STATE_DB, startEnabled ? readTimerCandidate : readDecisionPreview);
-      if (result.body.ok) result.body.startEnabled = startEnabled;
-      return sendJson(res, result.status, result.body, headers);
-    }
-
-    if (url === '/api/growth/decision-start' && req.method === 'POST') {
-      const headers = { ...cors, 'Cache-Control': 'no-store' };
-      if (!isLoopback || !req.headers.origin ||
-          !originOk(req, port) || req.headers.origin !== 'http://' + req.headers.host) {
-        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
-      }
-      if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
-        return sendJson(res, 400, { ok: false, error: 'invalid' }, headers);
-      }
-      let body;
-      try { body = await readBody(req, 512); }
-      catch { return sendJson(res, 400, { ok: false, error: 'invalid' }, headers); }
-      const settings = decisionSettings(STATE_DB, process.env);
-      if (!settings.ok) return sendJson(res, 503, { ok: false, error: 'unavailable' }, headers);
-      if (!settings.startEnabled) {
-        return sendJson(res, 403, { ok: false, error: 'forbidden' }, headers);
-      }
-      const result = startQueuedTimer(body, STATE_DB, readTimerCandidate, startConfirmedTimer);
-      return sendJson(res, result.status, result.body, headers);
-    }
-
     if (url === '/api/growth/dashboard' && req.method === 'GET') {
       const watchSt = WATCH.status();
       const coh = getAttentionCoherence();
@@ -6714,9 +5561,6 @@ function startUi(port) {
         attentionCoherence: coh,
       });
       dash.attentionCoherence = coh;
-      dash.guidance = todayGuidance(watchSt);
-      const shadow = readDecisionPreview(dash);
-      if (shadow) dash.decisionShadow = shadow;
       dash.autopilot = getAutopilotProgress(dash);
       const validSum = VALIDT.summary() || {};
       const studyToday = readStudy();
@@ -6764,8 +5608,6 @@ function startUi(port) {
         fresh: CAMERA_STATE.enabled && (Date.now() - CAMERA_STATE.updatedAt < 30_000),
       };
       dash.deviceMesh = SENSOR_BUS.listDevices();
-      dash.mijia = MIJIA.status();
-      dash.mobileFocus = activeMobileFocus(Date.now());
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(dash));
     }
@@ -6806,7 +5648,7 @@ function startUi(port) {
           quotaAudit('fresh_start', creditedMin, `新周期清零起步（清零连续 ${prevMissDays} 天断档惩罚）`, { eventId: `fresh_start:${today}` });
         }
       }
-      MOBILE.publishQuota().catch((error) => HEALTH.recordError('mobile', error, '新周期额度发布'));
+      publishWatchQuota();
       emitSystemPulse(
         'fresh_start',
         `🌱 新周期已开启：历史断档惩罚已清零${creditedMin > 0 ? `，赠送 +${creditedMin} 分钟起步自由额度` : ''}，今天轻装上阵！`,
@@ -6827,7 +5669,7 @@ function startUi(port) {
       ATTENTION_LOG.length = 0;
       lastDistractionAt = 0;
       if (r.ok && r.rewardExp > 0) {
-        MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
+        publishWatchQuota();
         emitSystemPulse('neural_reset', `神经重置完成：注意力残留已清除 · +${r.rewardExp} EXP`);
       }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
@@ -6879,24 +5721,15 @@ function startUi(port) {
       return res.end(alm.markdown);
     }
 
-    // 外部集成与系统健康路由（已拆出至 routes-integration.mjs）
+    // 外部集成与系统健康路由（routes-integration.mjs）
     if (
       url.startsWith('/api/system/') ||
       url.startsWith('/api/obsidian/') ||
       url.startsWith('/api/devices/') ||
-      url.startsWith('/api/mijia/') ||
       url.startsWith('/api/ai/') ||
-      url.startsWith('/api/learning-path') ||
-      url.startsWith('/api/evolution/') ||
-      url.startsWith('/api/mobile/') ||
-      url === '/download/mobile.apk' ||
-      url === '/download/watch.apk' ||
-      url === '/mobile-snap' ||
       url === '/api/growth/causal-insights'
     ) {
       const handled = await handleIntegrationRoutes(req, res, {
-        mobileAttention, currentStudyPage,
-        onMobileFocus: setMobileFocusLease,
         url,
         port,
         cors,
@@ -6907,39 +5740,22 @@ function startUi(port) {
         emitSystemPulse,
         AGENT,
         SENSOR_BUS,
-        MIJIA,
         OBSIDIAN,
         HEALTH,
         GROWTH,
         QUOTA2,
         VALIDT,
-        MOBILE,
         WATCH,
         SECRET_STORE,
-        AI_AUTOPILOT,
         LOCAL_AI_RUNTIME,
-        EVOLUTION,
-        PROACTIVE,
         MEMORY_STORE,
-        PROJECTS,
-        COMPANION,
-        EVAL_ENGINE,
-        LEARNING_PATH,
         readPageDb: readCurrentPages,
         dataDir: DATA_DIR,
         projectRoot: path.resolve(DIR, '..'),
-        ARCHIVE,
-        getAiModelCfg: archiveModel,
+        getAiModelCfg: getLocalAiModelCfg,
+        getCloudModelCfg: getCloudAiModelCfg,
         aiDispatch: AI_DISPATCH,
-        cloudChat,
-        getLearningModels: () => ({
-          local: resolveT2(modelCfgOf(PAGE, (cfg && cfg.system && cfg.system.brain) || (cfg && cfg.brain) || {})),
-          cloud: cfg && cfg.cloud && cfg.cloud.enabled !== false
-            ? resolveT2({ t2: cfg.cloud })
-            : resolveT2(PAGE),
-        }),
         quotaAudit,
-        pollMijiaAndBroadcast,
         onAfterRestore: () => reloadCfgIfChanged(true),
       });
       if (handled) return;
@@ -7023,39 +5839,13 @@ function startUi(port) {
       }
       const body = await readBody(req);
       const r = GROWTH.importTemplate(body || {});
-      if (r.ok) MOBILE.publishQuota().catch(error => HEALTH.recordError('mobile', error, '额度发布'));
+      if (r.ok) publishWatchQuota();
       res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(r));
     }
 
-    if (url === '/api/growth/pairing' && req.method === 'GET') {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' }));
-      }
-      const mCfg = (cfg && cfg.mobile) || {};
-      const relayUrl = String(mCfg.relayBaseUrl || '').trim();
-      const device = String(mCfg.device || 'phone').trim();
-      let deviceToken = '';
-      try {
-        const mj = JSON.parse(readFileSync(path.join(DATA_DIR, 'mobile.json'), 'utf8'));
-        const rawTok = String(mj.deviceToken || mj.phoneToken || mj.pcToken || '');
-        deviceToken = rawTok && SECRET_STORE ? SECRET_STORE.decryptString(rawTok) : rawTok;
-      } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-      const pairUri = relayUrl && deviceToken
-        ? `studyguard://pair?url=${encodeURIComponent(relayUrl)}&device=${encodeURIComponent(device)}&token=${encodeURIComponent(deviceToken)}`
-        : '';
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify({
-        ok: true,
-        configured: !!(relayUrl && deviceToken),
-        relayUrl,
-        device,
-        pairUri,
-      }));
-    }
-    if ((url.startsWith('/api/growth/') || url.startsWith('/api/proactive/') || url.startsWith('/api/memory/') || url.startsWith('/api/projects') || url.startsWith('/api/companion/') || url.startsWith('/api/eval/') || url.startsWith('/api/twin/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MOBILE, LEARNING_PATH, SENSOR_BUS, CAMERA_STATE, PROACTIVE, EVOLUTION, STRENGTH_FRONTIER, MEMORY_STORE, PROJECTS, COMPANION, EVAL_ENGINE, allowDirectionDraft: () => isLoopback && allowDirectionDraft(), embedText: embedMemoryText, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, aiDispatch: AI_DISPATCH, quotaAudit, flushValidStudy: settleValidStudy, log })) return;
-    if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { cloudChat, cliAgents: CLI_AGENTS, aiDispatch: AI_DISPATCH, journal: COPILOT_JOURNAL, pendingActions: COPILOT_PENDING_ACTIONS, MEMORY_STORE, embedText: embedMemoryText, CAMERA_STATE, OBSIDIAN, isLoopback, url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH, MIJIA, MOBILE, LEARNING_PATH, EVOLUTION, SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext, isSubstantiveNote, log })) return;
+    if ((url.startsWith('/api/growth/') || url.startsWith('/api/memory/') || url === '/api/camera/pulse') && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, SENSOR_BUS, CAMERA_STATE, MEMORY_STORE, embedText: embedMemoryText, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, aiDispatch: AI_DISPATCH, quotaAudit, flushValidStudy: settleValidStudy, log })) return;
+    if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { cloudChat, cliAgents: CLI_AGENTS, aiDispatch: AI_DISPATCH, journal: COPILOT_JOURNAL, pendingActions: COPILOT_PENDING_ACTIONS, MEMORY_STORE, embedText: embedMemoryText, CAMERA_STATE, OBSIDIAN, isLoopback, url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH, SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext, isSubstantiveNote, log })) return;
 
     if (url === '/api/ledger/adjust' && req.method === 'POST') {
       if (!originOk(req, port)) {
@@ -7766,16 +6556,6 @@ function startUi(port) {
     console.log(`界面已启动：${url}`);
     console.log('按 Ctrl+C 关闭。面板本身不计时（计时由守护循环负责），学习页面通过它的接口换额度。');
     console.log(`外部 agent 接口：GET ${url}api/agent/manifest（token 在 ${path.join(DATA_DIR, 'agent.json')}）`);
-    if (resolveListenHost(cfg) === '0.0.0.0' || (cfg && cfg.network && cfg.network.lanEnabled)) {
-      const mdns = createMdnsAdvertiser({
-        instanceName: `StudyGuard-${os.hostname().slice(0, 20)}`,
-        port,
-        getIpv4: detectBestLanIp,
-        onError: (err) => log('MDNS-WARN', '', (err && err.message) || String(err)),
-      });
-      mdns.start();
-      server.once('close', () => mdns.stop());
-    }
     // 小模型冷启动要十几秒，提前拉起来，别让第一次判定就超时
     if (PAGE.enabled !== false) {
       warmupT2(PAGE)
@@ -8022,7 +6802,6 @@ async function main() {
     const p = val('--ui', 39100);
     const lk = acquireGuardLock(p, 'ui');
     if (!lk.ok) { lk.holder ? reportLocked(lk) : reportLockError(lk); return; }
-    startArchive();
     return startUi(p);
   }
 
@@ -8194,7 +6973,6 @@ async function main() {
   taskDispatchActive = true;
   dispatchTick();
   setInterval(dispatchTick, 15000);
-  startArchive();
 
   if (MODE === 'quota') {
     const st = readState();
@@ -8207,20 +6985,6 @@ async function main() {
     };
     await tick();
     setInterval(tick, INTERVAL);
-
-    let lastMobileSync = 0;
-    const mobileTick = () => {
-      const m = cfg.mobile || {};
-      if (!m.enabled) return;
-      const every = Math.max(15, Number(m.pollSec) || 60) * 1000;
-      if (Date.now() - lastMobileSync < every) return;
-      lastMobileSync = Date.now();
-      MOBILE.sync()
-        .then((r) => { if (!r.ok && r.msg) log('MOBILE-SYNC', '', r.msg); })
-        .catch((e) => log('MOBILE-ERR', '', String((e && e.message) || e)));
-    };
-    setTimeout(mobileTick, 5000);
-    setInterval(mobileTick, 5000);
 
     let lastWatchSync = 0;
     const watchTick = () => {

@@ -23,10 +23,6 @@ export async function handleCopilotRoutes(req, res, {
   QUOTA2,
   VALIDT,
   WATCH,
-  MIJIA,
-  MOBILE,
-  LEARNING_PATH,
-  EVOLUTION,
   SSE_CLIENTS,
   MAX_SSE_CLIENTS,
   UNLOCK_PATH,
@@ -245,7 +241,7 @@ export async function handleCopilotRoutes(req, res, {
         return sendJson(res, 200, { ok: true, executed: false, reply: '已取消操作，未改动任何数据。' }, cors);
       }
       const result = prepareOrExecuteAction({ type: entry.type, args: entry.args }, {
-        GROWTH, QUOTA2, VALIDT, WATCH, MOBILE, OBSIDIAN, MEMORY_STORE, embedText, pendingStore,
+        GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MEMORY_STORE, embedText, pendingStore,
         emitSystemPulse, getAttentionCoherence, quotaAudit, log, confirmed: true,
       });
       if (!result.ok) {
@@ -285,11 +281,6 @@ export async function handleCopilotRoutes(req, res, {
         if (!agentState?.ready || agentState.revision !== body.agentRevision || agentState.routeMode === 'local' || typeof body.message !== 'string' || message.length > 16000)
           return sendJson(res, 400, { ok: false, error: '请核对本机 Agent 状态及问题长度（最多 16000 字）' }, cors);
       }
-      // 4.0 副脑自然语言自动捕获生活事件记忆（如“感冒”“出差”“冲刺DDL”）
-      const detectedLife = EVOLUTION.detectLifeContextFromText(message);
-      if (detectedLife && detectedLife.ok && detectedLife.item) {
-        emitSystemPulse('life_context', `🧠 副脑已自动记住阶段状态「${detectedLife.item.label}」（${detectedLife.item.ttlDays} 天 · ${detectedLife.item.mode === 'gentle_override' ? '已自动开启温柔保护' : '已切入冲刺语境'}）`, { priority: 'low' });
-      }
       const dash = GROWTH.getDashboard({
         vitalState: WATCH.status().hostVitalState,
         quotaSummary: QUOTA2.summary(),
@@ -327,7 +318,7 @@ export async function handleCopilotRoutes(req, res, {
       let pendingAction = null;
       let memorySaved = null;
       const actionCtx = {
-        GROWTH, QUOTA2, VALIDT, WATCH, MOBILE, OBSIDIAN, MEMORY_STORE, embedText, pendingStore, dash,
+        GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MEMORY_STORE, embedText, pendingStore, dash,
         emitSystemPulse, getAttentionCoherence, quotaAudit, log, confirmed: false,
       };
       const detAction = rawImage ? null : detectDeterministicAction(message, {
@@ -404,35 +395,24 @@ export async function handleCopilotRoutes(req, res, {
             const trialsBlock = (dash.trials || []).filter((t) => t && t.status !== 'done').slice(0, 3)
               .map((t) => `- 试炼「${t.title}」(${(t.steps || []).filter((s) => s.done).length}/${(t.steps || []).length})`)
               .join('\n');
-            const mjRead = (MIJIA && typeof MIJIA.status === 'function' ? MIJIA.status() : null)?.lastReading;
-            const radarTxt = mjRead && mjRead.present != null
-              ? `${mjRead.present ? '在座' : '离座'}${mjRead.lux != null ? ` · 光照 ${mjRead.lux}lx` : ''}`
-              : '未接入';
             const camFresh = Boolean(CAMERA_STATE && CAMERA_STATE.enabled && (Date.now() - (CAMERA_STATE.updatedAt || 0) < 35_000));
             const visionTxt = camFresh
               ? `${CAMERA_STATE.present ? '在座' : `离座 ${CAMERA_STATE.awaySec || 0} 秒`} · 环境光 ${CAMERA_STATE.ambientLuma ?? '--'}${CAMERA_STATE.postureHint === 'too_close' ? ' · 距离偏近' : CAMERA_STATE.postureHint === 'dark_room' ? ' · 偏暗' : ''}`
               : (CAMERA_STATE && CAMERA_STATE.enabled ? '已开启待采样' : '未开启');
-            const arch = dash.archetype || {};
-            const dopa = dash.dopamineBaseline || {};
-            const dopaSummary = dopa.insufficientData
-              ? '行为节律估算：样本不足，暂不估分'
-              : `行为节律估分 ${dopa.score}/100（非生理测量）`;
-            const rad = dash.relapseRadar || {};
-            const lawsText = (dash.cognitiveFingerprint && dash.cognitiveFingerprint.laws || []).map((l) => l.text).join('；');
             const nowObj = new Date();
             const pad2 = (n) => String(n).padStart(2, '0');
             const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
             const hourNow = nowObj.getHours();
             const periodNow = hourNow < 6 ? '凌晨' : hourNow < 12 ? '上午' : hourNow < 14 ? '中午' : hourNow < 18 ? '下午' : hourNow < 22 ? '晚间' : '深夜';
             const localNowText = `${nowObj.getFullYear()}-${pad2(nowObj.getMonth() + 1)}-${pad2(nowObj.getDate())} ${pad2(hourNow)}:${pad2(nowObj.getMinutes())}（${weekdays[nowObj.getDay()]} · ${periodNow}）`;
-            const localUserText = `当前本机时间：${localNowText}\n宿主：${p.hostName || '宿主'} Lv.${dash.hostLevel} ${dash.hostTitle ? dash.hostTitle.name : ''}｜天命流派：${arch.name || '稳健长跑者'}（T型指数 ${arch.tShapeIndex || 0}）\n体征：${v.label || '未接入'}（${v.reason || '常规'}）｜书桌雷达：${radarTxt}｜视觉感知：${visionTxt}｜${dopaSummary}\n心魔风险：${rad.hazardScore || 12}%（${rad.label || '平稳'}）\n心流与节律：${flow.label || '常规'}（建议 ${flow.recommendedMin || 25} 分）；${chrono.ultradianAlert ? '超日节律已近90分疲劳阈值' : (chrono.isGoldenNow ? '当前为宿主黄金高产时段' : '常规时段')}\n个人法则：${lawsText}\n娱乐余量：${q.remainMin ?? '--'} 分钟｜成长币：${dash.coins ?? 0} 币｜近7日成果：${ins.activeDays7 || 0}/7 天（连击 ${ins.streak || 0} 天）\n当前主线：${mainTop ? mainTop.title : '暂无'}${trialsBlock ? `\n进行中试炼：\n${trialsBlock}` : ''}${obsBlock ? `\n${obsBlock}` : ''}${memBlock}${longMemBlock}\n宿主对你说：${message}`;
+            const localUserText = `当前本机时间：${localNowText}\n宿主：${p.hostName || '宿主'} Lv.${dash.hostLevel} ${dash.hostTitle ? dash.hostTitle.name : ''}\n体征：${v.label || '未接入'}（${v.reason || '常规'}）｜视觉感知：${visionTxt}\n心流与节律：${flow.label || '常规'}（建议 ${flow.recommendedMin || 25} 分）；${chrono.ultradianAlert ? '超日节律已近90分疲劳阈值' : (chrono.isGoldenNow ? '当前为高产时段' : '常规时段')}\n娱乐余量：${q.remainMin ?? '--'} 分钟｜成长币：${dash.coins ?? 0} 币｜近7日成果：${ins.activeDays7 || 0}/7 天（连击 ${ins.streak || 0} 天）\n当前主线：${mainTop ? mainTop.title : '暂无'}${trialsBlock ? `\n进行中试炼：\n${trialsBlock}` : ''}${obsBlock ? `\n${obsBlock}` : ''}${memBlock}${longMemBlock}\n宿主对你说：${message}`;
             const localUserContent = rawImage
               ? [{ type: 'text', text: localUserText }, { type: 'image_url', image_url: { url: rawImage } }]
               : localUserText;
             const out = await chatText(mcfg, [
               {
                 role: 'system',
-                content: `你是宿主的专属个人成长系统（风格：${(p.persona && p.persona.tone) || '冷静直接'}），已直读宿主的当前本机时间、视觉感知状态、Obsidian 知识库、长期语义记忆、试炼、手表体征与雷达状态。用中文直接清晰回复，有「系统在场感」，若宿主提问或卡壳，优先引用其真实写过的笔记与记忆给出精准破冰建议或 1 个 5 分钟最小行动，禁止空洞说教。\n${ACTION_PROMPT_GUIDE}`,
+                content: `你是宿主的专属个人成长副脑（风格：${(p.persona && p.persona.tone) || '冷静直接'}），已直读宿主的当前本机时间、视觉感知状态、Obsidian 知识库、长期语义记忆、试炼与手表体征。用中文直接清晰回复，优先引用其真实写过的笔记与记忆给出精准破冰建议或 1 个 5 分钟最小行动，禁止空洞说教。\n${ACTION_PROMPT_GUIDE}`,
               },
               ...historyMsgs,
               {
@@ -466,9 +446,7 @@ export async function handleCopilotRoutes(req, res, {
       const buildScopedMessages = (scopes, { toolPolicy = 'none' } = {}) => {
         const context = [];
         if (scopes.includes('tasks')) {
-          const mjRead = (MIJIA && typeof MIJIA.status === 'function' ? MIJIA.status() : null)?.lastReading;
           const camFresh = Boolean(CAMERA_STATE && CAMERA_STATE.enabled && (Date.now() - (CAMERA_STATE.updatedAt || 0) < 35_000));
-          const rad = dash.relapseRadar || {};
           const activeSess = dash.quests?.activeSession || null;
           context.push('主线、额度与实时状态：' + JSON.stringify({
             level: dash.hostLevel,
@@ -479,11 +457,9 @@ export async function handleCopilotRoutes(req, res, {
             recommendedMin: flow.recommendedMin,
             quota: { remainMin: q.remainMin ?? 0, earnedMin: q.earnedMin ?? 0, consumedMin: q.consumedMin ?? 0, coins: dash.coins ?? 0 },
             vital: { label: v.label || '未接入', reason: v.reason || '' },
-            relapseRisk: { score: rad.hazardScore ?? 12, label: rad.label || '平稳', countermeasure: rad.countermeasure?.label || '' },
             vision: camFresh
               ? { enabled: true, present: Boolean(CAMERA_STATE.present), awaySec: CAMERA_STATE.awaySec || 0, ambientLuma: CAMERA_STATE.ambientLuma, postureHint: CAMERA_STATE.postureHint }
               : { enabled: Boolean(CAMERA_STATE?.enabled) },
-            radar: mjRead && mjRead.present != null ? { present: Boolean(mjRead.present), lux: mjRead.lux ?? null } : null,
             shop: (dash.shop || dash.quests?.shop || []).slice(0, 6).map((item) => ({ title: item.title, costCoins: item.costCoins, grantMinutes: item.grantMinutes || 0 })),
             trials: (dash.trials || []).filter((t) => t && t.status !== 'done').slice(0, 3).map((t) => [t.title, t.steps?.filter((step) => step.done).length, t.steps?.length]),
           }));
@@ -772,9 +748,6 @@ export async function handleCopilotRoutes(req, res, {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
       const r = GROWTH.resolveReview(String(body.artifactId || ''), body || {});
-      if (r.ok && body.accept && r.artifact && r.artifact.questId && LEARNING_PATH.get().tasks.some((task) => task.questId === r.artifact.questId)) {
-        LEARNING_PATH.recordOutcome({ questId: r.artifact.questId, result: 'completed', difficulty: r.artifact.userNote || '' });
-      }
       if (r.ok && r.rewardMin > 0) {
         const eventId = `quest_review:${body.artifactId}`;
         const got = QUOTA2.addEarned(r.rewardMin, { eventId, source: 'growth_review' });

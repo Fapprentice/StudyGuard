@@ -23,10 +23,10 @@ export const ACTION_PROMPT_GUIDE = [
   '- inscribe_chronicle: {"title":"可选标题","detail":"今日纪要正文"}（铭刻今日编年史）',
   '- decompose_goal: {"goal":"大目标描述"}（打开AI目标拆解器）',
   '- run_evolution: {}（触发系统进化基因评估）',
-  '- navigate_view: {"view":"home|tasks|growth|kb","section":"overview|plan|rhythm|lab|shop|history"}（切换页面）',
+  '- navigate_view: {"view":"home|tasks|growth|kb","section":"overview|shop|history"}（切换页面）',
   '- set_theme: {"mode":"dark|light|toggle"}（切换深浅护眼主题）',
-  '- open_panel: {"panel":"devices|vision|wallet|autopilot|ai|cloud|agents|profile|proactive|health|weekly|hub|knowledge_map"}（打开指定控制面板）',
-  '- sync_devices: {"target":"all|watch|mobile|obsidian"}（同步设备数据）',
+  '- open_panel: {"panel":"devices|vision|wallet|autopilot|ai|cloud|agents|profile|health|weekly|hub|knowledge_map"}（打开指定控制面板）',
+  '- sync_devices: {"target":"all|watch|obsidian"}（同步手表或知识库数据）',
   '- capture_vision: {"question":"想看什么"}（显式请求截取单帧摄像头画面分析）',
   '- redeem_reward: {"title":"奖励商店项目名称"}（兑换现实奖励，需用户点确认）',
   '- delete_quest: {"title":"要删除的主线任务标题"}（需用户点确认）',
@@ -67,9 +67,9 @@ const CONFIRM_ACTIONS = new Set([
 ]);
 
 const VALID_NAV_VIEWS = new Set(['home', 'tasks', 'growth', 'kb']);
-const VALID_GROWTH_SECTIONS = new Set(['overview', 'plan', 'rhythm', 'lab', 'shop', 'history']);
-const VALID_PANELS = new Set(['devices', 'vision', 'wallet', 'autopilot', 'ai', 'cloud', 'agents', 'profile', 'proactive', 'health', 'weekly', 'hub', 'knowledge_map']);
-const VALID_SYNC_TARGETS = new Set(['all', 'watch', 'mobile', 'obsidian']);
+const VALID_GROWTH_SECTIONS = new Set(['overview', 'shop', 'history']);
+const VALID_PANELS = new Set(['devices', 'vision', 'wallet', 'autopilot', 'ai', 'cloud', 'agents', 'profile', 'health', 'weekly', 'hub', 'knowledge_map']);
+const VALID_SYNC_TARGETS = new Set(['all', 'watch', 'obsidian']);
 
 export function detectDeterministicAction(message, { allowMemory = false } = {}) {
   const msg = String(message || '').trim();
@@ -128,9 +128,6 @@ export function detectDeterministicAction(message, { allowMemory = false } = {})
   if (/^(?:帮我|请)?(?:立即)?同步(?:一下)?(?:手表|手环)[。！!]*$/.test(msg)) {
     return { type: 'sync_devices', args: { target: 'watch' } };
   }
-  if (/^(?:帮我|请)?(?:立即)?同步(?:一下)?手机[。！!]*$/.test(msg)) {
-    return { type: 'sync_devices', args: { target: 'mobile' } };
-  }
   if (/^(?:帮我|请)?(?:立即)?同步(?:全部|所有)?设备[。！!]*$/.test(msg)) {
     return { type: 'sync_devices', args: { target: 'all' } };
   }
@@ -186,10 +183,9 @@ export function detectDeterministicAction(message, { allowMemory = false } = {})
     [/^(?:帮我|请)?打开(?:云端\s*AI\s*设置|云端设置)[。！!]*$/i, 'cloud'],
     [/^(?:帮我|请)?打开(?:本机\s*Agent\s*设置|Agent\s*设置)[。！!]*$/i, 'agents'],
     [/^(?:帮我|请)?打开(?:个人设置|定制专属系统|个人档案)[。！!]*$/, 'profile'],
-    [/^(?:帮我|请)?打开(?:主动智能|记忆中枢)[。！!]*$/, 'proactive'],
     [/^(?:帮我|请)?打开(?:功能运行健康|系统诊断|健康面板)[。！!]*$/, 'health'],
     [/^(?:帮我|请)?打开(?:战略)?周报(?:诊断)?[。！!]*$/, 'weekly'],
-    [/^(?:帮我|请)?打开(?:进化中枢|工具箱)[。！!]*$/, 'hub'],
+    [/^(?:帮我|请)?打开(?:AI\s*中枢|备份中心|工具箱)[。！!]*$/i, 'hub'],
     [/^(?:帮我|请)?打开(?:知识星图|概念星图)[。！!]*$/, 'knowledge_map'],
   ];
   for (const [re, panel] of panelMap) {
@@ -429,7 +425,9 @@ export function prepareOrExecuteAction(action, {
   }
 
   const publishQuota = () => {
-    if (MOBILE && typeof MOBILE.publishQuota === 'function') {
+    if (WATCH && typeof WATCH.publishQuota === 'function') {
+      WATCH.publishQuota(QUOTA2).catch((error) => log('WATCH-QUOTA', '', error.message || String(error)));
+    } else if (MOBILE && typeof MOBILE.publishQuota === 'function') {
       MOBILE.publishQuota().catch((error) => log('MOBILE-QUOTA', '', error.message || String(error)));
     }
   };
@@ -735,7 +733,7 @@ export function prepareOrExecuteAction(action, {
     const actionTaken = {
       type: 'run_evolution',
       label,
-      uiEffect: { type: 'navigate', view: 'growth', section: 'lab' },
+      uiEffect: { type: 'navigate', view: 'growth', section: 'overview' },
     };
     emitSystemPulse('copilot_action', actionTaken.label, { fromCopilot: true });
     return { ok: true, actionTaken };
@@ -767,10 +765,10 @@ export function prepareOrExecuteAction(action, {
   if (type === 'open_panel') {
     const panel = VALID_PANELS.has(args.panel) ? args.panel : 'devices';
     const panelNames = {
-      devices: '多端设备管理', vision: '视觉感知控制面板', wallet: '时间钱包',
+      devices: '应用白名单与手表体征', vision: '视觉感知控制面板', wallet: '时间钱包',
       autopilot: '托管控制面板', ai: '本地 AI 控制面板', cloud: '云端 AI 设置',
-      agents: '本机 Agent 设置', profile: '个人成长设置', proactive: '主动智能与记忆中枢',
-      health: '功能运行健康面板', weekly: '系统战略周报', hub: '进化中枢工具箱', knowledge_map: '知识星图',
+      agents: '本机 Agent 设置', profile: '个人成长设置',
+      health: '功能运行健康面板', weekly: '系统战略周报', hub: 'AI 与备份中枢', knowledge_map: '知识星图',
     };
     const actionTaken = {
       type: 'open_panel',
@@ -782,7 +780,7 @@ export function prepareOrExecuteAction(action, {
 
   if (type === 'sync_devices') {
     const target = VALID_SYNC_TARGETS.has(args.target) ? args.target : 'all';
-    const targetNames = { all: '全部设备与笔记库', watch: '智能手表', mobile: '手机端', obsidian: 'Obsidian 知识库' };
+    const targetNames = { all: '手表与知识库', watch: '智能手表', obsidian: 'Obsidian 知识库' };
     const actionTaken = {
       type: 'sync_devices',
       label: `已触发同步：${targetNames[target]}`,

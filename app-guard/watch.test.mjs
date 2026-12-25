@@ -2,7 +2,6 @@ import test from 'node:test';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { openDb } from '../relay/src/db.mjs';
 import { createRelay } from '../relay/src/server.mjs';
-import { personalStateAction } from './personal-state.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -161,18 +160,14 @@ test('watch: signed local Relay to device preview preserves per-metric origin an
     assert.equal((await response.json()).accepted, 1);
     assert.equal((await watch.sync()).ok, true);
   };
-  const preview = () => personalStateAction({
-    consent: true, mode: 'device', signals: [{ authorized: true, source: 'self', kind: 'self_report',
-      atMs: Date.now(), hint: 'ease', confidence: 0.8 }],
-  }, { work: false, quiet: false, watchOptIn: true, readWatch: watch.status });
-
   const now = Date.now();
   const measured = now - 90_000;
   await post({ batchId: 'watch-legacy-1', capturedAt: new Date(now - 50_000).toISOString(), metrics: { stress: 74 } });
-  assert.deepEqual(preview(), { ok: false, error: 'unavailable', availability: 'watch_time_unknown' });
+  assert.equal(watch.status().latest.metricMeta.stress.quality, 'unverified');
+  assert.equal(watch.status().hostVitalState.code, 'unavailable');
   await post({ batchId: 'watch-stale-2', capturedAt: new Date(now - 40_000).toISOString(),
-    metrics: { stress: 74 }, metricTimes: { stress: now - 6 * 60_000 } });
-  assert.deepEqual(preview(), { ok: false, error: 'unavailable', availability: 'watch_expired' });
+    metrics: { stress: 74 }, metricTimes: { stress: now - 4 * 60 * 60_000 } });
+  assert.equal(watch.status().latest.metricMeta.stress.stale, true);
   await post({ batchId: 'watch-active-3', capturedAt: new Date(now - 30_000).toISOString(),
     metrics: { stress: 74, hr: 86 }, metricTimes: { stress: measured, hr: now - 31_000 },
     metricMeta: { stress: { source: 'measureReport', unit: 'score' } } });
@@ -182,14 +177,13 @@ test('watch: signed local Relay to device preview preserves per-metric origin an
   assert.equal(current.metricMeta.stress.measuredAt, current.metricTimes.stress);
   assert.equal(current.metricMeta.stress.source, 'measureReport');
   assert.equal(current.metricMeta.stress.unit, 'score');
-  assert.equal(preview().recommendation, 'offer_shorter_step');
+  assert.equal(watch.status().hostVitalState.code, 'high-stress');
   await post({ batchId: 'watch-partial-4', capturedAt: new Date(now - 10_000).toISOString(),
     metrics: { hr: 80 }, metricTimes: { hr: now - 11_000 } });
   const partial = watch.status().latest;
   assert.equal(partial.metricTimes.stress, current.metricTimes.stress);
   assert.equal(partial.metricMeta.stress.fromFallback, true);
   assert.equal(partial.metricMeta.stress.source, 'measureReport');
-  assert.deepEqual(preview(), { ok: false, error: 'unavailable', availability: 'watch_no_signal' });
 });
 
 test('watch: skin temperature alone cannot imply a study state or device advice', (t) => {
@@ -200,12 +194,10 @@ test('watch: skin temperature alone cannot imply a study state or device advice'
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const config = { device, relayBaseUrl: 'https://relay.invalid' };
   const watch = createWatchSync({ dataDir, getConfig: () => ({ watch: config }) });
-  const preview = () => personalStateAction({ consent: true, mode: 'device' },
-    { work: false, quiet: false, watchOptIn: true, readWatch: watch.status });
   assert.equal(watch.status().hostVitalState.code, 'unavailable');
-  assert.deepEqual(preview(), { ok: false, error: 'unavailable', availability: 'watch_no_reading' });
+  assert.equal(watch.status().sourceConfigured, true);
   config.relayBaseUrl = '';
-  assert.deepEqual(preview(), { ok: false, error: 'unavailable', availability: 'watch_not_configured' });
+  assert.equal(watch.status().sourceConfigured, false);
 });
 
 test('verifiedWatchSleepHours accepts fresh measured sleep and rejects stale, fallback, disabled or invalid clocks', () => {

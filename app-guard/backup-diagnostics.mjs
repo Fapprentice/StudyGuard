@@ -39,17 +39,8 @@ export const BACKUP_WHITELIST = [
   'pageoverride.json',
   'devices.json',
   'obsidian-bridge.json',
-  'evolution-state.json',
-  'evolution-log.jsonl',
-  'learning-path.json',
-  'ai-autopilot.json',
-  'proactive-state.json',
-  'strength-frontier.json',
   'memory-store.json',
-  'projects.json',
-  'strength-profile.json',
-  'companion-chat.json',
-  'eval-metrics.json',
+  'watch-state.json',
 ];
 
 const SECRET_KEY_RE = /(token|secret|apikey|api_key|password|passphrase|cookie|ssecurity|bindkey|authorization)/i;
@@ -456,12 +447,10 @@ export function restoreBackupArchive({
 }
 
 export function buildDiagnosticBundle({
-  appVersion = '3.1.0',
+  appVersion = '5.0.0',
   healthSnapshot = null,
   quotaSummary = null,
-  mobileStatus = null,
   watchStatus = null,
-  mijiaStatus = null,
   obsidianStatus = null,
   sensorMesh = null,
   secretStoreMode = 'unknown',
@@ -495,9 +484,7 @@ export function buildDiagnosticBundle({
       paused: !!quotaSummary.paused,
       epoch: quotaSummary.epoch,
     } : null,
-    mobile: mobileStatus,
     watch: watchStatus,
-    mijia: mijiaStatus,
     obsidian: obsidianStatus,
     sensorMesh: sensorMesh ? {
       online: sensorMesh.online,

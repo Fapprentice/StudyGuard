@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSensorBus, decodeMiBeacon } from './sensor-bus.mjs';
-import { rc4Crypt, buildEncParams, createMijiaRadarBridge } from './mijia-radar.mjs';
 
 test('sensor-bus: zero-config plug-and-play device registration and confidence-weighted fusion', () => {
   let now = Date.parse('2026-12-03T19:00:00Z');
@@ -129,63 +128,6 @@ test('sensor-bus: atomic persistence across restart, corrupt file recovery and s
   }
 });
 
-test('mijia-radar: RC4-1024 round-trip and ES3BB MIoT property ingestion into SensorBus', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-mijia-'));
-  try {
-    // 1. 验证小米 RC4-1024 对称加解密自洽
-    const key = Buffer.from('0123456789abcdef0123456789abcdef', 'hex');
-    const plain = Buffer.from('{"did":"123","siid":2,"piid":1078}', 'utf8');
-    const enc = rc4Crypt(key, plain);
-    assert.notDeepEqual(enc, plain);
-    assert.deepEqual(rc4Crypt(key, enc), plain);
-
-    // 2. 验证 buildEncParams 生成完整签名字段
-    const ssec = Buffer.from('abcdef0123456789').toString('base64');
-    const { params } = buildEncParams('/miotspec/prop/get', ssec, { params: [] }, 1700000000000);
-    assert.ok(params.data && params.rc4_hash__ && params.signature && params._nonce && params.ssecurity === ssec);
-
-    // 3. 模拟已绑定 ES3BB 拉取 2.1078(有人=1) / 2.1005(光照=144lx) / 4.1003(电量=92%) 自动注入 SensorBus
-    writeFileSync(path.join(dir, 'mijia.json'), JSON.stringify({
-      userId: '10001',
-      ssecurity: ssec,
-      serviceToken: 'mock_token',
-      selectedDid: 'es3_did_1',
-      selectedName: '领普人体存在传感器ES3',
-      selectedModel: 'linp.sensor_occupy.es2',
-      devices: [{ did: 'es3_did_1', name: '领普人体存在传感器ES3', model: 'linp.sensor_occupy.es2', isOnline: true }],
-    }));
-
-    const bus = createSensorBus({ dataDir: dir });
-    const mockFetch = async () => ({
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({
-        code: 0,
-        result: [
-          { did: 'es3_did_1', siid: 2, piid: 1078, code: 0, value: 1 },
-          { did: 'es3_did_1', siid: 2, piid: 1079, code: 0, value: 0 },
-          { did: 'es3_did_1', siid: 2, piid: 1005, code: 0, value: 144 },
-          { did: 'es3_did_1', siid: 4, piid: 1003, code: 0, value: 92 },
-        ],
-      }),
-    });
-
-    const bridge = createMijiaRadarBridge({ dataDir: dir, sensorBus: bus, fetchImpl: mockFetch });
-    const r = await bridge.pollNow();
-    assert.equal(r.ok, true);
-    assert.equal(r.reading.present, true);
-    assert.equal(r.reading.lux, 144);
-    assert.equal(r.reading.battery, 92);
-
-    const fused = bus.fuse();
-    assert.equal(fused.presence.present, true);
-    assert.ok(fused.presence.sources.includes('mijia-es3_did_1'));
-    assert.equal(fused.environment.ambientLuma, 120); // sqrt(144)*10 = 120
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('sensor-bus: local MiBeacon 0xFE95 BLE packet decoding and direct ingest', () => {
   // 构造明文 MiBeacon v5 (frameCtrl=0x5040: hasObject=1, version=5; productId=0x50FB; frameCnt=0x01; obj 0x1017 len=4 val=0(有人) + obj 0x1007 len=3 val=100lux)
   const pkt = Buffer.from([
@@ -215,114 +157,4 @@ test('sensor-bus: local MiBeacon 0xFE95 BLE packet decoding and direct ingest', 
   assert.equal(res.ok, true);
   assert.equal(bus.fuse().presence.present, true);
   assert.equal(bus.fuse().environment.ambientLuma, 100);
-});
-
-test('mijia-radar: auto-refreshes expired serviceToken via passToken on HTTP 426 and retries poll', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-mijia-refresh-'));
-  try {
-    const oldSsec = Buffer.from('old_ssecurity_16').toString('base64');
-    const newSsec = Buffer.from('new_ssecurity_16').toString('base64');
-    writeFileSync(path.join(dir, 'mijia.json'), JSON.stringify({
-      userId: '10001',
-      ssecurity: oldSsec,
-      serviceToken: 'expired_token',
-      passToken: 'valid_pass_token',
-      selectedDid: 'es3_did_1',
-      selectedName: '领普人体存在传感器ES3',
-      selectedModel: 'linp.sensor_occupy.es2',
-      devices: [{ did: 'es3_did_1', name: '领普人体存在传感器ES3', model: 'linp.sensor_occupy.es2', isOnline: true }],
-    }));
-
-    const calls = [];
-    const mockFetch = async (url, opts) => {
-      calls.push({ url: String(url), cookie: opts?.headers?.Cookie || '' });
-      if (String(url).includes('/miotspec/prop/get') && String(opts?.headers?.Cookie || '').includes('expired_token')) {
-        return {
-          ok: false,
-          status: 426,
-          text: async () => JSON.stringify({ code: 0, message: 'SERVICETOKEN_EXPIRED' }),
-        };
-      }
-      if (String(url).includes('/pass/serviceLogin')) {
-        return {
-          ok: true,
-          status: 200,
-          text: async () => '&&&START&&&' + JSON.stringify({
-            code: 0,
-            ssecurity: newSsec,
-            location: 'https://sts.api.io.mi.com/sts?ticket=ok',
-            passToken: 'rotated_pass_token',
-          }),
-        };
-      }
-      if (String(url).includes('sts.api.io.mi.com')) {
-        return {
-          ok: false,
-          status: 302,
-          headers: {
-            getSetCookie: () => ['serviceToken=fresh_token_123; Path=/; HttpOnly'],
-            get: () => 'serviceToken=fresh_token_123; Path=/; HttpOnly',
-          },
-          text: async () => '',
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify({
-          code: 0,
-          result: [
-            { did: 'es3_did_1', siid: 2, piid: 1078, code: 0, value: 1 },
-            { did: 'es3_did_1', siid: 2, piid: 1079, code: 0, value: 0 },
-            { did: 'es3_did_1', siid: 2, piid: 1005, code: 0, value: 64 },
-            { did: 'es3_did_1', siid: 4, piid: 1003, code: 0, value: 98 },
-          ],
-        }),
-      };
-    };
-
-    const bus = createSensorBus({ dataDir: dir });
-    const bridge = createMijiaRadarBridge({ dataDir: dir, sensorBus: bus, fetchImpl: mockFetch });
-    const r = await bridge.pollNow();
-    assert.equal(r.ok, true);
-    assert.equal(r.reading.present, true);
-    assert.equal(r.reading.lux, 64);
-    assert.equal(r.reading.battery, 98);
-    assert.equal(bridge.status().lastError, '');
-    assert.equal(calls.filter((c) => c.url.includes('/pass/serviceLogin')).length, 1);
-    assert.ok(calls.some((c) => c.url.includes('/miotspec/prop/get') && c.cookie.includes('fresh_token_123')));
-    assert.equal(bus.fuse().presence.present, true);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('mijia-radar: expired token without passToken fails with clear error and enters backoff', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-mijia-expired-'));
-  try {
-    writeFileSync(path.join(dir, 'mijia.json'), JSON.stringify({
-      userId: '10001',
-      ssecurity: Buffer.from('old_ssecurity_16').toString('base64'),
-      serviceToken: 'expired_token',
-      selectedDid: 'es3_did_1',
-    }));
-    let fetchCount = 0;
-    const bridge = createMijiaRadarBridge({
-      dataDir: dir,
-      fetchImpl: async () => {
-        fetchCount += 1;
-        return { ok: false, status: 426, text: async () => '{"code":0,"message":"SERVICETOKEN_EXPIRED"}' };
-      },
-    });
-    const first = await bridge.pollNow();
-    assert.equal(first.ok, false);
-    assert.match(first.error, /重新扫码/);
-    const second = await bridge.pollNow();
-    assert.equal(second.ok, false);
-    assert.equal(second.skipped, true);
-    assert.equal(second.backoff, true);
-    assert.equal(fetchCount, 1);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });

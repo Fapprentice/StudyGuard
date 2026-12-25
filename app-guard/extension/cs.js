@@ -170,22 +170,6 @@
       ? `<div class="proto">契约触发：如果${esc(proto.ifTrigger)}，就<strong>${esc(proto.thenAction)}</strong></div>`
       : '';
 
-    const shownAt = Date.now();
-    let feedbackSent = false;
-    function sendBrakeFeedback(action) {
-      if (feedbackSent) return;
-      feedbackSent = true;
-      try {
-        chrome.runtime.sendMessage({
-          type: 'proactive_feedback',
-          kind: 'mind_brake',
-          action,
-          contextKey: `ext:${location.hostname}`,
-          latencyMs: Math.max(0, Date.now() - shownAt),
-        }).catch(() => {});
-      } catch (err) { console.warn('[sg-ext]', err); }
-    }
-
     shadow.innerHTML = `
       <style>
         @keyframes sgBrakeIn {
@@ -261,7 +245,6 @@
     const honorBtn = shadow.getElementById('sgHonor');
     if (honorBtn && proto) {
       honorBtn.onclick = () => {
-        sendBrakeFeedback('engaged');
         honorBtn.disabled = true;
         honorBtn.textContent = '结算中…';
         try {
@@ -280,16 +263,13 @@
       };
     }
     shadow.getElementById('sgGo').onclick = () => {
-      sendBrakeFeedback('engaged');
       window.location.href = targetHostUrl;
     };
     shadow.getElementById('sgClose').onclick = () => {
-      sendBrakeFeedback('dismissed');
       host.remove();
     };
     document.documentElement.appendChild(host);
     let hideTimer = setTimeout(() => {
-      sendBrakeFeedback('ignored');
       try { host.remove(); } catch (err) { console.warn('[sg-ext]', err); }
     }, 22000);
     const pillEl = shadow.getElementById('sgPill');
@@ -297,7 +277,6 @@
       pillEl.addEventListener('mouseenter', () => { clearTimeout(hideTimer); });
       pillEl.addEventListener('mouseleave', () => {
         hideTimer = setTimeout(() => {
-          sendBrakeFeedback('ignored');
           try { host.remove(); } catch (err) { console.warn('[sg-ext]', err); }
         }, 8000);
       });

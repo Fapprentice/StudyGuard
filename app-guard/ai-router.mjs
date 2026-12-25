@@ -1,7 +1,44 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { redactSensitiveText } from './learning-path.mjs';
 import { tokenizeHybrid } from './memory-store.mjs';
+
+export function redactSensitiveText(value) {
+  if (typeof value !== 'string') throw new TypeError('value must be text');
+  let text = value;
+  const counts = { names: 0, phones: 0, addresses: 0, emails: 0, identityNumbers: 0, urlParameters: 0 };
+  const replace = (pattern, label, category) => {
+    text = text.replace(pattern, () => {
+      counts[category] += 1;
+      return `【${label}已脱敏】`;
+    });
+  };
+  replace(/((?:真实)?姓名|联系人|收件人|本人姓名|用户姓名)\s*[:：]?\s*[\u3400-\u9fff]{2,4}/g, '姓名', 'names');
+  replace(/(?:我叫|本人叫|我是|本人是|名字是|姓名为|联系人是)\s*[\u3400-\u9fff]{2,4}(?=[，,。；;、！？!?：:]|$)/g, '姓名', 'names');
+  replace(/(?<![\u3400-\u9fff])[\u3400-\u9fff]{2,4}(?:先生|女士|小姐|同学)(?![\u3400-\u9fff])/g, '姓名', 'names');
+  replace(/(?:详细)?(?:家庭|居住|收件|联系|工作)?(?:地址|住址|居住地|家庭住址)\s*[:：]?\s*[^，,。；;\n]{4,100}/g, '地址', 'addresses');
+  replace(/(?:住在|居住于|位于)\s*(?:中国)?[\u3400-\u9fff\d-]{2,30}(?:省|自治区|特别行政区|市|州|地区|盟|区|县|旗|街道|乡|镇|路|街|巷|弄|号|栋|幢|单元|室)[\u3400-\u9fff\d#-]{0,24}/g, '地址', 'addresses');
+  replace(/(?<!\d)(?:\d[ -]?){17}[\dXx](?!\d)|(?<!\d)\d{15}(?!\d)/g, '证件号', 'identityNumbers');
+  replace(/(?<!\d)(?:\d[ -]?){15,18}\d(?!\d)/g, '证件号', 'identityNumbers');
+  replace(/(?<!\d)(?:\+?86[-\s]?)?1[3-9](?:[-\s]?\d){9}(?!\d)/g, '电话', 'phones');
+  replace(/(?<!\d)(?:\+?\d{1,3}[-\s]?)?0\d{2,3}[-\s]?\d{7,8}(?:[-\s]分机?\d{1,6})?(?!\d)/g, '电话', 'phones');
+  replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '邮箱', 'emails');
+  const urls = text.match(/https?:\/\/[^\s，,。；;]+/gi) || [];
+  for (const raw of urls) {
+    const clean = new URL(raw);
+    if (clean.search || clean.hash || clean.username || clean.password) {
+      counts.urlParameters += 1;
+      clean.search = '';
+      clean.hash = '';
+      clean.username = '';
+      clean.password = '';
+    }
+    const cleanPath = redactSensitiveText(decodeURIComponent(clean.pathname));
+    for (const [key, count] of Object.entries(cleanPath.counts)) counts[key] += count;
+    clean.pathname = cleanPath.text;
+    text = text.replace(raw, clean.toString());
+  }
+  return { text, counts };
+}
 
 export class BudgetExceededError extends Error {}
 

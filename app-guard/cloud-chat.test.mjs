@@ -1,4 +1,3 @@
-import { createAiAutopilot } from './ai-autopilot.mjs';
 import { handleCopilotRoutes } from './routes-copilot.mjs';
 import { handleAiRoutes } from './routes-ai.mjs';
 import { handleGrowthRoutes } from './routes-growth.mjs';
@@ -106,29 +105,6 @@ test('mode persistence, scope validation, redaction and revocation',async t=>{
   await service.run({action:'mode',revision:active.revision,mode:'local'});
   await assert.rejects(service.infer(active,messages),/配置已变化/);
   assert.equal(calls.length,1);
-});
-
-test('background generation requires separate consent and active autopilot',async t=>{
-  const dataDir=mkdtempSync(path.join(os.tmpdir(),'sg-auto-'));
-  t.after(()=>rmSync(dataDir,{recursive:true,force:true}));
-  const scopes=[];
-  let autopilot=true;
-  const calls=[];
-  const engine=createAiAutopilot({dataDir,getAiModelCfg:()=>null,
-    GROWTH:{getProfile:()=>({rules:{autopilot}}),loadQuests:()=>({main:[]})},
-    cloudChat:{status:()=>({enabled:true,mode:'cloud',scopes}),infer:async(state,messages)=>{
-      calls.push(messages);
-      return JSON.stringify({headline:'今日计划',body:'先读一页'});
-    }}});
-  assert.equal((await engine.tick()).skipped,'no_model');
-  scopes.push('background');
-  autopilot=false;
-  assert.equal((await engine.tick()).skipped,'no_model');
-  autopilot=true;
-  assert.ok((await engine.tick({maxTasksPerTick:1})).executed.includes('briefing'));
-  assert.equal(calls.length,1);
-  scopes.length=0;
-  assert.equal((await engine.tick()).skipped,'no_model');
 });
 
 test('copilot runs commands locally and only shares selected data on hybrid fallback',async()=>{
@@ -404,7 +380,7 @@ test('unified AI dispatcher covers independent AI routes (routes-ai, routes-grow
       const body = JSON.parse(opts.body);
       cloudCalls.push(body.messages);
       const sys = String(body.messages[0]?.content || '');
-      let reply = JSON.stringify({ summary: '云端盲区诊断完成', blindspots: [{ topic: '异步并发', reason: '缺反例', suggestedQuest: '补齐并发反例' }] });
+      let reply = JSON.stringify({ title: '并发编程速记', tags: ['并发', '事件循环'], summary: '云端自动草稿完成', markdown: '# 并发编程速记\n\n微任务优先于宏任务。' });
       if (sys.includes('战略顾问')) {
         reply = JSON.stringify({ highlight: '周度推进稳定', bottleneck: '深度复盘偏少', nextLeverage: '固定晚间复盘', questTitle: '搭建周复盘模板' });
       }
@@ -426,7 +402,7 @@ test('unified AI dispatcher covers independent AI routes (routes-ai, routes-grow
   });
   assert.equal(dispatcher.isAvailable({ scope: 'modules' }), false);
 
-  // Grant 'modules' scope -> routes-ai (/api/ai/blindspots) and routes-growth (/api/growth/weekly/review) dispatch to cloud
+  // Grant 'modules' scope -> routes-ai (/api/ai/auto-draft) and routes-growth (/api/growth/weekly/review) dispatch to cloud
   const savedWithModules = await cloudService.run({
     action: 'save', revision: cloudNoModules.revision, enabled: true, apiKey: '', model: 'm-cloud',
     baseUrl: 'https://api.example.com/v1', scopes: ['tasks', 'modules'],
@@ -434,21 +410,22 @@ test('unified AI dispatcher covers independent AI routes (routes-ai, routes-grow
   await cloudService.run({ action: 'mode', revision: savedWithModules.revision, mode: 'hybrid' });
   assert.equal(dispatcher.isAvailable({ scope: 'modules' }), true);
 
-  // 1) routes-ai: /api/ai/blindspots
+  // 1) routes-ai: /api/ai/auto-draft
   let aiRes;
   await handleAiRoutes(
     { method: 'POST', headers: {} },
     { writeHead() {}, end(d) { aiRes = JSON.parse(d); } },
     {
-      url: '/api/ai/blindspots', port: 39100, cors: {}, originOk: () => true, tokenOk: () => false,
-      readBody: async () => ({}),
+      url: '/api/ai/auto-draft', port: 39100, cors: {}, originOk: () => true, tokenOk: () => false,
+      readBody: async () => ({ questTitle: '事件循环', note: '微任务队列在宏任务之前清空的详细笔记' }),
       GROWTH: { loadQuests: () => ({ main: [{ title: '并发编程' }], artifacts: [{ questTitle: '事件循环', note: '微任务队列在宏任务之前清空的详细笔记' }] }) },
+      OBSIDIAN: { status: () => ({ enabled: false }), writeVaultNote: () => ({ ok: false }) },
       getAiModelCfg: () => null,
       aiDispatch: dispatcher,
     },
   );
   assert.equal(aiRes.ok, true);
-  assert.equal(aiRes.summary, '云端盲区诊断完成');
+  assert.equal(aiRes.draft.summary, '云端自动草稿完成');
   assert.equal(cloudCalls.length, 1);
 
   // 2) routes-growth: /api/growth/weekly/review

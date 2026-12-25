@@ -282,7 +282,7 @@ function createWindow() {
     minWidth: 880,
     minHeight: 600,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e0f12' : '#f5f4ef',
-    title: '学习系统',
+    title: 'StudyGuard · 专注与成长工作台',
     icon: fs.existsSync(p.icon) ? p.icon : undefined,
     autoHideMenuBar: true,
     show: false,
@@ -512,31 +512,22 @@ async function packagedSmoke() {
   check.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   syncWindowTheme(check);
   check.webContents.on('will-navigate', event => event.preventDefault());
-  const moduleSource = fs.readFileSync(path.join(rootDir(), 'app-guard', 'ui-modules', 'decision-review-ui.mjs'), 'utf8');
-  // Static synthetic data in an opaque origin. No local service or real data.
+  const moduleSource = fs.readFileSync(path.join(rootDir(), 'app-guard', 'ui-modules', 'orb-state.mjs'), 'utf8');
+  // Static synthetic check in an opaque origin. No local service or real data.
   const script = `
-    let reads = 0;
-    window.fetch = async (url, opts) => {
-      if (url !== '/api/growth/decision-review' || opts.method || ++reads !== 1) throw Error('unexpected request');
-      return { ok: true, json: async () => ({
-        ok: true, evidence: [], dispatch: { scope: 'process', receipts: [] },
-        decision: { source: 'coordinator', nextAction: 'none', reason: 'quiet', attentionVeto: 'quiet' },
-        attention: { workMode: 'unknown', used: 0, remaining: 0, cooldownRemainingSec: 0,
-          dailyOptIn: false, mobileOptIn: false, hourlyLimit: 0, cooldownMin: 12 }
-      }) };
-    };
     ${moduleSource}
-    openDecisionReview();
-    window.fixtureReads = () => reads;`;
+    const state = resolveOrbState({ now: 1000, voice: '', thinking: false, connected: true, errorUntil: 0, breakUntil: 0, focusing: true });
+    applyOrbState([document.documentElement], state);
+    window.smokeOrbState = state;`;
   const html = `<!doctype html><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
     <body><script type="module" src="data:text/javascript;base64,${Buffer.from(script).toString('base64')}"></script>`;
   await check.loadURL('data:text/html;base64,' + Buffer.from(html).toString('base64'));
   const ok = await check.webContents.executeJavaScript(`Boolean(
-    typeof require === 'undefined' && typeof process === 'undefined' && window.fixtureReads() === 1 &&
-    document.querySelector('dialog[data-growth-review][open] [data-decision]')?.textContent &&
-    document.querySelector('[data-gap]')?.value === '12' &&
-    document.querySelector('[data-mobile]')?.checked === false
+    typeof require === 'undefined' && typeof process === 'undefined' &&
+    window.smokeOrbState === 'focus' &&
+    document.documentElement.dataset.orb === 'focus' &&
+    window.StudyGuardOrb?.ORB_STATES?.includes('focus')
   )`);
   if (!ok || check.isVisible()) return app.exit(4);
   for (const [color, mode] of [['#0e0f12', 'dark'], ['#f5f4ef', 'light']]) {

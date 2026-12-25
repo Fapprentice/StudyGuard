@@ -1,6 +1,4 @@
 import http from 'node:http';
-import { createSharedTaskEndpoint, taskEndpointEnv } from './shared-task-http.mjs';
-import { assertContinuationTokenIsolation, continuationEnv, createContinuationEndpoint, existingContinuationMaintenance } from './continuation-http.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, upsertUsage, recordBatch, pullUsage, rememberNonce, prune, upsertQuota, getQuota, recordHealth, pullHealth, enqueueCommand, pullCommands, getCommandStatus, recordCommandReceipt } from './db.mjs';
@@ -55,19 +53,8 @@ export function createRelay({
   rateLimitPerMin = 180,
   trustProxy = false,
   authFailLimit = 15,
-  sharedTasks,
-  continuations,
   log = () => {},
 }) {
-  const legacyTokens=[pcToken,...deviceTokens.values()];
-  const otherTokens=sharedTasks?.enabled===true&&Array.isArray(sharedTasks.grants)?[...legacyTokens,...sharedTasks.grants.map(g=>g?.token)]:legacyTokens;
-  assertContinuationTokenIsolation(db,otherTokens,continuations);
-  const taskEndpoint=createSharedTaskEndpoint({db,options:sharedTasks,legacyTokens,clockSkewSec});
-  const continuationEndpoint=createContinuationEndpoint({db,options:continuations,otherTokens,clockSkewSec});
-  // Inactive fresh installations never create H1 storage. A previous pilot's
-  // existing mailbox still expires on schedule if the HTTP feature is switched off.
-  const expireContinuations=continuationEndpoint?.expire??existingContinuationMaintenance(db);
-  if(expireContinuations)expireContinuations();
   const rateBuckets = new Map();
   const authFailBuckets = new Map();
   const resolveClientIp = (req) => {
@@ -143,8 +130,6 @@ export function createRelay({
     });
 
     try {
-      if (taskEndpoint && url.pathname === '/v1/shared-tasks') return await taskEndpoint(req,res,{readBody,json,maxBody});
-      if (continuationEndpoint && url.pathname === '/v1/continuations') return await continuationEndpoint(req,res,{readBody,json,maxBody});
       if (req.method === 'GET' && url.pathname === '/healthz') {
         return json(res, 200, { ok: true, time: new Date().toISOString() });
       }
@@ -524,17 +509,6 @@ export function createRelay({
   server.requestTimeout = 15000;
   server.headersTimeout = 10000;
   server.keepAliveTimeout = 5000;
-  if(expireContinuations){
-    const cadence=Number.isSafeInteger(continuations?.maintenanceMs)&&continuations.maintenanceMs>0?continuations.maintenanceMs:60_000;
-    let maintenance;
-    server.on('listening',()=>{
-      maintenance=setInterval(()=>{
-        try{expireContinuations();}catch{log('CONTINUATION-MAINTENANCE-ERROR');}
-      },cadence);
-      maintenance.unref();
-    });
-    server.on('close',()=>clearInterval(maintenance));
-  }
   return server;
 }
 
@@ -551,8 +525,6 @@ export function relayFromEnv(env = process.env) {
     deviceTokens,
     pcToken,
     clockSkewSec,
-    sharedTasks:taskEndpointEnv(env),
-    continuations:continuationEnv(env),
     maxBody: Math.max(1024, Number(env.RELAY_MAX_BODY) || 262144),
     trustProxy: env.RELAY_TRUST_PROXY === '1' || env.RELAY_TRUST_PROXY === 'true',
     log: (...a) => console.log(new Date().toISOString(), ...a),

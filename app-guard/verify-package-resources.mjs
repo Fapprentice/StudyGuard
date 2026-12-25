@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { Linter } from 'eslint';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
-const allowed = /^(?:passport-tools\.py|[a-z0-9_-]+\.mjs|(?:lockwin|probe)\.ps1|(?:host3|hud)\.html|config\.json|icon\.ico|extension\/(?:manifest\.json|popup\.html|[a-z0-9_-]+\.js)|ui-modules\/[a-z0-9_-]+\.(?:css|m?js|png|webp|jpg|ico))$/i;
+const allowed = /^(?:[a-z0-9_-]+\.mjs|(?:lockwin|probe)\.ps1|(?:host3|hud)\.html|config\.json|icon\.ico|extension\/(?:manifest\.json|popup\.html|[a-z0-9_-]+\.js)|ui-modules\/[a-z0-9_-]+\.(?:css|m?js|png|webp|jpg|ico))$/i;
 const posix = path.posix;
 
 function checkedFile(root, name) {

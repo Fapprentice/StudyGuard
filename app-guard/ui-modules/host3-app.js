@@ -1,5 +1,4 @@
     let STATE = null;
-    let EVOLUTION_STATE = null;
     let activeQuestId = null;
     let editorMode = { id: null, kind: 'main' };
     let runningSession = null;
@@ -11,251 +10,6 @@
       const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
       return res.json();
     }
-    let learningPathState = null;
-    function syncLearningReviewButton() {
-      const button = document.getElementById('lpReviewBtn');
-      const hasCandidates = Boolean(learningPathState && learningPathState.candidates.length > 0);
-      const consented = document.getElementById('lpCloudConsent').checked;
-      button.disabled = !hasCandidates || !consented;
-      button.title = !hasCandidates ? '请先生成候选方向' : (consented ? '本次只发送已脱敏候选方向与公开信号' : '勾选下方选项，仅授权本次复核');
-    }
-    document.getElementById('lpCloudConsent').addEventListener('change', syncLearningReviewButton);
-    async function learningPathAction(url, options) {
-      try {
-        return await api(url, options);
-      } catch (error) {
-        return { ok: false, error: error.message };
-      }
-    }
-    window.loadLearningPath = async () => {
-      let r;
-      try {
-        r = await api('/api/learning-path');
-      } catch (error) {
-        showToast(`方向学习暂时无法加载：${error.message}`);
-        return;
-      }
-      if (!r.ok) return;
-      learningPathState = r.state;
-      document.getElementById('lpCloudConsent').checked = false;
-      const p = r.state.profile || {};
-      document.getElementById('lpInterests').value = (p.interests || []).join('，');
-      document.getElementById('lpExperience').value = p.experience || '';
-      document.getElementById('lpGoal').value = p.goal || '';
-      document.getElementById('lpHours').value = p.weeklyHours || '';
-      document.getElementById('lpConstraints').value = p.constraints || '';
-      document.getElementById('lpRegion').value = p.region || '';
-      const canAnalyze = r.readiness.ready;
-      const hasCandidates = r.state.candidates.length > 0;
-      const hasDirection = Boolean(r.state.direction);
-      const analyzeButton = document.getElementById('lpAnalyzeBtn');
-      const tasksButton = document.getElementById('lpTasksBtn');
-      const rollbackButton = document.getElementById('lpRollbackBtn');
-      analyzeButton.disabled = !canAnalyze;
-      analyzeButton.title = canAnalyze ? '使用本地模型分析学习方向' : `请先补齐并保存：${r.readiness.missing.join('、')}`;
-      syncLearningReviewButton();
-      tasksButton.disabled = !hasDirection;
-      if (rollbackButton) {
-        const hasPrev = Boolean(r.state.previousDirection);
-        rollbackButton.disabled = !hasPrev;
-        rollbackButton.title = hasPrev ? `恢复上一方向：${r.state.previousDirection.title}` : '切换过方向后可一键恢复上一方向与任务';
-      }
-      const adjEl = document.getElementById('learningAdjustment');
-      if (adjEl && r.adjustment) {
-        adjEl.textContent = `自适应节奏（可比样本 ${r.adjustment.sampleCount}/${r.adjustment.requiredSamples}）：${r.adjustment.reason}`;
-      }
-      const pilotEl = document.getElementById('learningPilotReport');
-      if (pilotEl && r.pilotReport) {
-        const pr = r.pilotReport;
-        const pct = (v) => (v === null || v === undefined ? '样本不足' : `${Math.round(v * 100)}%`);
-        pilotEl.innerHTML = [
-          `<div style="border:1px solid var(--line);border-radius:8px;padding:8px;"><div class="muted" style="font-size:11px;">断点恢复率</div><div style="font-weight:700;font-size:14px;">${pct(pr.breakpoints.resumeRate)}</div><div class="muted" style="font-size:11px;">${pr.breakpoints.resumedCount}/${pr.breakpoints.savedCount} 断点 · 回归 ${pr.breakpoints.reentryCount}</div></div>`,
-          `<div style="border:1px solid var(--line);border-radius:8px;padding:8px;"><div class="muted" style="font-size:11px;">试炼纠错/拒绝率</div><div style="font-weight:700;font-size:14px;">${pct(pr.trialMatches.correctionRate)}</div><div class="muted" style="font-size:11px;">确认 ${pr.trialMatches.confirmed} · 纠正 ${pr.trialMatches.corrected} · 拒 ${pr.trialMatches.rejected}</div></div>`,
-          `<div style="border:1px solid var(--line);border-radius:8px;padding:8px;"><div class="muted" style="font-size:11px;">独立掌握率</div><div style="font-weight:700;font-size:14px;">${pct(pr.learning.independentMasteryRate)}</div><div class="muted" style="font-size:11px;">独立 ${pr.learning.mastery.independent_pass} · 迁移 ${pr.learning.mastery.transfer_pass} / ${pr.learning.nonSkippedOutcomes}</div></div>`,
-          `<div style="border:1px solid var(--line);border-radius:8px;padding:8px;"><div class="muted" style="font-size:11px;">进化中性/拒绝反馈</div><div style="font-weight:700;font-size:14px;">${pct(pr.evolutionFeedback.neutralRate)}</div><div class="muted" style="font-size:11px;">总计 ${pr.evolutionFeedback.total}（拒 ${pr.evolutionFeedback.declined_reminder} · 休 ${pr.evolutionFeedback.planned_rest}）</div></div>`,
-        ].join('');
-      }
-      const evSrc = r.state.evidenceSources || { obsidian: true, artifacts: true, git: true };
-      const evObs = document.getElementById('lpEvObsidian');
-      const evArt = document.getElementById('lpEvArtifacts');
-      const evGit = document.getElementById('lpEvGit');
-      if (evObs) evObs.checked = Boolean(evSrc.obsidian);
-      if (evArt) evArt.checked = Boolean(evSrc.artifacts);
-      if (evGit) evGit.checked = Boolean(evSrc.git);
-      const evListEl = document.getElementById('learningEvidenceList');
-      if (evListEl) {
-        const evItems = r.state.evidenceItems || [];
-        evListEl.innerHTML = evItems.length
-          ? evItems.slice(0, 10).map((it) => `<div style="padding:3px 0;">[${esc(it.source)}] <strong>${esc(it.title)}</strong> · ${esc(it.observation)}</div>`).join('')
-          : '<div>暂无已聚合的本地证据，点击「刷新本地证据」从已授权来源抽取。</div>';
-      }
-      const compWrap = document.getElementById('learningComparisonsWrap');
-      if (compWrap) {
-        const cands = r.state.candidates || [];
-        const comps = r.state.comparisons || [];
-        const starterHtml = cands.length >= 2
-          ? `<div style="border:1px dashed var(--line);border-radius:9px;padding:9px;margin-bottom:8px;font-size:12px;"><strong>双方向短实践对比（15–25 分钟同尺小样）</strong><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px;margin:7px 0;"><select id="lpCompA">${cands.map((c, idx) => `<option value="${esc(c.id)}" ${idx === 0 ? 'selected' : ''}>A: ${esc(c.title)}</option>`).join('')}</select><select id="lpCompB">${cands.map((c, idx) => `<option value="${esc(c.id)}" ${idx === 1 ? 'selected' : ''}>B: ${esc(c.title)}</option>`).join('')}</select><input id="lpCompMin" type="number" min="15" max="25" value="20" placeholder="小样分钟(15-25)" /><input id="lpCompTaskA" placeholder="方向 A 小样任务" /><input id="lpCompTaskB" placeholder="方向 B 小样任务" /></div><button data-click="startLearningComparison">发起双方向小样对比</button></div>`
-          : '';
-        const listHtml = comps.slice(0, 3).map((comp) => {
-          const slotRow = (slot, info, res) => {
-            if (res) {
-              return `<div class="muted" style="font-size:11.5px;margin-top:4px;">${slot}（${esc(info.title)}）：${res.completed ? '已完成' : '未完成'} · ${res.actualMinutes} 分钟 · ${esc(res.assistMode)} · ${res.canExplain ? '可独立解释' : '暂难独立解释'} · ${res.wantContinue ? '愿意继续' : '暂不想继续'}</div>`;
-            }
-            return `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:5px;font-size:11.5px;"><span>${slot}（${esc(info.title)} · ${esc(info.task)}）：</span><label><input id="lpCRDone-${esc(comp.id)}-${slot}" type="checkbox" style="width:auto;" checked>完成</label><label><input id="lpCRExplain-${esc(comp.id)}-${slot}" type="checkbox" style="width:auto;" checked>能独立解释</label><label><input id="lpCRCont-${esc(comp.id)}-${slot}" type="checkbox" style="width:auto;" checked>想继续</label><input id="lpCRMin-${esc(comp.id)}-${slot}" type="number" min="1" max="120" value="${info.minutes}" style="width:68px;" /><select id="lpCRAssist-${esc(comp.id)}-${slot}"><option value="independent">独立</option><option value="reference">查资料</option><option value="ai_assisted">AI提示</option></select><button data-click="recordComparisonSlot" data-a0="${esc(comp.id)}" data-a1="${slot}">提交${slot}</button></div>`;
-          };
-          return `<article style="border:1px solid var(--line);border-radius:9px;padding:9px;margin-bottom:6px;font-size:12px;"><div><strong>小样对比：${esc(comp.candidateA.title)} vs ${esc(comp.candidateB.title)}</strong> <span class="pill">${comp.status === 'completed' ? '已完成' : '进行中'}</span></div>${slotRow('A', comp.candidateA, comp.results?.A)}${slotRow('B', comp.candidateB, comp.results?.B)}${comp.summary ? `<div style="margin-top:6px;color:var(--accent);">${esc(comp.summary)}</div>` : ''}</article>`;
-        }).join('');
-        compWrap.innerHTML = starterHtml + listHtml;
-      }
-      const srcEl = document.getElementById('learningSignalSources');
-      if (srcEl) {
-        const srcs = r.state.signalSources || [];
-        srcEl.innerHTML = srcs.length
-          ? srcs.map((s) => `<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:11.5px;padding:4px 0;border-top:1px solid var(--line);"><div><strong>${esc(s.label)}</strong> [${esc(s.kind)} · ${esc(s.jurisdiction)}] · 状态：<span class="pill">${esc(s.lastStatus)}</span>${s.lastCheckedAt ? ` · 上次核验 ${esc(s.lastCheckedAt.slice(0, 16).replace('T', ' '))}` : ''}${s.lastError ? ` · 错误：${esc(s.lastError)}` : ''}</div><button class="ghost" data-click="removeSignalSource" data-a0="${esc(s.id)}">移除</button></div>`).join('')
-          : '<div class="muted" style="font-size:11.5px;">暂无订阅源；添加后可一键核验 GitHub Releases 或公开 RSS/Atom 公告。</div>';
-      }
-      const stageText = { profile: canAnalyze ? '可开始分析' : `还缺 ${r.readiness.missing.length} 项资料`, analysis: '可开始分析', 'choose-direction': '等待确认方向', active: '方向已确认 · 执行中' };
-      document.getElementById('learningStage').textContent = stageText[r.state.stage] || r.state.stage;
-      const confidenceLabels = { low: '偏低', medium: '中等', high: '较高' };
-      const promptLevelLabels = { example: '示例', guided: '有提示', independent: '独立任务', transfer: '新情境迁移', delayed_check: '延迟复查' };
-      const masteryLabels = { pending: '待观察', guided: '需提示', independent_pass: '独立通过', transfer_pass: '换题复测通过' };
-      document.getElementById('learningDirection').innerHTML = (r.state.candidates || []).map((c) => {
-        const demandSignals = c.demandSignals.length
-          ? `<p class="muted" style="font-size:11px;">待核实的技术/政策信号：${esc(c.demandSignals.join('；'))}</p>`
-          : '';
-        return `<article style="border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0;"><strong>${esc(c.title)}</strong><p class="muted" style="font-size:12px;">${esc(c.summary)}</p><p class="muted" style="font-size:11px;">模型自评把握度（非统计概率）：${confidenceLabels[c.confidence]}</p><div style="font-size:12px;">${(c.rationale || []).map((x) => `<div>• ${esc(x)}</div>`).join('')}</div>${demandSignals}<p class="muted" style="font-size:11px;">待验证风险：${esc((c.risks || []).join('；'))}</p><p style="font-size:12px;">首个验证项目：${esc((c.firstProjects || []).join('；'))}</p><button data-click="chooseLearningDirection" data-a0="${esc(c.id)}">确认选择此方向</button></article>`;
-      }).join('');
-      if (r.state.review) document.getElementById('learningDirection').insertAdjacentHTML('afterbegin', `<aside class="pill" style="display:block;white-space:normal;margin:8px 0;">云端复核：${esc(r.state.review.review)}<br>核验项：${esc((r.state.review.checks || []).join('；'))}</aside>`);
-      document.getElementById('learningTasks').innerHTML = (r.state.tasks || []).map((t) => `<article style="border:1px solid var(--line);border-radius:9px;padding:9px;font-size:12px;"><strong>${esc(t.title)}</strong> · ${t.minutes} 分钟 <span class="pill">${esc(t.status)}</span>${t.promptLevel ? ` <span class="pill">${esc(promptLevelLabels[t.promptLevel] || t.promptLevel)}</span>` : ''}${t.masteryState ? ` <span class="pill">${esc(masteryLabels[t.masteryState] || t.masteryState)}</span>` : ''}<div>交付：${esc(t.deliverable)}</div>${t.scheduleReason ? `<div class="muted">调度理由：${esc(t.scheduleReason)}</div>` : ''}<div class="muted">验收：${esc((t.rubric || []).join('；'))}</div>${t.source ? `<a href="${esc(t.source)}" target="_blank" rel="noreferrer">学习材料</a>` : ''}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;"><select id="lpResult-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的完成情况" required><option value="" disabled ${t.status === 'pending' ? 'selected' : ''}>选择完成情况</option><option value="completed" ${t.status === 'completed' ? 'selected' : ''}>完成</option><option value="partial" ${t.status === 'partial' ? 'selected' : ''}>部分完成</option><option value="blocked" ${t.status === 'blocked' ? 'selected' : ''}>受阻</option><option value="skipped" ${t.status === 'skipped' ? 'selected' : ''}>跳过</option></select><select id="lpAssist-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的工具与提示条件"><option value="independent" ${t.assistMode === 'independent' ? 'selected' : ''}>独立作答</option><option value="reference" ${t.assistMode === 'reference' ? 'selected' : ''}>允许查资料</option><option value="ai_assisted" ${t.assistMode === 'ai_assisted' ? 'selected' : ''}>用了 AI 提示</option><option value="unobserved" ${t.assistMode === 'unobserved' ? 'selected' : ''}>跳过/未观察</option></select><select id="lpMastery-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的掌握状态"><option value="" ${!t.masteryState ? 'selected' : ''}>自动判定掌握</option><option value="pending" ${t.masteryState === 'pending' ? 'selected' : ''}>待观察</option><option value="guided" ${t.masteryState === 'guided' ? 'selected' : ''}>需提示</option><option value="independent_pass" ${t.masteryState === 'independent_pass' ? 'selected' : ''}>独立通过</option><option value="transfer_pass" ${t.masteryState === 'transfer_pass' ? 'selected' : ''}>换题复测通过</option></select><input id="lpActualMin-${esc(t.id)}" type="number" min="1" max="360" style="width:92px;" aria-label="实际耗时分钟" placeholder="实际分钟" value="${t.actualMinutes || ''}" /><input id="lpDifficulty-${esc(t.id)}" aria-label="学习任务「${esc(t.title)}」的难度、卡点或产出摘要" placeholder="产出/难度/卡点" /><button data-click="recordLearningOutcome" data-a0="${esc(t.id)}">记录反馈</button></div></article>`).join('');
-      document.getElementById('learningSignals').innerHTML = (r.state.signals || []).slice(-8).reverse().map((s) => `<div class="muted" style="font-size:11px;padding:4px 0;">[${esc(s.status)} · ${esc(s.jurisdiction)}] <a href="${esc(s.url)}" target="_blank" rel="noreferrer">${esc(s.title)}</a> · ${esc(s.source)} ${s.effectiveAt ? '· 生效 ' + esc(s.effectiveAt) : ''}</div>`).join('');
-    };
-    window.saveLearningProfile = async () => {
-      const r = await learningPathAction('/api/learning-path/profile', { method: 'POST', body: JSON.stringify({ profile: { interests: document.getElementById('lpInterests').value.split(/[，,、]/).map((x) => x.trim()).filter(Boolean), experience: document.getElementById('lpExperience').value, goal: document.getElementById('lpGoal').value, weeklyHours: document.getElementById('lpHours').value, constraints: document.getElementById('lpConstraints').value, region: document.getElementById('lpRegion').value } }) });
-      showToast(r.ok ? (r.readiness.ready ? '档案完整，可以开始方向分析' : `已保存，还缺：${r.readiness.missing.join('、')}`) : r.error);
-      await window.loadLearningPath();
-    };
-    window.analyzeLearningDirections = async () => { const r = await learningPathAction('/api/learning-path/analyze', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('本地模型已生成方向候选'); await window.loadLearningPath(); };
-    window.reviewLearningDirections = async () => { const consent = document.getElementById('lpCloudConsent'); if (!consent.checked) return showToast('请勾选本次云端复核授权'); consent.checked = false; syncLearningReviewButton(); const r = await learningPathAction('/api/learning-path/review', { method: 'POST', body: JSON.stringify({ consent: true }) }); if (!r.ok) return showToast(r.error); const counts = r.state?.review?.evidence?.redactions || {}; const total = Object.values(counts).reduce((sum, value) => sum + Number(value), 0); showToast(`云端复核完成，已自动脱敏 ${total} 项；请留意未标记姓名可能漏识别`); await window.loadLearningPath(); };
-    window.chooseLearningDirection = async (id) => { const r = await learningPathAction('/api/learning-path/choose', { method: 'POST', body: JSON.stringify({ id }) }); if (!r.ok) return showToast(r.error); showToast('方向已确认，可以生成本周任务'); await window.loadLearningPath(); };
-    window.rollbackLearningDirection = async () => { const r = await learningPathAction('/api/learning-path/rollback', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('已恢复上一方向与任务计划'); await window.loadLearningPath(); };
-    window.generateLearningTasks = async () => {
-      const button = document.getElementById('lpTasksBtn');
-      if (button.disabled) return;
-      const label = button.textContent;
-      button.disabled = true;
-      button.textContent = '生成中…';
-      button.setAttribute('aria-busy', 'true');
-      try {
-        const r = await learningPathAction('/api/learning-path/tasks', { method: 'POST', body: '{}' });
-        if (!r.ok) return showToast(r.error);
-        showToast('已根据方向和近期完成反馈生成任务');
-        await window.loadLearningPath();
-      } finally {
-        button.textContent = label;
-        button.disabled = !learningPathState.direction;
-        button.removeAttribute('aria-busy');
-      }
-    };
-    window.recordLearningOutcome = async (id) => {
-      const result = document.getElementById(`lpResult-${id}`).value;
-      if (!result) return showToast('请先选择完成情况');
-      const difficulty = document.getElementById(`lpDifficulty-${id}`).value;
-      const assistMode = document.getElementById(`lpAssist-${id}`)?.value || undefined;
-      const masteryState = document.getElementById(`lpMastery-${id}`)?.value || undefined;
-      const rawMin = document.getElementById(`lpActualMin-${id}`)?.value;
-      const payload = { taskId: id, result, difficulty, artifactSummary: difficulty };
-      if (assistMode) payload.assistMode = assistMode;
-      if (masteryState) payload.masteryState = masteryState;
-      if (rawMin !== undefined && String(rawMin).trim() !== '') payload.actualMinutes = Number(rawMin);
-      const r = await learningPathAction('/api/learning-path/outcome', { method: 'POST', body: JSON.stringify(payload) });
-      if (!r.ok) return showToast(r.error);
-      showToast('反馈已记录；仅后续未开始任务会据此调整');
-      await window.loadLearningPath();
-    };
-    window.addLearningSignal = async () => { const r = await learningPathAction('/api/learning-path/signals', { method: 'POST', body: JSON.stringify({ title: document.getElementById('lpSignalTitle').value, source: document.getElementById('lpSignalSource').value, url: document.getElementById('lpSignalUrl').value, jurisdiction: document.getElementById('lpSignalRegion').value, status: document.getElementById('lpSignalStatus').value, publishedAt: document.getElementById('lpSignalPublished').value, effectiveAt: document.getElementById('lpSignalEffective').value, summary: document.getElementById('lpSignalSummary').value }) }); if (!r.ok) return showToast(r.error); showToast('技术/政策信号已记录'); await window.loadLearningPath(); };
-    window.saveEvidenceSources = async () => {
-      const r = await learningPathAction('/api/learning-path/evidence/sources', {
-        method: 'POST',
-        body: JSON.stringify({
-          sources: {
-            obsidian: Boolean(document.getElementById('lpEvObsidian')?.checked),
-            artifacts: Boolean(document.getElementById('lpEvArtifacts')?.checked),
-            git: Boolean(document.getElementById('lpEvGit')?.checked),
-          },
-        }),
-      });
-      if (!r.ok) return showToast(r.error);
-      showToast('本地证据授权已更新（取消授权的来源已立即撤回）');
-      await window.loadLearningPath();
-    };
-    window.syncLocalEvidence = async () => {
-      const r = await learningPathAction('/api/learning-path/evidence/sync', { method: 'POST', body: '{}' });
-      if (!r.ok) return showToast(r.error);
-      showToast(`已从已授权来源聚合 ${r.count} 条本地证据`);
-      await window.loadLearningPath();
-    };
-    window.startLearningComparison = async () => {
-      const r = await learningPathAction('/api/learning-path/comparisons', {
-        method: 'POST',
-        body: JSON.stringify({
-          candidateAId: document.getElementById('lpCompA')?.value,
-          candidateBId: document.getElementById('lpCompB')?.value,
-          minutes: Number(document.getElementById('lpCompMin')?.value || 20),
-          taskA: document.getElementById('lpCompTaskA')?.value,
-          taskB: document.getElementById('lpCompTaskB')?.value,
-        }),
-      });
-      if (!r.ok) return showToast(r.error);
-      showToast('已创建双方向短实践小样对比');
-      await window.loadLearningPath();
-    };
-    window.recordComparisonSlot = async (comparisonId, slot) => {
-      const r = await learningPathAction('/api/learning-path/comparisons/result', {
-        method: 'POST',
-        body: JSON.stringify({
-          comparisonId,
-          slot,
-          completed: Boolean(document.getElementById(`lpCRDone-${comparisonId}-${slot}`)?.checked),
-          canExplain: Boolean(document.getElementById(`lpCRExplain-${comparisonId}-${slot}`)?.checked),
-          wantContinue: Boolean(document.getElementById(`lpCRCont-${comparisonId}-${slot}`)?.checked),
-          actualMinutes: Number(document.getElementById(`lpCRMin-${comparisonId}-${slot}`)?.value || 20),
-          assistMode: document.getElementById(`lpCRAssist-${comparisonId}-${slot}`)?.value || 'independent',
-        }),
-      });
-      if (!r.ok) return showToast(r.error);
-      showToast(`已记录方向 ${slot} 小样结果`);
-      await window.loadLearningPath();
-    };
-    window.addSignalSource = async () => {
-      const r = await learningPathAction('/api/learning-path/signal-sources', {
-        method: 'POST',
-        body: JSON.stringify({
-          kind: document.getElementById('lpSrcKind')?.value,
-          label: document.getElementById('lpSrcLabel')?.value,
-          url: document.getElementById('lpSrcUrl')?.value,
-          jurisdiction: document.getElementById('lpSrcJurisdiction')?.value,
-          cadenceDays: Number(document.getElementById('lpSrcCadence')?.value || 7),
-        }),
-      });
-      if (!r.ok) return showToast(r.error);
-      showToast('外部信号订阅源已保存');
-      await window.loadLearningPath();
-    };
-    window.removeSignalSource = async (id) => {
-      const r = await learningPathAction('/api/learning-path/signal-sources/remove', { method: 'POST', body: JSON.stringify({ id }) });
-      if (!r.ok) return showToast(r.error);
-      showToast('已移除订阅源');
-      await window.loadLearningPath();
-    };
-    window.syncSignalSources = async () => {
-      const r = await learningPathAction('/api/learning-path/signal-sources/sync', { method: 'POST', body: '{}' });
-      if (!r.ok) return showToast(r.error);
-      const okCount = (r.results || []).filter((x) => x.ok).length;
-      const errCount = (r.results || []).filter((x) => !x.ok).length;
-      showToast(`外部源核验完成：成功 ${okCount}，失联/失败 ${errCount}`);
-      await window.loadLearningPath();
-    };
-    window.resetLearningPath = async () => { if (!window.confirm('清空方向档案、候选、任务反馈和外部信号？已同步到成长主线的任务不会删除。')) return; const r = await learningPathAction('/api/learning-path/reset', { method: 'POST', body: '{}' }); if (!r.ok) return showToast(r.error); showToast('方向档案已清空，成长主线保留'); await window.loadLearningPath(); };
     function esc(s) {
       return String(s || '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     }
@@ -309,61 +63,6 @@
       return host;
     }
 
-    function showEvolutionFeedback(pulse) {
-      const host = document.getElementById('toastHost');
-      if (!host || !pulse.meta?.episodeId) return;
-      const el = document.createElement('div');
-      el.className = 'toast-item';
-      const message = document.createElement('div');
-      message.textContent = pulse.message;
-      el.appendChild(message);
-      const controls = document.createElement('div');
-      controls.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;';
-      const choices = [
-        ['继续学习', 'continued_study'],
-        ['按计划休息', 'planned_rest'],
-        ['只完成产出', 'output_only'],
-        ['拒绝提醒', 'declined_reminder'],
-      ];
-      for (const [label, response] of choices) {
-        const button = document.createElement('button');
-        button.className = 'ghost';
-        button.textContent = label;
-        button.addEventListener('click', async () => {
-          for (const choice of controls.querySelectorAll('button')) choice.disabled = true;
-          const saved = await sendEvolutionExperience(pulse.meta.episodeId, response);
-          if (saved) {
-            message.textContent = `已记录：${label}（不直接计为策略有效或无效）`;
-            controls.remove();
-          } else {
-            for (const choice of controls.querySelectorAll('button')) choice.disabled = false;
-          }
-        });
-        controls.appendChild(button);
-      }
-      el.appendChild(controls);
-      mountSingleToast(el, 30000);
-    }
-    async function sendEvolutionExperience(episodeId, response) {
-      try {
-        const result = await api('/api/evolution/experience', {
-          method: 'POST',
-          body: JSON.stringify({ episodeId, response }),
-        });
-        if (!result || !result.ok) {
-          showToast((result && result.error) || '反馈未能记录');
-          return false;
-        }
-        await refreshDashboard();
-        return true;
-      } catch (error) {
-        showToast(error.message || '反馈未能记录');
-        return false;
-      }
-    }
-    window.recordEvolutionExperienceUi = async (episodeId, response) => {
-      if (await sendEvolutionExperience(episodeId, response)) showToast('反馈已记录，不直接替代客观学习时长证据');
-    };
     // Smooth numeric counter interpolation (respects prefers-reduced-motion)
     function tweenNumberText(el, targetNum, fmt) {
       if (!el) return;
@@ -391,7 +90,7 @@
     // Global delegated pointer-aware sheen & subtle 3D tilt (1 passive listener + rAF throttle for all static & dynamic cards)
     const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
     (function initGlobalCardSheen() {
-      const SEL = '.card, .briefing, .resume-card, .quest-main, .realm-banner, .host-card-mini, .pro-metric, .simple-card, .sg31-card, .desk-growth, .growth-week, .cli-agent-row, .cloud-usage-card, .library article, #deskAnswer';
+      const SEL = '.card, .briefing, .quest-main, .realm-banner, .desk-growth, .growth-week, .library article, #deskAnswer';
       let rafId = 0;
       let pendingEv = null;
       let activeCard = null;
@@ -584,17 +283,9 @@
       });
     })();
 
-    // 独立封装的「星盘归位」精密星轨仪式动效桥接（纯矢量零依赖，支持重复触发与主动取消）
-    function showSealStampOverlay(label = '已证', gold = false, subtitle) {
-      if (!window.StudyGuardAstrolabeCeremony || typeof window.StudyGuardAstrolabeCeremony.play !== 'function') return;
-      window.StudyGuardAstrolabeCeremony.play({ label, gold, subtitle });
+    function showSealStampOverlay() {
+      pulseElement(document.getElementById('coinsBox'));
     }
-    window.previewSealStamp = (label = '破壁', gold = true, subtitle) => showSealStampOverlay(label, gold, subtitle);
-    window.cancelSealStamp = () => {
-      if (window.StudyGuardAstrolabeCeremony && typeof window.StudyGuardAstrolabeCeremony.cancel === 'function') {
-        window.StudyGuardAstrolabeCeremony.cancel();
-      }
-    };
 
     // Web Animations API (WAAPI) micro-celebration spring pulse (respects prefers-reduced-motion)
     function pulseElement(el, accent = 'rgba(217, 179, 108, 0.55)') {
@@ -612,36 +303,23 @@
       el.className = 'toast-item';
       el.textContent = text;
       inspect(el, () => panel('系统提示', [text],
-        /摄像头|视觉/.test(text) ? {视觉感知: () => document.getElementById('camSensorPill').click()} :
+        /摄像头|视觉/.test(text) ? {视觉感知: () => document.getElementById('deskVision')?.click()} :
         /托管/.test(text) ? {托管设置: () => deskEl('Status').click()} :
         /成果|知识/.test(text) ? {成果库: () => window.switchView('kb')} :
         /任务|主线|专注/.test(text) ? {今日任务: window.showTasks} :
         {成长档案: () => window.switchView('growth')}));
       mountSingleToast(el, ms);
     }
+    window.showToast = showToast;
 
-    // 主动提醒「采纳」动作路由表：每种提醒均绑定明确执行动作，拒绝非法入参
-    function resolveProactivePulseAction(pulse, state) {
+    function resolvePulseAction(pulse, state) {
       if (!pulse || typeof pulse !== 'object') throw new TypeError('pulse must be a non-null object');
       const kind = typeof pulse.kind === 'string' ? pulse.kind.trim() : '';
       const msg = typeof pulse.message === 'string' ? pulse.message : '';
-      const meta = pulse.meta && typeof pulse.meta === 'object' ? pulse.meta : {};
-      if (kind === 'relapse_warning' || kind === 'offdesk_phone_trap') {
-        const cm = meta.countermeasure || state?.relapseRadar?.countermeasure || null;
-        if (cm && cm.action === 'breathing_reset') return { type: 'breathing_reset', hint: '正在启动 60 秒生理叹息重置舱' };
-        if (cm) return { type: 'relapse_countermeasure', countermeasure: cm, hint: `正在执行防御措施：${cm.label || '防御结界'}` };
-        return { type: 'breathing_reset', hint: '正在启动 60 秒生理叹息重置舱' };
-      }
-      if (kind === 'ultradian_rest' || kind === 'cognitive_overload' || kind === 'camera_care' || kind === 'neural_reset') {
+      if (kind === 'relapse_warning' || kind === 'ultradian_rest' || kind === 'cognitive_overload' || kind === 'camera_care' || kind === 'neural_reset') {
         return { type: 'breathing_reset', hint: '正在打开 60 秒神经重置舱' };
       }
-      if (kind === 'desk_return') {
-        return { type: 'desk_return', resumeCard: meta.resumeCard || null, hint: '已定位到任务断点并准备续接' };
-      }
-      if (kind === 'morning_awaken') {
-        return { type: 'next_best_action', hint: '正在执行今日首推行动' };
-      }
-      if (kind === 'auto_encounter' || kind === 'remote_encounter' || kind === 'hidden_quest') {
+      if (kind === 'auto_encounter' || kind === 'hidden_quest') {
         if (state?.hiddenQuest && !state.hiddenQuest.accepted) {
           return { type: 'accept_hidden_quest', hint: '正在接取隐藏奇遇任务' };
         }
@@ -649,168 +327,64 @@
       }
       if ([
         'auto_focus', 'auto_quest', 'auto_daily', 'auto_rescue', 'deadline_warning',
-        'streak_guard', 'auto_adjudicate_pass', 'auto_adjudicate_fail', 'remote_quest',
-        'agent_trial', 'trial_step', 'trial_clear', 'session_settled', 'copilot_action',
+        'streak_guard', 'auto_adjudicate_pass', 'auto_adjudicate_fail',
+        'trial_step', 'trial_clear', 'session_settled', 'copilot_action',
       ].includes(kind)) {
         return { type: 'tasks', hint: '已定位到今日任务' };
       }
-      if (kind === 'passive_study' || kind === 'obsidian_sync' || kind === 'epiphany') {
+      if (kind === 'passive_study' || kind === 'obsidian_sync') {
         return { type: 'kb', hint: '已打开知识库' };
-      }
-      if (kind === 'ai_autodraft') {
-        return { type: 'hub', hint: '已打开进化中枢工具箱' };
       }
       if (kind === 'auto_chronicle' || kind === 'chronicle' || kind === 'git_commit') {
         return { type: 'growth', section: 'history', hint: '已打开成长编年史' };
       }
-      if (kind === 'system_evolve' || kind === 'evolution_auto' || kind === 'evolution_nudge') {
-        return { type: 'growth', section: 'lab', hint: '已打开系统进化推演' };
-      }
-      if (kind === 'learning_feedback') {
-        return { type: 'growth', section: 'plan', hint: '已打开学习方向计划' };
-      }
-      if (kind === 'auto_protocol' || kind === 'remote_protocol' || kind === 'agent_protocol' || kind === 'protocol_hit') {
-        return { type: 'growth', section: 'rhythm', hint: '已打开节律与行为契约' };
-      }
       if (kind === 'remote_pause') {
         return { type: 'autopilot', hint: '已打开托管控制面板' };
       }
-      if (/生理叹息|深呼吸|神经重置|休整|护眼|离屏/.test(msg)) {
-        return { type: 'breathing_reset', hint: '正在打开 60 秒神经重置舱' };
-      }
-      if (/知识|笔记|星图|Obsidian|萃取|顿悟/.test(msg)) {
-        return { type: 'kb', hint: '已打开知识库' };
-      }
-      if (/编年史|进化|契约|成长|复盘/.test(msg)) {
-        return { type: 'growth', section: 'overview', hint: '已打开成长中心' };
-      }
-      if (/任务|主线|专注|奇遇|试炼|断签/.test(msg)) {
-        return { type: 'tasks', hint: '已打开任务清单' };
-      }
-      return { type: 'proactive_modal', hint: '已打开主动智能中枢' };
+      if (/生理叹息|深呼吸|神经重置|休整|护眼|离屏/.test(msg)) return { type: 'breathing_reset', hint: '正在打开 60 秒神经重置舱' };
+      if (/知识|笔记|星图|Obsidian|萃取/.test(msg)) return { type: 'kb', hint: '已打开知识库' };
+      if (/编年史|成长|复盘/.test(msg)) return { type: 'growth', section: 'overview', hint: '已打开成长中心' };
+      return { type: 'tasks', hint: '已定位到今日任务' };
     }
 
-    async function executeProactivePulseAction(pulse) {
-      const plan = resolveProactivePulseAction(pulse, STATE);
-      if (plan.type === 'breathing_reset') {
-        window.openBreathingReset();
-        return plan;
-      }
-      if (plan.type === 'relapse_countermeasure') {
-        if (plan.countermeasure && STATE && !STATE.relapseRadar?.countermeasure) {
-          STATE.relapseRadar = { ...(STATE.relapseRadar || {}), countermeasure: plan.countermeasure };
-        }
-        await window.triggerRelapseCountermeasure();
-        return plan;
-      }
-      if (plan.type === 'desk_return') {
-        if (plan.resumeCard && typeof window.renderResumeCard === 'function') {
-          window.renderResumeCard(plan.resumeCard);
-        }
-        window.showTasks();
-        return plan;
-      }
-      if (plan.type === 'next_best_action') {
-        const oracleBtn = document.getElementById('oracleCtaBtn');
-        if (STATE?.nextBestAction && oracleBtn && typeof oracleBtn.onclick === 'function') {
-          await oracleBtn.onclick();
-        } else {
-          window.showTasks();
-        }
-        return plan;
-      }
-      if (plan.type === 'accept_hidden_quest') {
-        await window.acceptHiddenQuestUi();
-        return plan;
-      }
-      if (plan.type === 'tasks') {
-        window.showTasks();
-        return plan;
-      }
-      if (plan.type === 'kb') {
-        window.switchView('kb');
-        if (typeof loadKbList === 'function') loadKbList();
-        return plan;
-      }
-      if (plan.type === 'hub') {
-        const hubBtn = document.getElementById('sg31-btn-hub');
-        if (hubBtn) hubBtn.click();
-        else window.switchView('kb');
-        return plan;
-      }
-      if (plan.type === 'growth') {
-        window.switchView('growth', plan.section || 'overview');
-        return plan;
-      }
-      if (plan.type === 'autopilot') {
-        deskEl('Status')?.click();
-        return plan;
-      }
-      await window.openProactiveModal();
+    async function executePulseAction(pulse) {
+      const plan = resolvePulseAction(pulse, STATE);
+      if (plan.type === 'breathing_reset') { window.openBreathingReset(); return plan; }
+      if (plan.type === 'accept_hidden_quest') { await window.acceptHiddenQuestUi(); return plan; }
+      if (plan.type === 'kb') { window.switchView('kb'); if (typeof loadKbList === 'function') loadKbList(); return plan; }
+      if (plan.type === 'growth') { window.switchView('growth', plan.section || 'overview'); return plan; }
+      if (plan.type === 'autopilot') { deskEl('Status')?.click(); return plan; }
+      window.showTasks();
       return plan;
     }
 
-    // 交互式主动智能脉冲 Toast：支持一键反馈（采纳并执行 / 稍后 / 少提醒），实时训练 Contextual Bandit
     function showProactiveToast(pulse) {
       if (!pulse || !pulse.message) return;
-      const shownAt = Date.now();
       const el = document.createElement('div');
       el.className = 'toast-item';
-
       const msgRow = document.createElement('div');
       msgRow.className = 'toast-row';
       const span = document.createElement('span');
       span.textContent = `✦ ${pulse.message}`;
       msgRow.appendChild(span);
       el.appendChild(msgRow);
-
-      if (pulse.pulseId && pulse.kind) {
-        const planPreview = resolveProactivePulseAction(pulse, STATE);
+      if (pulse.kind) {
+        const planPreview = resolvePulseAction(pulse, STATE);
         const actions = document.createElement('div');
         actions.className = 'toast-actions';
-        const defs = [
-          { label: '采纳', action: 'engaged', cls: 'toast-btn accept', title: `采纳反馈并执行：${planPreview.hint}` },
-          { label: '稍后', action: 'snoozed', cls: 'toast-btn', title: '稍后提醒' },
-          { label: '少提醒', action: 'dismissed', cls: 'toast-btn', title: '降低此类提醒频率' },
-        ];
-        for (const d of defs) {
-          const b = document.createElement('button');
-          b.type = 'button';
-          b.className = d.cls;
-          b.textContent = d.label;
-          if (d.title) b.title = d.title;
-          b.addEventListener('click', async () => {
-            const latencyMs = Math.max(0, Date.now() - shownAt);
-            el.remove();
-            const feedbackPromise = api('/api/proactive/feedback', {
-              method: 'POST',
-              body: JSON.stringify({ pulseId: pulse.pulseId, kind: pulse.kind, action: d.action, latencyMs }),
-            }).catch((err) => {
-              console.warn('[proactive-feedback]', err);
-            });
-            if (d.action === 'engaged') {
-              pulseElement(document.getElementById('proactivePill'));
-              try {
-                const executed = await executeProactivePulseAction(pulse);
-                if (executed.type !== 'breathing_reset' && executed.type !== 'proactive_modal' && executed.type !== 'hub' && executed.type !== 'autopilot') {
-                  showToast(`已采纳 · ${executed.hint}`, 1800);
-                }
-              } catch (err) {
-                console.warn('[proactive-action]', err);
-                showToast(`已采纳，但执行失败：${err.message}`, 2200);
-              }
-              await feedbackPromise;
-            } else {
-              await feedbackPromise;
-              if (d.action === 'dismissed') showToast('已记住偏好：后续将降低此类打扰频率', 1800);
-            }
-          });
-          actions.appendChild(b);
-        }
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'toast-btn accept';
+        btn.textContent = '查看';
+        btn.title = planPreview.hint;
+        btn.addEventListener('click', () => {
+          el.remove();
+          void executePulseAction(pulse);
+        });
+        actions.appendChild(btn);
         el.appendChild(actions);
       }
-
-      mountSingleToast(el, 7000);
+      mountSingleToast(el, 6000);
     }
 
     // 纯 Web Audio 清脆系统双音泛音提示（叮！C5 → G5）
@@ -867,20 +441,17 @@
       }
     }
 
-    // View Switching
+    // View Switching (Pure Aurora Multi-View)
     const VIEW_TITLES = { today: '今日任务', growth: '成长', kb: '知识库' };
     const desk = document.getElementById('aurora');
-    const workspaceControls = document.querySelector('.workspace-controls');
-    workspaceControls.onclick = () => {
-      workspaceControls.setAttribute('aria-expanded', String(workspaceControls.getAttribute('aria-expanded') !== 'true'));
-    };
+    const auroraViews = document.getElementById('auroraViews');
     const deskEl = key => document.getElementById('desk' + key);
     window.deskHome = () => {
-      if (document.body.classList.contains('zen-mode')) window.toggleZenMode();
       document.body.classList.add('at-desk');
+      if (auroraViews) auroraViews.hidden = true;
       markDeskTab(0);
       window.scrollTo(0, 0);
-      deskEl('Today').focus({preventScroll:true});
+      deskEl('Today').focus({ preventScroll: true });
     };
     // Project animated latitude curves of a rippling sphere.
     function drawFilaments(ctx, time, tilt, hue) {
@@ -946,7 +517,7 @@
       }
     }
     function motionPaused() {
-      return document.hidden || reduceMotion.matches || Boolean(document.querySelector('dialog[open],.sg31-modal-mask.open,.simple-modal-backdrop'));
+      return document.hidden || reduceMotion.matches || Boolean(document.querySelector('dialog[open]'));
     }
     function initDeskOrb() {
       window.addEventListener('sg:reward',()=>collectReward(document.activeElement));
@@ -978,11 +549,10 @@
         const orbApi = window.StudyGuardOrb;
         if (!orbApi) return currentOrbState;
         const now = Date.now();
-        const sideDock = document.getElementById('sideCopilot');
-        const thinking = Boolean(sideDock?.classList.contains('thinking') || copilotPending);
+        const thinking = Boolean(copilotPending);
         const rawVoice = desk.dataset.voice || '';
         const voice = rawVoice === 'listening' || rawVoice === 'thinking' ? rawVoice : '';
-        const breakUntil = Number(window.StudyGuardSimpleMode?.breakEnd?.() || 0);
+        const breakUntil = 0;
         const connected = STATE === null ? true : Boolean(STATE.ok);
         const state = orbApi.resolveOrbState({
           now,
@@ -998,9 +568,8 @@
         orbApi.publishOrbSignal({ voice, thinking, errorUntil, breakUntil }, now, forcePublish);
         clearTimeout(orbExpiryTimer);
         orbExpiryTimer = null;
-        const nextDeadlines = [errorUntil, breakUntil].filter(t => t > now);
-        if (nextDeadlines.length) {
-          orbExpiryTimer = setTimeout(() => syncOrbState(true), Math.min(...nextDeadlines) - now + 60);
+        if (errorUntil > now) {
+          orbExpiryTimer = setTimeout(() => syncOrbState(true), errorUntil - now + 60);
         }
         if (voice || thinking) {
           if (!orbLeaseTimer) {
@@ -1017,8 +586,7 @@
       window.addEventListener('pagehide', () => {
         const orbApi = window.StudyGuardOrb;
         if (!orbApi) return;
-        const breakUntil = Number(window.StudyGuardSimpleMode?.breakEnd?.() || 0);
-        orbApi.publishOrbSignal({ voice: '', thinking: false, errorUntil, breakUntil }, Date.now(), true);
+        orbApi.publishOrbSignal({ voice: '', thinking: false, errorUntil, breakUntil: 0 }, Date.now(), true);
       });
       core.onpointermove = e => {
         const box = core.getBoundingClientRect();
@@ -1066,12 +634,6 @@
         window.dispatchEvent(new Event('sg:overlays'));
       });
       for (const dlg of document.querySelectorAll('dialog')) overlays.observe(dlg,{attributes:true,attributeFilter:['open']});
-      window.addEventListener('load', () => {
-        const simpleRoot = document.getElementById('simpleModeRoot');
-        if (simpleRoot) overlays.observe(simpleRoot,{childList:true});
-        const hub = document.getElementById('sg31-modal-mask');
-        if (hub) overlays.observe(hub,{attributes:true,attributeFilter:['class']});
-      });
       reduceMotion.addEventListener('change', syncAnimation);
       document.addEventListener('visibilitychange', syncAnimation);
     }
@@ -1229,13 +791,7 @@
       }
       if (pendingAction && pendingAction.token) {
         const host = (answerEl && typeof answerEl.querySelector === 'function' && answerEl.querySelector('.reply-body')) || answerEl;
-        host.append(createConfirmActionCard(pendingAction, (res) => {
-          if (sbHistory[0]?.pendingAction?.token === pendingAction.token) {
-            sbHistory[0].pendingAction = null;
-            if (res?.reply) sbHistory[0].body = res.reply;
-            renderSubBrainStream();
-          }
-        }));
+        host.append(createConfirmActionCard(pendingAction));
       }
       deskEl('Answer').scrollTop = 0;
       if (deskEl('Answer').hidden) deskEl('Recall').classList.add('unread');
@@ -1283,11 +839,7 @@
     }
     deskEl('Now').onclick = () => showToast('正在同步当前任务');
     function showDeskChat() {
-      desk.dispatchEvent(new Event('desk-pro'));
-      if (document.body.classList.contains('sidebar-collapsed')) window.toggleSidebar();
-      if (window.innerWidth <= 860) setMobileCopilotOpen(true);
-      document.body.classList.remove('at-desk');
-      document.getElementById('copilotInput').focus();
+      deskEl('Input').focus();
     }
     const detail = document.getElementById('detailDlg');
     function panel(title, lines, actions = {}) {
@@ -1436,13 +988,14 @@
     const ledger = document.getElementById('ledgerDlg');
     document.getElementById('exchangeTime').onclick = () => {
       ledger.close();
-      document.getElementById('sg31-btn-feynman').click();
+      window.openFeynmanUnlock?.();
     };
-    for (const minutes of [5,10]) {
-      document.getElementById('rest'+minutes).onclick = () => {
+    for (const minutes of [5, 10]) {
+      document.getElementById('rest' + minutes).onclick = async () => {
         ledger.close();
-        window.showTasks();
-        window.StudyGuardSimpleMode.rest(minutes);
+        await api('/api/action', { method: 'POST', body: JSON.stringify({ type: 'pause', minutes }) });
+        showToast(`已开启 ${minutes} 分钟无计费休整`);
+        await refresh();
       };
     }
     deskEl('Ask').onsubmit = ev => {
@@ -1579,21 +1132,17 @@
       markDeskTab(Object.keys(VIEW_TITLES).indexOf(name) + 1);
       const fromDesk = document.body.classList.contains('at-desk');
       if (name === 'growth') window.growthPage(section === undefined ? 'overview' : section);
-      if (name !== 'today') desk.dispatchEvent(new Event('desk-pro'));
       const focusedView = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.view') : null;
       const changed = document.querySelector('.view.active')?.id !== `view-${name}`;
       document.body.classList.remove('at-desk');
+      if (auroraViews) auroraViews.hidden = false;
       if (changed || fromDesk || section) window.scrollTo(0, 0);
       document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-      document.querySelectorAll('.nav-btn[data-view]').forEach((b) => {
-        const isCurrent = b.dataset.view === name;
-        b.classList.toggle('active', isCurrent);
-        if (isCurrent) b.setAttribute('aria-current', 'page');
-        else b.removeAttribute('aria-current');
-      });
       const heading = document.getElementById('viewHeading');
-      heading.textContent = VIEW_TITLES[name];
-      if (focusedView && focusedView.id !== `view-${name}`) heading.focus({ preventScroll: true });
+      if (heading) {
+        heading.textContent = VIEW_TITLES[name];
+        if (focusedView && focusedView.id !== `view-${name}`) heading.focus({ preventScroll: true });
+      }
       if (name === 'kb') loadKbList();
     };
 
@@ -1805,34 +1354,12 @@
       return refreshPromise;
     }
 
-    function updateMijiaPill(mj) {
-      const pill = document.getElementById('mijiaPill');
-      if (!pill || !mj) return;
-      const reading = mj.lastReading;
-      if (mj.bound && reading && reading.present !== null) {
-        const lux = reading.lux != null ? ` · ${reading.lux}lx` : '';
-        pill.className = `pill ${reading.present ? 'ok' : ''}`;
-        pill.textContent = reading.present
-          ? `📡 雷达在座${lux}`
-          : `📡 雷达离座${reading.awaySec >= 60 ? ` ${Math.floor(reading.awaySec / 60)}分` : ''}`;
-      } else if (mj.bound) {
-        pill.className = 'pill ok';
-        pill.textContent = `📡 ${mj.selectedName ? mj.selectedName.slice(0, 8) : '米家已连'}`;
-      } else {
-        pill.className = 'pill';
-        pill.textContent = '📡 雷达：扫码接入';
-      }
-    }
-
     async function refreshDashboard() {
-      const [dashboard, evolutionState] = await Promise.all([
-        api('/api/growth/dashboard'),
-        api('/api/evolution/state'),
-      ]);
-      EVOLUTION_STATE = evolutionState;
+      const dashboard = await api('/api/growth/dashboard');
       syncSession(dashboard);
       if (STATE?.ok) renderDashboard();
     }
+    window.refreshDashboardNow = refresh;
     window.syncDesk = dashboard => {
       syncSession(dashboard);
       renderSessionBar();
@@ -1867,16 +1394,12 @@
       const v = STATE.vitalState || {};
       const q = STATE.quota || {};
       const ins = STATE.insights || {};
-      const titleName = STATE.hostTitle ? STATE.hostTitle.name : '';
-
-      document.getElementById('hostLv').textContent = `Lv.${STATE.hostLevel}`;
-      document.getElementById('hostName').textContent = `${p.hostName || '宿主'}${titleName ? ' · ' + titleName : ''}`;
-      const preset = (STATE.personaPresets || []).find((x) => x.id === (p.persona && p.persona.style));
-      document.getElementById('personaPill').textContent = `${preset ? preset.name : '冷静副脑'} · 主界面 Alt+Shift+S`;
 
       const vitalEl = document.getElementById('vitalPill');
-      document.getElementById('vitalPillText').textContent = `${v.label || '未接入体征'}${v.reason ? ' · ' + v.reason : ''}`;
-      vitalEl.className = 'pill ' + (v.code === 'optimal' ? 'ok' : (v.code === 'low-energy' || v.code === 'high-stress' ? 'warn' : ''));
+      if (vitalEl) {
+        document.getElementById('vitalPillText').textContent = `${v.label || '未接入体征'}${v.reason ? ' · ' + v.reason : ''}`;
+        vitalEl.className = 'pill ' + (v.code === 'optimal' ? 'ok' : (v.code === 'low-energy' || v.code === 'high-stress' ? 'warn' : ''));
+      }
 
       const budgetEl = document.getElementById('budgetBox');
       tweenNumberText(
@@ -1893,23 +1416,28 @@
       }
       const coinsVal = Number(STATE.coins) || 0;
       tweenNumberText(document.getElementById('coinsBox'), coinsVal, (v) => `◈ ${v} 币`);
-      updateMijiaPill(STATE.mijia);
       const pauseBtn = document.getElementById('pauseBtn');
-      pauseBtn.textContent = q.paused ? '恢复计费' : '暂停计费 30 分';
-      pauseBtn.title = q.paused ? '恢复娱乐额度计费' : '暂停娱乐额度计费 30 分钟';
+      if (pauseBtn) {
+        pauseBtn.textContent = q.paused ? '恢复计费' : '暂停计费 30 分';
+        pauseBtn.title = q.paused ? '恢复娱乐额度计费' : '暂停娱乐额度计费 30 分钟';
+      }
+      const settingsPauseBtn = document.getElementById('settingsPauseBtn');
+      if (settingsPauseBtn) settingsPauseBtn.textContent = q.paused ? '恢复娱乐计费' : '暂停计费 30 分钟';
       document.getElementById('awakenBanner').style.display = p.onboarded ? 'none' : 'flex';
 
       const br = STATE.dailyBriefing;
       if (br) {
-        document.getElementById('briefHeading').textContent = br.heading || '系统简报';
-        document.getElementById('briefBody').textContent = br.body || '';
+        const bb = document.getElementById('briefBody');
+        if (bb) bb.textContent = br.body || '';
       }
       const fl = STATE.flowChannel;
       if (fl) {
         const fp = document.getElementById('flowPill');
-        fp.textContent = `${fl.label} · 建议专注 ${fl.recommendedMin} 分`;
-        fp.title = fl.advice || '';
-        fp.className = 'pill ' + (fl.zone === 'overload' ? 'warn' : (fl.zone === 'stretch' ? 'ok' : ''));
+        if (fp) {
+          fp.textContent = `${fl.label} · 建议专注 ${fl.recommendedMin} 分`;
+          fp.title = fl.advice || '';
+          fp.className = 'pill ' + (fl.zone === 'overload' ? 'warn' : (fl.zone === 'stretch' ? 'ok' : ''));
+        }
       }
       const coh = STATE.attentionCoherence;
       const cohEl = document.getElementById('coherencePill');
@@ -1923,27 +1451,12 @@
           cohEl.style.display = 'none';
         }
       }
-      const nba = STATE.nextBestAction;
-      const oBtn = document.getElementById('oracleCtaBtn');
-      const oHead = document.getElementById('oracleHeadline');
-      if (nba && oHead) oHead.textContent = nba.title || '系统静默守望中';
-      if (nba && oBtn) {
-        oBtn.style.display = nba.action === 'continue_session' ? 'none' : 'inline-flex';
-        oBtn.textContent = `⚡ ${nba.ctaLabel || '执行首推'}`;
-        oBtn.title = `${nba.title}：${nba.reason || ''}`;
-      }
       const rd = STATE.readiness;
       if (rd) {
-        const rv = document.getElementById('readinessVal');
-        const rb = document.getElementById('readinessBar');
-        const rm = document.getElementById('readinessMini');
-        if (rv) rv.textContent = `${rd.score}/100 · ${rd.label}`;
-        if (rb) rb.style.width = `${Math.max(5, Math.min(100, rd.score))}%`;
-        if (rm) rm.title = `规则估算，更新于 ${rd.computedAt ? fmtTime(rd.computedAt) : '未知时间'}；仅供系统内提示和奖励参考，不是生理测量或医学评分。${(rd.factors || []).length ? ` 依据：${rd.factors.join(' · ')}` : ''}`;
         const kr = document.getElementById('kpiReadiness');
         if (kr) {
           kr.textContent = `${rd.score}/100`;
-          kr.title = rm ? rm.title : `规则估算，更新于 ${rd.computedAt ? fmtTime(rd.computedAt) : '未知时间'}`;
+          kr.title = `规则估算，更新于 ${rd.computedAt ? fmtTime(rd.computedAt) : '未知时间'}`;
         }
       }
       if (STATE.telemetry) {
@@ -1960,56 +1473,6 @@
         if (kp) {
           kp.textContent = `+${STATE.forecast.expPerDay || 0} EXP/天`;
           if (cal && cal.label) kp.title = `时间预估校准：${cal.label} — ${cal.advice || ''}`;
-        }
-      }
-      // 系统自我进化基因面板渲染
-      const gen = STATE.genome;
-      if (gen) {
-        const gp = document.getElementById('evoGenPill');
-        if (gp) gp.textContent = `Gen ${gen.generation || 1}`;
-        const ep = document.getElementById('evoParams');
-        if (ep) {
-          ep.innerHTML = [
-            `<span class="pill">最佳专注块：${gen.optimalBlockMin || 25} 分</span>`,
-            `<span class="pill">干预灵敏度：${gen.focusSensitivity || 1}×</span>`,
-            `<span class="pill">锁定黄金窗：${esc(gen.preferredGoldenSlot || '采集中')}</span>`,
-          ].join('');
-        }
-        const em = document.getElementById('evoEmerging');
-        if (em) {
-          if (gen.emergingAttrCandidate && gen.emergingAttrCandidate.label) {
-            em.style.display = 'flex';
-            em.style.justifyContent = 'space-between';
-            em.style.alignItems = 'center';
-            em.innerHTML = `<span style="font-size:12.5px;">🧬 发现高频新兴领域「<strong>${esc(gen.emergingAttrCandidate.label)}</strong>」（已沉淀 ${gen.emergingAttrCandidate.weight} 次）</span><button class="primary" style="padding:4px 10px; font-size:11.5px;" data-click="awakenEmergingAttr" data-a0="${esc(gen.emergingAttrCandidate.label)}">觉醒为新属性</button>`;
-          } else {
-            em.style.display = 'none';
-          }
-        }
-        const feedbackEl = document.getElementById('evoFeedbackList');
-        if (feedbackEl) {
-          const feedbackOptions = [
-            ['继续学习', 'continued_study'],
-            ['按计划休息', 'planned_rest'],
-            ['只完成产出', 'output_only'],
-            ['拒绝提醒', 'declined_reminder'],
-          ];
-          feedbackEl.innerHTML = (EVOLUTION_STATE?.feedbackPendingEpisodes || []).map((episode) => `
-            <div class="feed-item" style="border:1px dashed var(--line-strong);">
-              <div><strong>${esc(episode.actionName)}</strong> · ${esc(episode.contextKey)} <span class="muted">${episode.settlement === 'objective_settled' ? '客观结算后可补记' : '等待反馈'}</span></div>
-              <div class="muted" style="font-size:11px;margin:3px 0 6px;">反馈用于区分实际情况，不直接替代客观学习时长证据。</div>
-              <div style="display:flex;gap:5px;flex-wrap:wrap;">${feedbackOptions.map(([label, response]) => `<button class="ghost" data-click="recordEvolutionExperienceUi" data-a0="${esc(episode.id)}" data-a1="${response}">${label}</button>`).join('')}</div>
-            </div>
-          `).join('');
-        }
-        const el = document.getElementById('evoList');
-        if (el) {
-          el.innerHTML = (STATE.evolutions || []).map((e) => `
-            <div class="feed-item">
-              <div><span class="ts">${esc(e.date)}</span><strong>Gen ${e.generation} 进化</strong></div>
-              <div class="muted" style="margin-top:3px; font-size:12px;">${esc(e.summary)}</div>
-            </div>
-          `).join('') || '<div class="muted" style="font-size:12.5px;">系统每晚 21:30 会自动基于你的真实数据自我进化参数；也可随时点击「立即评估进化」。</div>';
         }
       }
       // 现实奖励商店与成长币面板渲染
@@ -2124,83 +1587,8 @@
           : '';
       }
 
-      const dormPill = document.getElementById('dormancyPill');
-      const dorm = STATE.dormancy;
-      if (dormPill) {
-        if (dorm && dorm.dormant) {
-          dormPill.style.display = 'inline-flex';
-          dormPill.textContent = `共鸣休眠（已静默 ${dorm.daysIdle} 天 · 推进 10 分钟唤醒）`;
-          dormPill.title = dorm.message || '';
-        } else {
-          dormPill.style.display = 'none';
-        }
-      }
       const reentryBtn = document.getElementById('reentryBtn');
       if (reentryBtn) reentryBtn.style.display = STATE.reentry?.available ? 'inline-flex' : 'none';
-      // 心魔雷达预警胶囊
-      const relPill = document.getElementById('relapsePill');
-      const rel = STATE.relapseRadar;
-      if (relPill) {
-        if (rel && rel.level !== 'calm') {
-          relPill.style.display = 'inline-flex';
-          relPill.textContent = `⚠ ${rel.label} ${rel.hazardScore}% · ${rel.countermeasure ? rel.countermeasure.label : '深呼吸'}`;
-          relPill.title = (rel.triggers || []).join('；') || rel.label;
-        } else {
-          relPill.style.display = 'none';
-        }
-      }
-      // 行为节律估算胶囊 + 天命流派与个人认知法则卡片渲染
-      const dopa = STATE.dopamineBaseline;
-      const dopaPill = document.getElementById('dopaPill');
-      const hasCriticalPill = (rel && rel.level === 'critical') || (dorm && dorm.dormant);
-      if (dopaPill && dopa) {
-        dopaPill.style.display = hasCriticalPill ? 'none' : 'inline-flex';
-        dopaPill.className = 'pill ' + (!dopa.insufficientData && dopa.state === 'high-sensitivity' ? 'ok' : (!dopa.insufficientData && dopa.state === 'overstimulated' ? 'warn' : ''));
-        dopaPill.textContent = dopa.insufficientData ? '行为节律 · 待采样' : `行为估分 ${dopa.score}/100 · ${dopa.label}`;
-        dopaPill.title = `${dopa.calibrationNote || ''} ${dopa.advice || ''}（${(dopa.factors || []).join(' / ')}）`;
-      }
-      const arch = STATE.archetype;
-      const cog = STATE.cognitiveFingerprint;
-      if (arch) {
-        const apill = document.getElementById('archetypePill');
-        if (apill) apill.textContent = `${arch.name} · T型指数 ${arch.tShapeIndex}`;
-        const atop = document.getElementById('archetypeTop');
-        if (atop) {
-          atop.innerHTML = `
-            <div>
-              <strong style="font-size:15px; color:var(--ink);">✦ ${esc(arch.name)}</strong>
-              <span class="pill" style="margin-left:6px; font-size:11px;">${esc(arch.aura)}</span>
-              <div class="muted" style="font-size:12px; margin-top:4px;">${esc(arch.desc)}</div>
-            </div>
-            <div class="muted" style="font-family:var(--mono); font-size:11.5px; text-align:right;">纵深 ${arch.depthScore} · 广度 ${arch.breadthScore}</div>
-          `;
-        }
-        const stg = document.getElementById('skillTreeGrid');
-        if (stg) {
-          stg.innerHTML = (arch.skillTree || []).map((node) => `
-            <div style="padding:9px 11px; border:1px solid ${node.unlocked ? 'var(--ink)' : 'var(--line)'}; border-radius:9px; background:var(--surface-2);">
-              <div style="display:flex; justify-content:space-between; align-items:center; font-size:12.5px; font-weight:600; color:var(--ink);">
-                <span>${node.unlocked ? '✦ ' : ''}${esc(node.name)}</span>
-                <span style="font-family:var(--mono); font-size:11px;">${node.progress}%</span>
-              </div>
-              <div class="muted" style="font-size:11px; margin-top:3px;">${esc(node.req)}</div>
-            </div>
-          `).join('');
-        }
-      }
-      const lawsEl = document.getElementById('cognitiveLawsList');
-      if (lawsEl && cog && Array.isArray(cog.laws)) {
-        lawsEl.innerHTML = cog.laws.map((l) => `
-          <div style="font-size:12.5px; line-height:1.45; color:var(--ink-2);">
-            <strong style="color:var(--ink);">· ${esc(l.title)}：</strong>${esc(l.text)}
-          </div>
-        `).join('');
-      }
-      const dopaBox = document.getElementById('dopaDetailBox');
-      if (dopaBox && dopa) {
-        const estimate = dopa.insufficientData ? '待采样' : `${dopa.score}/100`;
-        dopaBox.innerHTML = `<strong>行为节律估算 ${estimate}（${esc(dopa.label)}）</strong>：${esc(dopa.calibrationNote)}。${esc(dopa.advice)} <span style="opacity:0.8;">[${esc((dopa.factors || []).join(' · '))}]</span>`;
-      }
       // 隐藏任务横幅
       const hqEl = document.getElementById('hiddenQuestBanner');
       const hq = STATE.hiddenQuest;
@@ -2222,119 +1610,7 @@
           hqEl.style.display = 'none';
         }
       }
-      // 未来分岔沙盘渲染
-      const sb = STATE.trajectorySandbox;
-      if (sb) {
-        const sbHead = document.getElementById('sandboxHeadline');
-        const sbPill = document.getElementById('sandboxSavedPill');
-        const sbGrid = document.getElementById('sandboxGrid');
-        if (sbHead) sbHead.textContent = sb.headline || '';
-        if (sbPill) sbPill.textContent = sb.daysSaved > 0 ? `复利可提前 ${sb.daysSaved} 天破境` : `下一境界：${sb.nextRealmName}`;
-        if (sbGrid) {
-          sbGrid.innerHTML = (sb.branches || []).map((b) => {
-            const highlight = b.id === 'compounding' ? 'border-color:var(--ink);' : (b.id === 'drift' ? 'opacity:0.82;' : '');
-            return `
-              <div style="padding:12px 13px; border:1px solid var(--line); ${highlight} border-radius:10px; background:var(--surface-2);">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                  <strong style="font-size:13.5px; color:var(--ink);">${esc(b.label)}</strong>
-                  <span class="pill" style="font-size:10.5px;">${esc(b.tag)}</span>
-                </div>
-                <div style="font-family:var(--mono); font-size:12px; color:var(--ink-2); margin-bottom:6px;">日均 ${b.dailyExp} EXP · 距「${esc(sb.nextRealmName)}」约 ${b.daysToNextRealm} 天</div>
-                <div class="muted" style="font-size:12px; line-height:1.5;">
-                  30 天后：<strong>Lv.${b.lv30} · ${esc(b.realm30)}</strong><br/>
-                  90 天后：<strong>Lv.${b.lv90} · ${esc(b.realm90)}</strong>
-                </div>
-              </div>
-            `;
-          }).join('');
-        }
-      }
-      // 跨界顿悟引擎渲染
-      const epiList = document.getElementById('epiphanyList');
-      const epiPill = document.getElementById('epiphanyCountPill');
-      const bridges = STATE.epiphanyBridges || [];
-      if (epiPill) epiPill.textContent = bridges.length ? `发现 ${bridges.length} 条未连接突触` : '持续采集中';
-      if (epiList) {
-        epiList.innerHTML = bridges.map((b) => `
-          <div style="padding:11px 13px; border:1px solid var(--line); border-radius:10px; background:var(--surface-2); margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
-            <div style="flex:1; min-width:220px;">
-              <div style="font-size:13px; font-weight:600; color:var(--ink);">⚡ 【${esc(b.conceptA)}】(${esc(b.attrAName)}) × 【${esc(b.conceptB)}】(${esc(b.attrBName)})</div>
-              <div class="muted" style="font-size:12px; margin-top:3px; line-height:1.45;">${esc(b.prompt)}</div>
-            </div>
-            <button class="primary" style="padding:6px 12px; font-size:12px; white-space:nowrap;" data-click="completeEpiphanyUi" data-a0="${esc(b.conceptA)}" data-a1="${esc(b.conceptB)}" data-a2="${esc(b.attrA)}" data-a3="${esc(b.attrB)}">写下顿悟 (+45 EXP · +25 币)</button>
-          </div>
-        `).join('') || '<div class="muted" style="font-size:12.5px;">在不同成长维度各沉淀几条真实成果后，系统会自动检测知识星图中的「结构洞」，提示你完成跨领域顿悟连接。</div>';
-      }
-      const bp = document.getElementById('buffPills');
-      if (bp) {
-        const buffs = (STATE.activeBuffs && STATE.activeBuffs.list) || [];
-        bp.innerHTML = (dorm && dorm.dormant)
-          ? ''
-          : buffs.map((b) => `<span class="pill ok" title="${esc(b.desc)}">✦ ${esc(b.name)} +${b.bonusPct}%</span>`).join('');
-      }
       const ch = STATE.chronobiology;
-      const ap = STATE.autopilot;
-      const apEl = document.getElementById('autopilotPill');
-      const apArc = document.getElementById('autopilotRingArc');
-      const apPct = document.getElementById('autopilotRingPct');
-      const apSub = document.getElementById('autopilotRingSub');
-      const asLine = document.getElementById('autoStatsLine');
-      const st = STATE.todayAutoStats;
-      if (asLine && st) {
-        const parts = [];
-        if (st.ambientBlocks > 0) parts.push(`${st.ambientBlocks} 轮无感结算`);
-        if (st.doneDailies > 0) parts.push(`${st.doneDailies} 项日常达成`);
-        if (st.protocolHitsToday > 0) parts.push(`${st.protocolHitsToday} 次契约践行`);
-        asLine.textContent = parts.length ? `今日已自动记录：${parts.join(' · ')}` : '';
-      }
-      if (ap && apEl) {
-        if (ap.enabled) {
-          apEl.className = 'pill ok';
-          apEl.textContent = ap.progressPct > 0
-            ? `✦ 托管中 · ${ap.remainingMin} 分后结算`
-            : `✦ 托管中 · 每 ${ap.blockMin} 分结算`;
-          if (apArc) {
-            apArc.setAttribute('stroke-dashoffset', String((201.1 * (1 - (ap.progressPct || 0) / 100)).toFixed(1)));
-            const ringColor = (ch && ch.ultradianAlert) ? 'var(--warn)' : ((coh && coh.status === 'deep') ? 'var(--ok)' : 'var(--gold)');
-            apArc.setAttribute('stroke', ringColor);
-          }
-          const hrDot = document.getElementById('astrolabeHourDot');
-          const hrHalo = document.getElementById('astrolabeHourHalo');
-          if (hrDot) {
-            const nowD = new Date();
-            const ang = (((nowD.getHours() + nowD.getMinutes() / 60) / 24) * Math.PI * 2) - Math.PI / 2;
-            const hx = (44 + Math.cos(ang) * 40).toFixed(1);
-            const hy = (44 + Math.sin(ang) * 40).toFixed(1);
-            hrDot.setAttribute('cx', hx);
-            hrDot.setAttribute('cy', hy);
-            if (hrHalo) { hrHalo.setAttribute('cx', hx); hrHalo.setAttribute('cy', hy); }
-          }
-          const astroWrap = document.getElementById('astrolabeWrap');
-          const modeLabel = document.getElementById('astrolabeModeLabel');
-          if (astroWrap) {
-            astroWrap.classList.add('mode-auto');
-            astroWrap.classList.remove('mode-manual');
-            astroWrap.classList.toggle('in-flow', Boolean(runningSession) || (coh && coh.status === 'deep'));
-          }
-          if (modeLabel) modeLabel.textContent = (coh && coh.status === 'deep') ? '心流' : '无感';
-          if (apPct) apPct.textContent = `${ap.progressPct || 0}%`;
-          if (apSub) apSub.textContent = ap.progressPct > 0 ? `距自动结算 ${ap.remainingMin} 分` : `满 ${ap.blockMin} 分自动入账`;
-        } else {
-          const astroWrap = document.getElementById('astrolabeWrap');
-          const modeLabel = document.getElementById('astrolabeModeLabel');
-          if (astroWrap) {
-            astroWrap.classList.remove('mode-auto', 'in-flow');
-            astroWrap.classList.add('mode-manual');
-          }
-          const resumeAt = STATE.profile.rules?.autopilotResumeAt;
-          if (modeLabel) modeLabel.textContent = resumeAt ? '暂停' : '定盘';
-          apEl.className = 'pill';
-          apEl.textContent = resumeAt ? '托管已暂停 · ' + pilotTime(resumeAt) + ' 恢复' : '手动模式 · 管理托管';
-          if (apArc) apArc.setAttribute('stroke-dashoffset', '201.1');
-          if (apPct) apPct.textContent = resumeAt ? '暂停' : '手动';
-          if (apSub) apSub.textContent = resumeAt ? pilotTime(resumeAt) + ' 自动恢复' : '当前为手动定盘模式';
-        }
-      }
       const cp = document.getElementById('chronoPill');
       if (ch && cp) {
         if (ch.ultradianAlert) {
@@ -2351,62 +1627,8 @@
           cp.style.display = 'none';
         }
       }
-      if (ch) {
-        const csp = document.getElementById('chronoStatusPill');
-        if (csp) {
-          csp.textContent = ch.goldenSlot ? `黄金窗：${ch.goldenSlot.label} (${ch.goldenSlot.id})` : '节律采集中';
-          csp.className = 'pill ' + (ch.ultradianAlert ? 'warn' : (ch.isGoldenNow ? 'ok' : ''));
-        }
-        const cb = document.getElementById('chronoBars');
-        if (cb) {
-          cb.innerHTML = (ch.slots || []).map((s) => {
-            const isGold = ch.goldenSlot && ch.goldenSlot.id === s.id;
-            const h = Math.max(8, Math.round((s.pct || 0) * 0.56));
-            const bg = isGold ? 'var(--ink)' : (s.isCurrent ? 'var(--ok)' : 'var(--line-strong)');
-            return `
-              <div style="display:flex; flex-direction:column; align-items:center; gap:5px; padding:8px 4px; border:1px solid ${s.isCurrent ? 'var(--ink)' : 'var(--line)'}; border-radius:8px; background:${isGold ? 'var(--surface-2)' : 'transparent'};" title="${esc(s.label)} ${esc(s.id)}：${s.count} 条成果">
-                <div style="height:60px; display:flex; align-items:flex-end; width:100%; justify-content:center;">
-                  <div class="chrono-bar" style="height:${h}px; background:${bg};"></div>
-                </div>
-                <div style="font-size:11.5px; font-weight:${s.isCurrent || isGold ? 600 : 400}; color:var(--ink);">${esc(s.label)}</div>
-                <div style="font-size:10.5px; color:var(--muted);">${esc(s.id)}</div>
-              </div>
-            `;
-          }).join('');
-        }
-        const ca = document.getElementById('chronoAdvice');
-        if (ca) ca.textContent = ch.advice || '';
-      }
 
-      // SDT 内驱力三维仪表 + 秩序度
-      const tel = STATE.telemetry;
-      if (tel && tel.sdt) {
-        const op = document.getElementById('orderIndexPill');
-        if (op) {
-          op.textContent = `秩序度 ${tel.orderIndex}/100`;
-          op.className = 'pill ' + (tel.orderIndex >= 70 ? 'ok' : (tel.orderIndex < 40 ? 'warn' : ''));
-        }
-        const sb = document.getElementById('sdtBars');
-        if (sb) {
-          const rows = [
-            { name: '自主感 (Autonomy)', val: tel.sdt.autonomy },
-            { name: '胜任感 (Competence)', val: tel.sdt.competence },
-            { name: '意义感 (Meaning)', val: tel.sdt.meaning },
-          ];
-          sb.innerHTML = rows.map((r) => `
-            <div>
-              <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;">
-                <span>${r.name}</span><strong>${r.val}</strong>
-              </div>
-              <div class="bar"><i style="width:${Math.max(4, Math.min(100, r.val))}%;"></i></div>
-            </div>
-          `).join('');
-        }
-        const sw = document.getElementById('sdtWhisper');
-        if (sw) sw.textContent = tel.whisper || '';
-      }
-
-      // 未来推演（下一境界预计天数 + 30天预测等级 + 晚间护签预警）
+      // 未来推演（下一境界预计天数 + 晚间护签预警）
       const fc = STATE.forecast;
       if (fc) {
         const rf = document.getElementById('realmForecast');
@@ -2667,19 +1889,6 @@
         </div>
       `).join('');
 
-      // Passive Perks
-      const pks = STATE.perks || [];
-      document.getElementById('perkCount').textContent = `已觉醒 ${pks.filter((x) => x.active).length}/${pks.length}`;
-      document.getElementById('perkList').innerHTML = pks.map((pk) => `
-        <div class="item-row" style="${pk.active ? '' : 'opacity:.58;'}">
-          <div>
-            <strong>${esc(pk.name)}</strong>
-            <div class="muted">${esc(pk.effect)}${pk.active ? '' : ' · 解锁条件：' + esc(pk.unlockHint)}</div>
-          </div>
-          <span class="pill ${pk.active ? 'ok' : ''}">${pk.active ? '生效中' : '未觉醒'}</span>
-        </div>
-      `).join('');
-
       // Trial title matches are suggestions only until the user confirms them.
       const trials = STATE.trials || [];
       const trialMatches = STATE.trialMatches || [];
@@ -2800,11 +2009,6 @@
         </div>`;
       }).join('') || '<div class="muted">写下你的「如果…就…」触发契约，把对抗冲动变成条件反射。</div>';
 
-      // Feed
-      document.getElementById('feedList').innerHTML = (STATE.feed || []).slice(0, 8).map((f) => `
-        <div class="feed-item"><span class="ts">${fmtTime(f.ts)}</span>${esc(f.text)}</div>
-      `).join('') || '<div class="muted">系统已就绪</div>';
-
       // Update KB filter options
       const kbSel = document.getElementById('kbAttr');
       if (kbSel) {
@@ -2823,27 +2027,25 @@
       const mainTop = STATE && STATE.quests && STATE.quests.main && STATE.quests.main[0];
       return [
         ...(mainTop ? [{ label: `开始推进：${mainTop.title}`, sub: '主线倒计时并同步手表', run: () => window.startQuest(mainTop.id) }] : []),
-        { label: '打开主动智能与记忆中枢', sub: '快捷键 Alt+P · 可打断性门控 / 延迟收件箱 / 长期画像', run: () => window.openProactiveModal() },
-        { label: '立即整合 Sleep-Time 长期记忆', sub: '从近 14 天成果与账本蒸馏个体认知画像', run: () => window.consolidateMemoryUi() },
-        { label: '释放心流期延迟收件箱', sub: '批量查看心流保护期间自动暂缓的低优提示', run: () => window.flushDeferredUi() },
-        { label: '查看键盘快捷键速查表', sub: '快捷键 ? · 视图切换 / 极简心流 / 全局呼出', run: () => document.getElementById('shortcutsDlg')?.showModal() },
-        { label: '预览星盘归位动效', sub: '精密星轨校准 → 刻度咬合锁定 → 秩序铭文', run: () => window.previewSealStamp('破壁', true) },
-        { label: '收起 / 展开左侧边栏', sub: '快捷键 Alt+B · 窄屏分屏时释放更多工作区宽度', run: () => window.toggleSidebar() },
+        { label: '返回今日工作台（Aurora）', sub: '快捷键 0 · 专注核心与副脑', run: () => window.deskHome() },
+        { label: '本地 AI 运行时设置', sub: 'Ollama / LM Studio / llama.cpp 启停与检测', run: () => window.openLocalAiHub?.() },
+        { label: '云端 AI 与本机 Agent 设置', sub: '切换本地 / 云端 / 本机 CLI Agent', run: () => window.openCloudHub?.() },
+        { label: '费曼考题换娱乐', sub: '基于成果与 Obsidian 笔记答题解锁自由时间', run: () => window.openFeynmanUnlock?.() },
+        { label: '加密备份与安全恢复', sub: 'PBKDF2 + AES-256-GCM 备份与诊断包导出', run: () => window.openBackupModal?.() },
+        { label: '查看键盘快捷键速查表', sub: '快捷键 ? · 视图切换与全局呼出', run: () => document.getElementById('shortcutsDlg')?.showModal() },
         { label: 'AI 拆解新目标', sub: '结合体征拆出今天最小一步', run: () => document.getElementById('aiDecomposeBtn').click() },
         { label: '探测今日限定奇遇', sub: '针对短板属性生成 2 小时限时奇遇', run: () => window.triggerEncounter() },
         { label: '立下新的阶段试炼', sub: '多节点 Boss 战役与编年史铭刻', run: () => window.openTrialDlg() },
         { label: '新建主线任务', sub: '添加新的长期目标', run: () => window.openQuestEditor('main') },
         { label: '新建日常支线', sub: '添加习惯或体能项', run: () => window.openQuestEditor('daily') },
-        { label: '切换暖纸 / 深墨护眼主题', sub: '日间宣纸墨韵 · 夜间玄墨护眼', run: () => window.toggleTheme() },
-      { label: '切换心流极简模式（Zen Mode）', sub: '快捷键 Alt+Z · 隐藏干扰仅留当前主线', run: () => window.toggleZenMode() },
-      { label: '系统全域自检与即时备份', sub: '校验 P0 账本、AI 副脑与本地 7 日快照', run: () => window.runSelfCheck() },
-      { label: '触发系统自我进化评估（Genome）', sub: '基于实测数据自动调谐专注时长与灵敏度', run: () => window.triggerSystemEvolution() },
-      { label: '神经重置舱（斯坦福生理叹息 60 秒）', sub: '清除注意力残留 +15 EXP', run: () => window.openBreathingReset() },
-      { label: '切换系统语音播报（Web Speech TTS）', sub: '突破与高优先级脉冲语音提示', run: () => window.toggleSystemTts() },
-      { label: '切换专注底噪（书房雨声）', sub: 'Web Audio 环境音', run: () => toggleFocusNoise(false) },
+        { label: '切换日间晴空 / 深墨护眼主题', sub: 'Morning Aurora · Midnight Obsidian', run: () => window.toggleTheme() },
+        { label: '系统全域自检与即时备份', sub: '校验 P0 账本、AI 副脑与本地 7 日快照', run: () => window.runSelfCheck() },
+        { label: '神经重置舱（斯坦福生理叹息 60 秒）', sub: '清除注意力残留 +15 EXP', run: () => window.openBreathingReset() },
+        { label: '切换系统语音播报（Web Speech TTS）', sub: '突破与高优先级脉冲语音提示', run: () => window.toggleSystemTts() },
+        { label: '切换专注底噪（书房雨声）', sub: 'Web Audio 环境音', run: () => toggleFocusNoise(false) },
         { label: '生成今日战报卡', sub: '导出高清 PNG 海报', run: () => window.openShareCard() },
-        { label: '查看账本因果流水', sub: 'P0 事件账本', run: () => document.getElementById('budgetBox').click() },
-        { label: '打开终端与白名单', sub: '应用白名单 / 手表体征 / 手机配对', run: () => window.openDevices('apps') },
+        { label: '查看时间钱包与账本流水', sub: 'P0 事件账本', run: () => window.openLedgerModal() },
+        { label: '打开应用白名单与手表体征', sub: '应用白名单 / 小米手表体征', run: () => window.openDevices('apps') },
         { label: '应急放行 15 分钟', sub: '登记原因临时放行', run: () => document.getElementById('emergencyBtn').click() },
         { label: '定制系统配置', sub: '称呼 / 人格 / 约束强度 / 补偿', run: () => openProfileDlg() },
         { label: '导出我的系统剧本', sub: '脱敏分享个人系统模板', run: () => window.exportSystemTemplate() },
@@ -2952,15 +2154,6 @@
       if (!started.ok) {
         showToast(started.error === 'active_session' ? '已有专注在进行，请先结束本轮。' : '启动失败：' + started.error);
         return refresh();
-      }
-      if (started && started.ok && started.session && started.session.sessionId) {
-        const nba = STATE && STATE.nextBestAction;
-        if (nba && (nba.questId === m.id || nba.id === m.id)) {
-          api('/api/eval/recommendation', {
-            method: 'POST',
-            body: JSON.stringify({ kind: 'hero', event: 'accepted', itemId: m.id, sessionId: started.session.sessionId }),
-          }).catch((err) => console.warn('[host3] eval recommendation accept failed:', err && err.message));
-        }
       }
       if (/^https?:\/\//i.test(m.resumeTarget || '')) window.open(m.resumeTarget, '_blank');
       showToast('已开始专注');
@@ -3319,136 +2512,6 @@
       }
     };
 
-    let mijiaPollTimer = null;
-    window.closeMijiaModal = () => {
-      clearInterval(mijiaPollTimer);
-      mijiaPollTimer = null;
-      const dlg = document.getElementById('mijiaDlg');
-      if (dlg && dlg.open) dlg.close();
-    };
-    window.startMijiaQr = async () => {
-      const qrWrap = document.getElementById('mijiaQrWrap');
-      const qrImg = document.getElementById('mijiaQrImg');
-      const qrSt = document.getElementById('mijiaQrStatus');
-      qrWrap.style.display = 'block';
-      qrSt.textContent = '正在向小米官方申请扫码二维码…';
-      const r = await api('/api/mijia/qr', { method: 'POST', body: '{}' });
-      if (!r || !r.ok || !r.qrUrl) {
-        qrSt.textContent = (r && r.error) || '获取二维码失败，请稍后重试';
-        return;
-      }
-      qrImg.src = r.qrUrl;
-      qrSt.textContent = '请打开手机「米家 App」→ 右上角「+」→「扫一扫」扫描并确认';
-      clearInterval(mijiaPollTimer);
-      mijiaPollTimer = setInterval(async () => {
-        const st = await api('/api/mijia/status');
-        if (!st || !st.ok) return;
-        if (st.bound) {
-          clearInterval(mijiaPollTimer);
-          mijiaPollTimer = null;
-          await refresh();
-          renderMijiaModal(st);
-          showToast(`📡 米家已授权${st.selectedName ? `，已自动接入「${st.selectedName}」` : ''}`);
-        } else if (st.qr && (st.qr.status === 'expired' || st.qr.status === 'error')) {
-          clearInterval(mijiaPollTimer);
-          mijiaPollTimer = null;
-          qrSt.textContent = st.qr.error || '二维码已过期，请点击「刷新二维码」';
-        }
-      }, 2200);
-    };
-    function renderMijiaModal(st) {
-      const qrWrap = document.getElementById('mijiaQrWrap');
-      const boundWrap = document.getElementById('mijiaBoundWrap');
-      const refBtn = document.getElementById('mijiaRefreshQrBtn');
-      const discBtn = document.getElementById('mijiaRediscoverBtn');
-      const outBtn = document.getElementById('mijiaLogoutBtn');
-      if (st && st.bound) {
-        qrWrap.style.display = 'none';
-        boundWrap.style.display = 'block';
-        refBtn.style.display = 'none';
-        discBtn.style.display = 'inline-flex';
-        outBtn.style.display = 'inline-flex';
-        const rd = st.lastReading;
-        const tsTxt = rd && rd.updatedAt
-          ? new Date(rd.updatedAt).toLocaleTimeString('zh-CN', { hour12: false })
-          : '--:--:--';
-        const awayTxt = rd && !rd.present && rd.awaySec > 0 ? `（已离座 ${Math.round(rd.awaySec)}s）` : '';
-        const rdLine = rd
-          ? `当前状态：<strong>${rd.present ? '在座（有人）' : '离座（无人）'}${awayTxt}</strong>${rd.lux != null ? ` · 光照 ${rd.lux} lx` : ''}${rd.battery != null ? ` · 电量 ${rd.battery}%` : ''}`
-          : (st.lastError ? `同步提示：${esc(st.lastError)}` : '正在拉取传感器实时数据…');
-        document.getElementById('mijiaBoundInfo').innerHTML = `
-          <div>已绑定小米账号：<code>${esc(st.userId)}</code></div>
-          <div>当前雷达设备：<strong>${esc(st.selectedName || '未找到存在传感器（请点刷新设备）')}</strong></div>
-          <div>${rdLine}</div>
-          <div class="muted" style="font-size:11.5px; margin-top:4px;">最后同步：<code>${esc(tsTxt)}</code>（每 5 秒自动轮询；ES3BB 电池款在有人/无人切换时经青萍网关即时上报）</div>
-        `;
-        const selWrap = document.getElementById('mijiaDevSelectWrap');
-        const sel = document.getElementById('mijiaDevSelect');
-        const devs = st.devices || [];
-        if (devs.length > 1) {
-          selWrap.style.display = 'block';
-          sel.innerHTML = devs.map((d) => `<option value="${esc(d.did)}" ${d.did === st.selectedDid ? 'selected' : ''}>${esc(d.name)} (${esc(d.model)})</option>`).join('');
-          sel.onchange = async () => {
-            await api('/api/mijia/select', { method: 'POST', body: JSON.stringify({ did: sel.value }) });
-            await refresh();
-            const nst = await api('/api/mijia/status');
-            if (nst && nst.ok) renderMijiaModal(nst);
-          };
-        } else {
-          selWrap.style.display = 'none';
-        }
-        // 弹窗打开期间每 3 秒自动刷新实时读数，关闭弹窗自动停止
-        clearInterval(mijiaPollTimer);
-        mijiaPollTimer = setInterval(async () => {
-          const dlg = document.getElementById('mijiaDlg');
-          if (!dlg || !dlg.open) {
-            clearInterval(mijiaPollTimer);
-            mijiaPollTimer = null;
-            return;
-          }
-          const nst = await api('/api/mijia/status');
-          if (nst && nst.ok && nst.bound) {
-            renderMijiaModal(nst);
-            STATE.mijia = nst;
-            updateMijiaPill(nst);
-          }
-        }, 3000);
-      } else {
-        boundWrap.style.display = 'none';
-        refBtn.style.display = 'inline-flex';
-        discBtn.style.display = 'none';
-        outBtn.style.display = 'none';
-        window.startMijiaQr();
-      }
-    }
-    window.openMijiaModal = async () => {
-      const dlg = document.getElementById('mijiaDlg');
-      if (!dlg) return;
-      dlg.onclose = () => { clearInterval(mijiaPollTimer); mijiaPollTimer = null; };
-      dlg.showModal();
-      const pr = await api('/api/mijia/poll', { method: 'POST', body: '{}' });
-      const st = (pr && pr.status) ? { ok: true, ...pr.status } : await api('/api/mijia/status');
-      renderMijiaModal(st && st.ok ? st : { bound: false });
-    };
-    window.rediscoverMijia = async () => {
-      const r = await api('/api/mijia/discover', { method: 'POST', body: '{}' });
-      if (r && r.ok) {
-        await refresh();
-        renderMijiaModal(r.status);
-        showToast(`已发现 ${(r.devices || []).length} 个米家存在传感器`);
-      } else {
-        showToast((r && r.error) || '扫描失败');
-      }
-    };
-    window.logoutMijia = async () => {
-      const ok = await sysConfirm('确认清除本机保存的米家授权凭据吗？', '解除米家绑定');
-      if (!ok) return;
-      await api('/api/mijia/logout', { method: 'POST', body: '{}' });
-      await refresh();
-      window.closeMijiaModal();
-      showToast('已解除米家传感器绑定');
-    };
-
     window.resetTrialStepUi = async (trialId, stepId) => {
       const res = await api('/api/growth/trials/reset-step', {
         method: 'POST',
@@ -3481,25 +2544,6 @@
       if (res && res.ok) {
         await refresh();
         showToast(`已移除「${title}」`);
-      }
-    };
-
-    window.completeEpiphanyUi = async (conceptA, conceptB, attrA, attrB) => {
-      const note = await sysPrompt(
-        '用至少 12 字写下这两个跨领域概念之间的共同规律或迁移思路，完成后将永久焊入知识星图并获 +45 EXP / +25 成长币',
-        '',
-        `跨界顿悟：${conceptA} × ${conceptB}`
-      );
-      if (!note || !note.trim()) return;
-      const res = await api('/api/growth/epiphany/complete', {
-        method: 'POST',
-        body: JSON.stringify({ conceptA, conceptB, attrA, attrB, insightNote: note.trim() }),
-      });
-      if (res && res.ok) {
-        await refresh();
-        showCeremony('EPIPHANY SYNTHESIZED', `跨界突触已打通：${conceptA} × ${conceptB}`, `+${res.rewardExp} EXP · +${res.rewardCoins} 成长币 · 已铭刻编年史`);
-      } else {
-        showToast((res && res.error) || '顿悟结算失败');
       }
     };
 
@@ -3791,7 +2835,6 @@
         buttons[index].focus();
       });
     }
-    inspect(document.getElementById('sidebarHostCard'), profilePanel);
     window.customizeHost = openProfileDlg;
     document.getElementById('pfSave').onclick = async () => {
       const submitted = profileValues();
@@ -3831,11 +2874,12 @@
       await refresh();
     };
 
-    document.getElementById('pauseBtn').onclick = async () => {
+    window.togglePauseQuota = async () => {
       const paused = STATE && STATE.quota && STATE.quota.paused;
       await api('/api/action', { method: 'POST', body: JSON.stringify(paused ? { type: 'resume' } : { type: 'pause', minutes: 30 }) });
       await refresh();
     };
+    document.getElementById('pauseBtn').onclick = window.togglePauseQuota;
     document.getElementById('emergencyBtn').onclick = async () => {
       const reason = await sysPrompt('遇到紧急事务？请简短登记原因（放行 15 分钟并记入账本流水）：', '临时处理紧急事务', '应急放行');
       if (!reason || !reason.trim()) return;
@@ -3844,8 +2888,8 @@
       await refresh();
     };
 
-    document.getElementById('budgetBox').onclick = async () => {
-      const r = await api('/api/ledger/events?limit=30').catch(err => ({ok:false,error:err.message}));
+    window.openLedgerModal = async () => {
+      const r = await api('/api/ledger/events?limit=30').catch(err => ({ ok: false, error: err.message }));
       if (!r?.quota) {
         document.getElementById('ledgerMeta').textContent = r?.error || '账本暂时无法读取';
         document.getElementById('ledgerEvents').replaceChildren();
@@ -3854,10 +2898,10 @@
       }
       const q = r.quota;
       document.getElementById('ledgerMeta').textContent =
-        `${q.monthKey || '--'} · epoch ${q.epoch || 1} · 基础 ${q.baseMin || 0} + 兑换 ${q.earnedMin || 0} + 加时 ${q.bonusMin || 0} + 补偿 ${q.adjustmentMin || 0} − 已用 ${q.usedMin || 0}（手机 ${q.usedMobileMin || 0}）＝ 剩余 ${q.remainMin ?? '--'} 分`;
+        `${q.monthKey || '--'} · epoch ${q.epoch || 1} · 基础 ${q.baseMin || 0} + 兑换 ${q.earnedMin || 0} + 加时 ${q.bonusMin || 0} + 补偿 ${q.adjustmentMin || 0} − 已用 ${q.usedMin || 0} ＝ 剩余 ${q.remainMin ?? '--'} 分`;
       const typeMap = {
         earn: '学习/任务兑换', bonus: '加时', penalty: '惩罚',
-        consume_pc: 'PC 消费', consume_mobile: '手机消费', adjustment: '补偿更正',
+        consume_pc: 'PC 消费', adjustment: '补偿更正',
         pause_start: '开始暂停', pause_end: '结束暂停', reset_pool: '重置账本',
         stale_epoch_ignored: '拦截旧代次事件',
       };
@@ -3871,6 +2915,7 @@
       `).join('') || '<div class="muted">暂无事件流水</div>';
       document.getElementById('ledgerDlg').showModal();
     };
+    document.getElementById('budgetBox').onclick = window.openLedgerModal;
 
     // Awaken & Templates
     window.openAwaken = () => {
@@ -3982,21 +3027,21 @@
       await window.switchDevTab(tab);
     };
     window.switchDevTab = async (tab) => {
-      for (const k of ['apps', 'watch', 'mobile']) {
-        document.getElementById('devTab' + k[0].toUpperCase() + k.slice(1)).style.display = (k === tab ? 'block' : 'none');
+      const safeTab = tab === 'watch' ? 'watch' : 'apps';
+      for (const k of ['apps', 'watch']) {
+        document.getElementById('devTab' + k[0].toUpperCase() + k.slice(1)).style.display = (k === safeTab ? 'block' : 'none');
         const btn = document.getElementById('tab' + k[0].toUpperCase() + k.slice(1) + 'Btn');
-        btn.style.background = k === tab ? 'var(--ink)' : 'var(--surface)';
-        btn.style.color = k === tab ? '#fff' : 'var(--ink-2)';
+        btn.style.background = k === safeTab ? 'var(--ink)' : 'var(--surface)';
+        btn.style.color = k === safeTab ? '#fff' : 'var(--ink-2)';
       }
-      if (tab === 'apps') await loadAppsTab();
-      if (tab === 'watch') await loadWatchTab();
-      if (tab === 'mobile') await loadMobileTab();
+      if (safeTab === 'apps') await loadAppsTab();
+      if (safeTab === 'watch') await loadWatchTab();
     };
     async function loadAppsTab() {
       const box = document.getElementById('devTabApps');
       box.innerHTML = '<div class="muted">正在读取运行中应用…</div>';
-      const st = await api('/api/state');
-      const apps = (st && st.apps) || [];
+      const st = await api('/api/snapshot');
+      const apps = (st && (st.groups || st.apps)) || [];
       const q = STATE?.quota;
       box.innerHTML = apps.map((a) => `
         <div class="item-row">
@@ -4076,47 +3121,6 @@
       }
     }
     window.syncWatchNow = function() { return syncDevice(this,'watch',loadWatchTab); };
-    window.openPhoneTasks = () => {
-      document.getElementById('devicesDlg').close();
-      window.StudyGuardSimpleMode.openSharedTasks();
-    };
-    async function loadMobileTab() {
-      const box = document.getElementById('devTabMobile');
-      box.innerHTML = '<div class="muted">加载手机同步状态…</div>';
-      const [ms, pair, report] = await Promise.all([
-        api('/api/mobile/status'), api('/api/growth/pairing'),
-        api('/api/mobile/lan-report').catch(err => ({ok:false,error:err.message}))
-      ]);
-      const phone = report.entry?.data;
-      const apps = (ms && ms.today && ms.today.apps) || [];
-      box.innerHTML = `
-        <div class="item-row">
-          <div>
-            <strong>设备：${esc((ms && ms.device) || '未配置')}</strong>
-            <div class="muted">今日前台 ${Math.round(((ms && ms.today && ms.today.totalSec) || 0) / 60)} 分钟 · 本月手机扣减 ${(ms && ms.month && ms.month.usedMobileMin) || 0} 分钟</div>
-          </div>
-          <div style="display:flex; gap:6px;flex-wrap:wrap">
-            <button data-click="openPhoneTasks">跨端任务</button>
-            <button data-click="openLanHub">局域网管理</button>
-            <button data-click="syncMobileNow">立即同步</button>
-            ${pair && pair.configured ? `<button class="ghost" data-click="copyPairUri" data-a0="${esc(pair.pairUri)}">复制配对码</button>` : ''}
-          </div>
-        </div>
-        <p>${esc(ms.lastError || ms.commandError || '实时在线状态未知')} · 上次同步 ${ms.lastSyncAt ? esc(new Date(ms.lastSyncAt).toLocaleString()) : '暂无'}</p>
-        <p>局域网快照 · ${phone?.device?.battery != null ? '<meter min="0" max="100" value="' + Number(phone.device.battery) + '"></meter> ' + Number(phone.device.battery) + '% · ' + esc(new Date(phone.at).toLocaleString()) : esc(report.error || '暂无电量数据')}</p>
-        ${apps.slice(0, 8).map((a) => `
-          <div class="item-row">
-            <div><strong>${esc(a.label || a.package)}</strong> <span class="pill">${esc(a.category)} ×${a.mult}</span></div>
-            <div class="muted">${Math.round((a.seconds || 0) / 60)} 分 · 启动 ${a.launches || 0} 次</div>
-          </div>
-        `).join('') || '<div class="muted">暂无手机今日用量</div>'}
-      `;
-    }
-    window.syncMobileNow = function() { return syncDevice(this,'mobile',loadMobileTab); };
-    window.copyPairUri = async (uri) => {
-      try { await navigator.clipboard.writeText(uri); showToast('已复制配对码，在手机设置里粘贴即可'); }
-      catch { await sysPrompt('请复制配对码：', uri, '终端配对码'); }
-    };
 
     // AI Decomposer
     document.getElementById('aiDecomposeBtn').onclick = () => {
@@ -4178,38 +3182,17 @@
       await refresh();
     };
 
-    // Knowledge Base View
+    // Knowledge Base View & Health Diagnostics
     async function refreshHealthPill() {
-      const pill = document.getElementById('healthPill');
       let h;
       try {
         h = await api('/api/system/health');
         if (!h?.ok) throw new Error(h?.error || '未返回健康数据');
       } catch (error) {
-        pill.className = 'pill warn';
-        pill.textContent = '检测失败';
         document.getElementById('healthSecurityMeta').textContent = '检测失败，请刷新重试。' + error.message;
         document.getElementById('healthNodeList').replaceChildren();
         document.getElementById('healthErrWrap').style.display = 'none';
         return null;
-      }
-      const errors = h.modules?.filter((m) => m.status === 'error').length;
-      const warnings = h.modules?.filter((m) => m.status === 'warn').length;
-      if (errors) {
-        pill.className = 'pill warn';
-        pill.textContent = `⚠ 功能异常 (${errors})`;
-      } else if (h.overall === 'error') {
-        pill.className = 'pill warn';
-        pill.textContent = `⚠ 链路异常 (${h.errorNodes})`;
-      } else if (warnings) {
-        pill.className = 'pill';
-        pill.textContent = `⚠ 功能提醒 (${warnings})`;
-      } else if (h.overall === 'warn') {
-        pill.className = 'pill';
-        pill.textContent = `⚠ 链路提醒 (${h.warnNodes})`;
-      } else {
-        pill.className = 'pill ok';
-        pill.textContent = '🩺 链路正常';
       }
       return h;
     }
@@ -4641,31 +3624,27 @@
       }
     };
 
-    // Ambient Sub-Brain（无对话框感：主动意识流 + 隐形指令线 + 语音直连）
-    const sbHistory = [];
+    // Aurora Copilot (unified across all Aurora views)
     let copilotPending = false;
     let requestController;
-    const sideButton = key => document.getElementById('side'+key);
-    for (const get of [deskEl,sideButton]) {
-      get('Stop').onclick = () => requestController.abort();
-      get('Copy').onclick = async () => {
-        const button = get('Copy');
-        try {
-          await navigator.clipboard.writeText(button.dataset.reply);
-          button.textContent = '✓ 已复制';
-          setTimeout(()=>{button.textContent='复制';},1400);
-        } catch (err) { showToast('无法复制 · '+err.message); }
-      };
-      get('Retry').onclick = async () => {
-        const msg = get('Retry').dataset.question;
-        if (!msg || copilotPending) return;
-        const revision = get('Retry').dataset.cloudRevision;
-        const aRev = get('Retry').dataset.agentRevision || '';
-        if (!await sysConfirm((revision || aRev) ? '重试可能重复执行指令或消耗调用额度，确定继续？' : '重新发送可能重复执行指令。确认再次发送？',msg.slice(0,80))) return;
-        if (get === deskEl) deskReply('正在思考…');
-        await sendCopilot(msg,get === deskEl,revision,aRev);
-      };
-    }
+    deskEl('Stop').onclick = () => requestController?.abort();
+    deskEl('Copy').onclick = async () => {
+      const button = deskEl('Copy');
+      try {
+        await navigator.clipboard.writeText(button.dataset.reply || '');
+        button.textContent = '✓ 已复制';
+        setTimeout(() => { button.textContent = '复制'; }, 1400);
+      } catch (err) { showToast('无法复制 · ' + err.message); }
+    };
+    deskEl('Retry').onclick = async () => {
+      const msg = deskEl('Retry').dataset.question;
+      if (!msg || copilotPending) return;
+      const revision = deskEl('Retry').dataset.cloudRevision || '';
+      const aRev = deskEl('Retry').dataset.agentRevision || '';
+      if (!await sysConfirm((revision || aRev) ? '重试可能重复执行指令或消耗调用额度，确定继续？' : '重新发送可能重复执行指令。确认再次发送？', msg.slice(0, 80))) return;
+      deskReply('正在思考…');
+      await sendCopilot(msg, true, revision, aRev);
+    };
     let copilotImageDataUrl = '';
     function setCopilotImage(dataUrl) {
       copilotImageDataUrl = typeof dataUrl === 'string' && dataUrl.startsWith('data:image/') ? dataUrl : '';
@@ -4753,7 +3732,7 @@
         if (copilotPending) return;
         const frame = typeof window.__captureVisionFrame === 'function' ? window.__captureVisionFrame() : null;
         if (!frame) {
-          document.getElementById('camSensorPill')?.click();
+          document.getElementById('deskVision')?.click();
           showToast('请先开启视觉感知，再点击抓拍单帧给副脑');
           return;
         }
@@ -4763,13 +3742,10 @@
       };
     }
     deskEl('Input').addEventListener('paste', handleCopilotPasteImage);
-    document.getElementById('copilotInput').addEventListener('paste', handleCopilotPasteImage);
 
     function updateSend() {
       deskEl('Send').disabled = copilotPending || deskEl('Input').readOnly || (!deskEl('Input').value.trim() && !copilotImageDataUrl);
-      deskEl('Cloud').disabled = sideButton('Cloud').disabled = copilotPending || deskEl('Input').readOnly;
-      const side = document.getElementById('copilotInput');
-      document.getElementById('copilotSendBtn').disabled = copilotPending || (!side.value.trim() && !copilotImageDataUrl);
+      deskEl('Cloud').disabled = copilotPending || deskEl('Input').readOnly;
     }
     let cloudSelection = '';
     let agentSelection = '';
@@ -4818,15 +3794,49 @@
         badge.textContent = '检测本地 AI…';
         window.dispatchEvent(new window.Event('sg:ai-refresh'));
       }
-      for (const button of [deskEl('Cloud'),sideButton('Cloud')]) {
-        button.textContent = modeNames[mode]+' ⇄';
-        button.setAttribute('aria-pressed',String(mode !== 'local'));
+      const button = deskEl('Cloud');
+      if (button) {
+        button.textContent = modeNames[mode] + ' ⇄';
+        button.setAttribute('aria-pressed', String(mode !== 'local'));
         button.title = mode !== 'local'
-          ? '切换 AI 模式 · 当前：'+modeNames[mode]+'（'+info.label+'）'
+          ? '切换 AI 模式 · 当前：' + modeNames[mode] + '（' + info.label + '）'
           : (cloudSettings?.enabled || cliAgentSettings?.ready ? '选择副脑模式' : '配置本机 Agent 或云端 AI');
       }
       updateSend();
     }
+    window.refreshLocalAiBadge = async () => {
+      const badge = deskEl('Ai');
+      if (!badge || badge.dataset.remote) return;
+      try {
+        const st = await api('/api/ai/runtime/status');
+        if (badge.dataset.remote) return;
+        const on = Boolean(st?.reachable || st?.running);
+        const model = String(st?.activeModel || st?.configuredModel || '').split(':')[0].slice(0, 14);
+        badge.dataset.state = on ? 'online' : 'offline';
+        badge.textContent = on ? `本地 · ${model || '就绪'}` : '本地 AI 未启动';
+        badge.title = on ? `本地 AI 在线：${st.activeModel || st.configuredModel || ''}` : '点击启动或配置本地 AI 运行时';
+      } catch {
+        if (!badge.dataset.remote) {
+          badge.dataset.state = 'offline';
+          badge.textContent = '本地 AI 离线';
+        }
+      }
+    };
+    window.refreshCloudBadge = async () => {
+      try {
+        const [cl, ag] = await Promise.all([
+          api('/api/ai/cloud-chat').catch(() => null),
+          api('/api/ai/cli-agents').catch(() => null),
+        ]);
+        if (cl && cl.ok !== false) cloudSettings = cl;
+        if (ag && ag.ok !== false) cliAgentSettings = ag;
+        syncSelections();
+        paintMode();
+      } catch (err) {
+        console.warn('[ai-badge]', err);
+      }
+    };
+    window.addEventListener('sg:ai-refresh', () => { void window.refreshLocalAiBadge(); });
     window.addEventListener('sg:cloud-change', e => {
       cloudSettings = e.detail;
       syncSelections();
@@ -4869,7 +3879,7 @@
         showToast('本机 Agent 已切换为：' + r.activeName);
       } catch (error) { showToast(error.message); }
     }
-    deskEl('Cloud').onclick = sideButton('Cloud').onclick = () => {
+    deskEl('Cloud').onclick = () => {
       if (!cloudSettings?.enabled && !cliAgentSettings?.ready) {
         return panel('选择 AI 引擎', [
           cliAgentSettings?.installedCount > 0
@@ -4911,76 +3921,7 @@
       panel('副脑模式 · ' + modeNames[info.mode], lines, actions);
     };
     deskEl('Input').addEventListener('input', updateSend);
-    document.getElementById('copilotInput').addEventListener('input', updateSend);
     paintMode();
-    function renderSubBrainStream({ meta = 'SUB-BRAIN · 回应', body = '', actionTaken = false, mems = [], pendingAction = null } = {}) {
-      const logEl = document.getElementById('copilotLog');
-      if (!logEl) return;
-      if (body) {
-        sbHistory.unshift({
-          meta: actionTaken ? '⚡ 已自动调度执行' : (pendingAction ? '⚠️ 等待你的确认' : meta),
-          body,
-          mems,
-          pendingAction,
-          time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-        });
-        if (sbHistory.length > 4) sbHistory.length = 4;
-      }
-      logEl.innerHTML = sbHistory.map((item, idx) => `
-        <div class="sb-thought ${idx > 0 ? 'past' : ''}">
-          <div class="sb-thought-meta">${esc(item.meta)} · ${esc(item.time)}</div>
-          <div class="sb-thought-body">${String(item.body).split(/(?<=[。！？])\s*|\n+/u).map((sentence) => sentence.trim()).filter(Boolean).map((sentence) => `<p>${esc(sentence)}</p>`).join('')}</div>
-          ${item.mems && item.mems.length ? `<div class="sb-thought-mem">关联记忆：${item.mems.map((m) => `「${esc(m.title)}」`).join(' · ')}</div>` : ''}
-        </div>
-      `).join('');
-      const topItem = sbHistory[0];
-      const topNode = logEl.querySelector('.sb-thought');
-      if (topItem && topItem.pendingAction && topItem.pendingAction.token && topNode) {
-        const token = topItem.pendingAction.token;
-        topNode.append(createConfirmActionCard(topItem.pendingAction, (res) => {
-          topItem.pendingAction = null;
-          if (res?.reply) {
-            clearDeskConfirmCards();
-            deskEl('Reply').textContent = res.reply;
-          }
-        }));
-        topNode.dataset.pendingToken = token;
-      }
-      const live = document.getElementById('copilotLive');
-      if (live && body) live.textContent = String(body);
-      logEl.scrollTop = 0;
-    }
-
-    async function hydrateAmbientSubBrain() {
-      try {
-        const res = await fetch('/api/ai/autopilot');
-        if (!res.ok) throw new Error(`副脑同步请求失败：HTTP ${res.status}`);
-        const cache = await res.json();
-        if (!cache || !cache.ok) throw new Error(cache?.error || '副脑同步响应无效');
-        if (sbHistory.length > 0) return;
-        if (cache.icebreaker && cache.icebreaker.microStep) {
-          const genTime = cache.icebreaker.generatedAt ? ` · 生成于 ${fmtTime(cache.icebreaker.generatedAt)}` : '';
-          renderSubBrainStream({
-            meta: `AMBIENT · 备选微步${genTime}`,
-            body: `${cache.icebreaker.contextual === true ? '' : '若当前适用：'}${cache.icebreaker.nudge} ${cache.icebreaker.microStep}`,
-          });
-        } else if (cache.briefing && cache.briefing.briefing) {
-          const genTime = cache.briefing.generatedAt ? ` · 生成于 ${fmtTime(cache.briefing.generatedAt)}` : '';
-          renderSubBrainStream({
-            meta: `AMBIENT · 缓存简报${genTime}`,
-            body: cache.briefing.briefing,
-          });
-        } else {
-          const el = document.getElementById('sbActiveBody');
-          if (el) el.textContent = '已接入 Obsidian 笔记与实时体征。有念头直接在下方输入，或点选一个触点。';
-        }
-      } catch (error) {
-        console.error('副脑环境简报同步失败', error);
-        const el = document.getElementById('sbActiveBody');
-        if (el) el.textContent = '副脑暂时无法同步，请检查本地服务后刷新页面。';
-      }
-    }
-    setTimeout(hydrateAmbientSubBrain, 1500);
 
     async function runCopilotUiEffect(effect) {
       if (!effect || typeof effect !== 'object') return;
@@ -5039,17 +3980,15 @@
         if (effect.type === 'open_panel') {
           const p = effect.panel;
           if (p === 'devices') window.openDevices?.('apps');
-          else if (p === 'vision') document.getElementById('camSensorPill')?.click();
-          else if (p === 'wallet') document.getElementById('budgetBox')?.click();
+          else if (p === 'vision') document.getElementById('deskVision')?.click();
+          else if (p === 'wallet') window.openLedgerModal?.();
           else if (p === 'autopilot') deskEl('Status')?.click();
-          else if (p === 'ai') window.openLocalAiHub?.();
+          else if (p === 'ai' || p === 'hub') window.openLocalAiHub?.();
           else if (p === 'cloud') window.openCloudHub?.();
-          else if (p === 'agents') window.openCliAgentHub?.();
+          else if (p === 'agents') window.openCliAgentsHub?.();
           else if (p === 'profile') window.customizeHost?.();
-          else if (p === 'proactive') await window.openProactiveModal?.();
           else if (p === 'health') await window.openHealthModal?.();
           else if (p === 'weekly') await window.openWeeklyReview?.();
-          else if (p === 'hub') document.getElementById('sg31-btn-hub')?.click();
           else if (p === 'knowledge_map') {
             window.switchView?.('kb');
             const mapDetails = document.querySelector('#view-kb .knowledge-map');
@@ -5061,7 +4000,6 @@
           const target = effect.target || 'all';
           const calls = [];
           if (target === 'watch' || target === 'all') calls.push(api('/api/watch/sync', { method: 'POST', body: '{}' }));
-          if (target === 'mobile' || target === 'all') calls.push(api('/api/mobile/sync', { method: 'POST', body: '{}' }));
           if (target === 'obsidian' || target === 'all') calls.push(api('/api/obsidian/sync', { method: 'POST', body: '{}' }));
           const results = await Promise.allSettled(calls);
           const okCount = results.filter((item) => item.status === 'fulfilled' && item.value && item.value.ok !== false).length;
@@ -5072,7 +4010,7 @@
         if (effect.type === 'capture_vision') {
           const frame = typeof window.__captureVisionFrame === 'function' ? window.__captureVisionFrame() : null;
           if (!frame) {
-            document.getElementById('camSensorPill')?.click();
+            document.getElementById('deskVision')?.click();
             deskReply('视觉感知尚未开启。请先在弹出的面板中开启视觉感知，再让我观察画面（或直接点输入框旁的图标上传/粘贴截图）。');
             return;
           }
@@ -5088,42 +4026,33 @@
       }
     }
 
-    async function sendCopilot(presetMsg = '', fromDesk = false, cloudRevision = '', agentRevision = '', explicitImage = '') {
+    async function sendCopilot(presetMsg = '', _fromDesk = true, cloudRevision = '', agentRevision = '', explicitImage = '') {
       if (copilotPending) return;
-      const inp = document.getElementById('copilotInput');
+      const field = deskEl('Input');
       const attachedImage = explicitImage || copilotImageDataUrl || '';
-      const rawText = String(presetMsg || (fromDesk ? '' : inp.value) || '').trim();
+      const rawText = String(presetMsg || '').trim();
       const msg = rawText || (attachedImage ? '请帮我分析这张图片的内容，并结合我的学习目标给出具体建议。' : '');
       if (!msg) return;
       if (!explicitImage && copilotImageDataUrl) setCopilotImage('');
       setCopilotPending(true);
-      const dock = document.getElementById('sideCopilot');
-      const statusLabel = document.getElementById('sbStatusLabel');
-      const sendBtn = document.getElementById('copilotSendBtn');
-      const field = fromDesk ? deskEl('Input') : inp;
-      const controls = fromDesk ? deskEl : sideButton;
       const remoteActive = Boolean(cloudRevision || agentRevision);
-      if (!fromDesk && !presetMsg) inp.value = '';
       requestController = new window.AbortController();
-      controls('Retry').dataset.question = msg;
-      controls('Retry').dataset.cloudRevision = cloudRevision;
-      controls('Retry').dataset.agentRevision = agentRevision;
-      controls('Retry').hidden = controls('Copy').hidden = true;
-      controls('Stop').hidden = false;
+      deskEl('Retry').dataset.question = msg;
+      deskEl('Retry').dataset.cloudRevision = cloudRevision;
+      deskEl('Retry').dataset.agentRevision = agentRevision;
+      deskEl('Retry').hidden = deskEl('Copy').hidden = true;
+      deskEl('Stop').hidden = false;
       updateSend();
-      if (dock) dock.classList.add('thinking');
       if (typeof window.syncOrbState === 'function') window.syncOrbState();
-      if (sendBtn) sendBtn.disabled = true;
-      if (statusLabel) statusLabel.textContent = attachedImage ? '副脑 · 识图推演中…' : '副脑 · 推演中…';
 
       let r;
       try {
-        if (remoteActive) paintMode('处理中','waiting');
+        if (remoteActive) paintMode('处理中', 'waiting');
         const payload = remoteActive
           ? { ...(cloudRevision ? { cloudRevision } : {}), ...(agentRevision ? { agentRevision } : {}), message: msg, ...(attachedImage ? { imageDataUrl: attachedImage } : {}) }
           : { message: msg, localOnly: true, ...(attachedImage ? { imageDataUrl: attachedImage } : {}) };
         r = await api('/api/growth/chat', {
-          method:'POST',signal:requestController.signal,body:JSON.stringify(payload)
+          method: 'POST', signal: requestController.signal, body: JSON.stringify(payload),
         });
         if (!r?.reply || r.ok === false) throw Error(r?.error || '未收到回复');
       } catch (error) {
@@ -5131,35 +4060,26 @@
         if (!copilotImageDataUrl && attachedImage && !explicitImage) setCopilotImage(attachedImage);
         if (remoteActive) {
           if (!requestController.signal.aborted) orbError();
-          paintMode(requestController.signal.aborted?'已停止':'请求失败',requestController.signal.aborted?'unknown':'offline');
-          const warning = requestController.signal.aborted ? '已停止等待，请核对指令结果，已发请求仍可能消耗额度。' : '副脑请求失败 · '+error.message;
-          if (fromDesk) deskReply(warning);
-          else showToast(warning);
+          paintMode(requestController.signal.aborted ? '已停止' : '请求失败', requestController.signal.aborted ? 'unknown' : 'offline');
+          const warning = requestController.signal.aborted ? '已停止等待，请核对指令结果，已发请求仍可能消耗额度。' : '副脑请求失败 · ' + error.message;
+          deskReply(warning);
           return;
         }
         if (requestController.signal.aborted) {
-          const warning = '已停止等待，后台指令仍可能执行，请先核对结果。';
-          if (fromDesk) deskReply(warning);
-          else showToast(warning);
+          deskReply('已停止等待，后台指令仍可能执行，请先核对结果。');
           return;
         }
         console.error('副脑指令请求失败', error);
-        if (fromDesk) orbError();
-        if (fromDesk) deskReply('未收到副脑确认，请先查看系统播报流，再决定是否重试。');
-        showToast('副脑暂时无法连接；请先查看系统播报流，再决定是否重试');
-        renderSubBrainStream({
-          meta: '未收到副脑确认',
-          body: '本次指令是否已执行无法确认。请先查看系统播报流，再决定是否重试。',
-        });
+        orbError();
+        deskReply('未收到副脑确认，请检查本地 AI 服务状态后再试。');
+        showToast('副脑暂时无法连接，请检查本地 AI 状态');
         return;
       } finally {
-        controls('Stop').hidden = true;
-        controls('Retry').hidden = false;
+        deskEl('Stop').hidden = true;
+        deskEl('Retry').hidden = false;
         setCopilotPending(false);
-        if (dock) dock.classList.remove('thinking');
         if (typeof window.syncOrbState === 'function') window.syncOrbState();
         updateSend();
-        if (statusLabel) statusLabel.textContent = '副脑 · 伴随同步';
       }
 
       const routeTags = {
@@ -5177,26 +4097,16 @@
       const routeTag = routeTags[r.routeReason] ? '（' + routeTags[r.routeReason] + '）' : '';
       const baseSource = r.agentName ? (shortAgentNames[r.agentId] || r.agentName) : (r.source || '本地');
       const source = r.actionTaken ? '本机指令' : baseSource + routeTag;
-      if (remoteActive) paintMode('已回复',(r.source==='云端' || r.source==='本机Agent')?'online':'unknown');
-      const replyText = remoteActive ? source+' · '+r.reply : (r && r.reply) || '系统暂时离线，先专注推进手头最小一步。';
-      controls('Copy').dataset.reply = replyText;
-      controls('Copy').hidden = false;
+      if (remoteActive) paintMode('已回复', (r.source === '云端' || r.source === '本机Agent') ? 'online' : 'unknown');
+      const replyText = remoteActive ? source + ' · ' + r.reply : (r && r.reply) || '系统暂时离线，先专注推进手头最小一步。';
+      deskEl('Copy').dataset.reply = replyText;
+      deskEl('Copy').hidden = false;
       const pendingAction = r && r.pendingAction ? r.pendingAction : null;
-      if (fromDesk) {
-        deskReply(replyText, pendingAction, {
-          sourceLabel: source,
-          actionLabel: r && r.actionTaken && r.actionTaken.label ? r.actionTaken.label : '',
-        });
-        motion(deskEl('Reply'),[{opacity:.2,translate:'0 5px'},{opacity:1,translate:'0 0'}]);
-      }
-      const mems = (r && Array.isArray(r.relatedMemories) && r.relatedMemories.length) ? r.relatedMemories : [];
-      renderSubBrainStream({
-        meta: `回应「${msg.slice(0, 12)}${msg.length > 12 ? '…' : ''}」`,
-        body: replyText,
-        actionTaken: !!(r && r.actionTaken),
-        mems,
-        pendingAction,
+      deskReply(replyText, pendingAction, {
+        sourceLabel: source,
+        actionLabel: r && r.actionTaken && r.actionTaken.label ? r.actionTaken.label : '',
       });
+      motion(deskEl('Reply'), [{ opacity: .2, translate: '0 5px' }, { opacity: 1, translate: '0 0' }]);
 
       if (r && r.actionTaken) {
         playSystemChime();
@@ -5206,32 +4116,13 @@
         }
       }
     }
-    document.getElementById('copilotSendBtn').onclick = () => sendCopilot('',false,cloudSelection,agentSelection);
-    document.getElementById('copilotInput').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) sendCopilot('',false,cloudSelection,agentSelection); };
-    const mobileCopilotToggle = document.getElementById('mobileCopilotToggle');
-    const mobileCopilotClose = document.getElementById('mobileCopilotClose');
-    const sideCopilot = document.getElementById('sideCopilot');
-    function setMobileCopilotOpen(open) {
-      sideCopilot.classList.toggle('mobile-open', open);
-      mobileCopilotToggle.setAttribute('aria-expanded', String(open));
-    }
-    mobileCopilotToggle.onclick = () => setMobileCopilotOpen(!sideCopilot.classList.contains('mobile-open'));
-    mobileCopilotClose.onclick = () => setMobileCopilotOpen(false);
-    window.addEventListener('resize', () => {
-      if (window.innerWidth > 860) setMobileCopilotOpen(false);
-    });
-    document.querySelectorAll('[data-cp-quick]').forEach((btn) => {
-      btn.onclick = () => sendCopilot(btn.dataset.cpQuick, false, cloudSelection, agentSelection);
-    });
 
     (function initVoiceLink() {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
       const hasMediaRec = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
-      const micBtn = document.getElementById('copilotMicBtn');
-      if ((!SR && !hasMediaRec) || !micBtn) return;
-      micBtn.style.display = 'inline-flex';
-      deskEl('Mic').hidden = false;
       const home = deskEl('Mic');
+      if ((!SR && !hasMediaRec) || !home) return;
+      home.hidden = false;
       const input = deskEl('Input');
       const hint = input.placeholder;
       let recorder, stream, speech, audio, meter, samples, recordingClock;
@@ -5241,9 +4132,8 @@
         if (audio) void audio.close();
         stream = recorder = speech = audio = meter = null;
         busy = false;
-        micBtn.textContent = '🎙';
-        home.title = micBtn.title = '语音输入';
-        home.setAttribute('aria-pressed','false');
+        home.title = '语音输入';
+        home.setAttribute('aria-pressed', 'false');
         input.readOnly = false;
         updateSend();
         clearInterval(recordingClock);
@@ -5259,44 +4149,42 @@
         showToast(message);
       }
       async function transcribe(blob) {
-        const audioBase64 = await new Promise((resolve,reject) => {
+        const audioBase64 = await new Promise((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(reader.result);
           reader.onerror = () => reject(reader.error);
           reader.readAsDataURL(blob);
         });
-        const r = await api('/api/ai/transcribe', {method:'POST',body:JSON.stringify({
-          audioBase64, mimeType:blob.type, filename:'copilot.webm', language:'zh'
-        })});
+        const r = await api('/api/ai/transcribe', {
+          method: 'POST',
+          body: JSON.stringify({ audioBase64, mimeType: blob.type, filename: 'copilot.webm', language: 'zh' }),
+        });
         if (!r.ok) throw Error(r.error || r.msg || '转写失败');
         return r.text;
       }
       function listen() {
-        micBtn.textContent = '●';
-        home.title = micBtn.title = '再次点击结束录音';
-        home.setAttribute('aria-pressed','true');
+        home.title = '再次点击结束录音';
+        home.setAttribute('aria-pressed', 'true');
         desk.dataset.voice = 'listening';
         if (typeof window.syncOrbState === 'function') window.syncOrbState();
         updateSend();
-        if (input.readOnly) {
-          const clock = document.getElementById('voiceTime');
-          clock.hidden = false;
-          const started = Date.now();
-          const tick = () => {clock.textContent=fmtClock((Date.now()-started)/1000);};
-          tick();
-          recordingClock = setInterval(tick,1000);
-        }
+        const clock = document.getElementById('voiceTime');
+        clock.hidden = false;
+        const started = Date.now();
+        const tick = () => { clock.textContent = fmtClock((Date.now() - started) / 1000); };
+        tick();
+        recordingClock = setInterval(tick, 1000);
         input.placeholder = '正在聆听 · 再点麦克风结束';
       }
       function levels() {
         if (!meter || desk.dataset.voice !== 'listening') return;
         meter.getByteTimeDomainData(samples);
-        const peak = samples.reduce((max,v) => Math.max(max,Math.abs(v-128)),0);
-        desk.style.setProperty('--voice-scale', String(1+peak/720));
-        desk.style.setProperty('--voice-height',String(.35+peak/90));
+        const peak = samples.reduce((max, v) => Math.max(max, Math.abs(v - 128)), 0);
+        desk.style.setProperty('--voice-scale', String(1 + peak / 720));
+        desk.style.setProperty('--voice-height', String(.35 + peak / 90));
         requestAnimationFrame(levels);
       }
-      async function voice(fromHome) {
+      async function voice() {
         if (busy) {
           if (recorder?.state === 'recording') recorder.stop();
           else if (speech) speech.stop();
@@ -5304,32 +4192,24 @@
         }
         busy = true;
         const draft = input.value;
-        if (fromHome) input.readOnly = true;
-        function accept(text, final) {
-          if (fromHome) {
-            input.value = draft + text;
-            input.scrollLeft = input.scrollWidth;
-          }
-          else if (final) {
-            document.getElementById('copilotInput').value = text;
-            if (activeRemoteSelection()) updateSend();
-            else sendCopilot();
-          }
+        input.readOnly = true;
+        function accept(text) {
+          input.value = draft + text;
+          input.scrollLeft = input.scrollWidth;
         }
         if (hasMediaRec) {
           try {
-            stream = await navigator.mediaDevices.getUserMedia({audio:true});
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
             const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-            recorder = new MediaRecorder(stream,{mimeType});
+            recorder = new MediaRecorder(stream, { mimeType });
             const chunks = [];
             let preview;
             recorder.ondataavailable = ev => {
               if (!ev.data.size) return;
               chunks.push(ev.data);
-              // Only preview short dictation. The final pass always uses the complete recording.
-              if (fromHome && recorder.state === 'recording' && !preview && chunks.length <= 10) {
-                preview = transcribe(new Blob(chunks,{type:mimeType})).then(text => {
-                  if (text && recorder.state === 'recording') accept(text,false);
+              if (recorder.state === 'recording' && !preview && chunks.length <= 10) {
+                preview = transcribe(new Blob(chunks, { type: mimeType })).then(text => {
+                  if (text && recorder.state === 'recording') accept(text);
                 }, err => { home.title = '预览失败，结束后重试 · ' + err.message; })
                   .finally(() => { preview = null; });
               }
@@ -5339,31 +4219,29 @@
               clearInterval(recordingClock);
               desk.dataset.voice = 'thinking';
               if (typeof window.syncOrbState === 'function') window.syncOrbState();
-              home.title = micBtn.title = input.placeholder = '正在转写…';
-              micBtn.textContent = '…';
+              home.title = input.placeholder = '正在转写…';
               try {
                 await preview;
-                const text = await transcribe(new Blob(chunks,{type:mimeType}));
+                const text = await transcribe(new Blob(chunks, { type: mimeType }));
                 if (!text) throw Error('未识别到语音');
-                accept(text,true);
+                accept(text);
                 reset();
               } catch (err) { fail(err.message); }
             };
-            if (fromHome && window.AudioContext && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            if (window.AudioContext && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
               audio = new window.AudioContext();
               meter = audio.createAnalyser();
               meter.fftSize = 256;
               samples = new Uint8Array(meter.fftSize);
               audio.createMediaStreamSource(stream).connect(meter);
             }
-            if (fromHome) recorder.start(4000);
-            else recorder.start();
+            recorder.start(4000);
             listen();
             levels();
             return;
           } catch (err) {
-            if (fromHome || !SR) return fail(err.message);
-            console.warn('[host3] MediaRecorder:',err);
+            if (!SR) return fail(err.message);
+            console.warn('[host3] MediaRecorder:', err);
             reset();
             busy = true;
           }
@@ -5372,19 +4250,18 @@
           speech = new SR();
           speech.lang = 'zh-CN';
           speech.interimResults = true;
-          speech.onresult = e => accept(e.results[0][0].transcript,e.results[0].isFinal);
+          speech.onresult = e => accept(e.results[0][0].transcript);
           speech.onerror = e => { orbError(); showToast('语音识别失败 · ' + e.error); };
           speech.onend = reset;
           speech.start();
           listen();
         } catch (err) { fail(err.message); }
       }
-      micBtn.onclick = () => voice(false);
       let acknowledged = false;
       home.onclick = () => {
-        if (busy || acknowledged) return voice(true);
-        panel('语音输入', [hasMediaRec ? '录音将发往已配置的语音服务。前 40 秒分段预览，结束后完整转写。' : '将使用浏览器语音服务，可能联网。','再次点击麦克风结束。文字会添加到草稿，确认后再发送。'], {
-          开始录音: () => { acknowledged = true; voice(true); }
+        if (busy || acknowledged) return voice();
+        panel('语音输入', [hasMediaRec ? '录音将发往已配置的语音服务。前 40 秒分段预览，结束后完整转写。' : '将使用浏览器语音服务，可能联网。', '再次点击麦克风结束。文字会添加到草稿，确认后再发送。'], {
+          开始录音: () => { acknowledged = true; voice(); },
         });
       };
     })();
@@ -5614,23 +4491,6 @@
       runCycle();
     };
 
-    document.getElementById('oracleCtaBtn').onclick = async () => {
-      const nba = STATE && STATE.nextBestAction;
-      if (!nba) return;
-      if (nba.action === 'breathing_reset') { window.openBreathingReset(); return; }
-      if (nba.action === 'accept_hidden_quest') { await window.acceptHiddenQuestUi(); return; }
-      if (nba.action === 'start_main' && nba.targetId) { await window.startQuest(nba.targetId, nba.durationMin); return; }
-      if (nba.action === 'recall') {
-        const sec = document.getElementById('recallSection');
-        if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        return;
-      }
-      if (nba.action === 'focus_trial') {
-        const sec = document.getElementById('trialList');
-        if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    };
-
     window.openWeeklyReview = async () => {
       const dlg = document.getElementById('weeklyDlg');
       const body = document.getElementById('weeklyBody');
@@ -5687,8 +4547,6 @@
       // Leave the native theme on system until the user explicitly chooses a mode.
       const mode = localStorage.getItem('sg3_theme') ? (dark ? 'dark' : 'light') : 'system';
       window.dispatchEvent(new CustomEvent('sg-theme', { detail: mode }));
-      const tb = document.getElementById('themeBtn');
-      if (tb) tb.setAttribute('aria-pressed', String(dark));
       const dt = document.getElementById('deskThemeToggle');
       if (dt) {
         dt.setAttribute('aria-checked', String(dark));
@@ -5702,9 +4560,8 @@
         localStorage.setItem('sg3_theme', nextDark ? 'dark' : 'light');
         applyThemeDom(nextDark);
       });
-      showToast(nextDark ? '已切换至深墨护眼夜间模式' : '已切换至宣纸墨韵日间模式');
+      showToast(nextDark ? '已切换至深墨护眼夜间模式' : '已切换至晴空日间模式');
     };
-    document.getElementById('themeBtn').onclick = () => window.toggleTheme();
     const deskThemeToggleBtn = document.getElementById('deskThemeToggle');
     if (deskThemeToggleBtn) deskThemeToggleBtn.onclick = () => window.toggleTheme();
     const savedTheme = localStorage.getItem('sg3_theme');
@@ -5718,75 +4575,14 @@
       });
     }
 
-    window.toggleStudyMode = () => {
-      const apiMode = window.StudyGuardSimpleMode;
-      if (!apiMode) return;
-      const next = apiMode.getMode() === 'simple' ? 'pro' : 'simple';
-      apiMode.setMode(next);
-      showToast(next === 'simple' ? '已切换至极简模式' : '已切换至专业模式');
-    };
-    window.openDecisionSettingsPanel = () => window.StudyGuardSimpleMode?.openDecisionSettings?.();
-    window.openQrSyncPanel = () => window.StudyGuardSimpleMode?.openQrSync?.();
-    window.toggleSimpleVoice = () => {
-      const enabled = window.StudyGuardSimpleMode?.toggleVoice?.();
-      if (typeof enabled === 'boolean') showToast(enabled ? '语音播报已开启' : '语音播报已关闭');
-    };
-
-    window.toggleZenMode = () => {
-      const on = document.body.classList.toggle('zen-mode');
-      localStorage.setItem('sg3_zen', on ? '1' : '0');
-      const btn = document.getElementById('zenModeBtn');
-      if (btn) btn.textContent = on ? '◎ 退出极简' : '◎ 极简心流';
-      if (on) {
-        desk.dispatchEvent(new Event('desk-pro'));
-        window.StudyGuardSimpleMode?.setMode?.('pro');
-        window.switchView('today');
-      }
-    };
-    document.getElementById('zenModeBtn').onclick = () => window.toggleZenMode();
-    if (localStorage.getItem('sg3_zen') === '1') {
-      document.body.classList.add('zen-mode');
-      document.body.classList.remove('at-desk');
-      desk.dispatchEvent(new Event('desk-pro'));
-      const zb = document.getElementById('zenModeBtn');
-      if (zb) zb.textContent = '◎ 退出极简';
-    }
-    window.addEventListener('keydown', (e) => {
-      if (e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); window.toggleZenMode(); }
-    });
-
-    function playAstrolabeMorph(toAuto) {
-      const wrap = document.getElementById('astrolabeWrap');
-      if (!wrap) return;
-      wrap.classList.toggle('mode-auto', toAuto);
-      wrap.classList.toggle('mode-manual', !toAuto);
-      const modeLabel = document.getElementById('astrolabeModeLabel');
-      const pctEl = document.getElementById('autopilotRingPct');
-      if (modeLabel) modeLabel.textContent = toAuto ? '无感' : '定盘';
-      if (pctEl && !toAuto) pctEl.textContent = '手动';
-      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const svg = wrap.querySelector('.astrolabe-svg');
-      if (!reduced && svg && typeof svg.animate === 'function') {
-        const dir = toAuto ? 1 : -1;
-        svg.animate([
-          { transform: 'rotate(0deg) scale(1)' },
-          { transform: `rotate(${dir * 28}deg) scale(0.92)` },
-          { transform: `rotate(${dir * 90}deg) scale(1.04)` },
-          { transform: 'rotate(0deg) scale(1)' },
-        ], { duration: 460, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
-      }
-      pulseElement(wrap, toAuto ? 'rgba(217, 179, 108, 0.55)' : 'rgba(139, 138, 146, 0.35)');
-    }
-
     const pilotDialog = document.getElementById('pilotDialog');
     const pilotMain = document.getElementById('pilotMain');
     const pilotManual = document.getElementById('pilotManual');
     const pilotError = document.getElementById('pilotError');
-    const pilotPill = document.getElementById('autopilotPill');
     let pilotSaving = false;
     let pilotTimer;
     function pilotTime(timestamp) {
-      return new Date(timestamp).toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+      return new Date(timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     }
     function renderPilot() {
       const ap = STATE?.ok && STATE.autopilot;
@@ -5794,7 +4590,7 @@
       const resumeAt = STATE?.profile?.rules?.autopilotResumeAt;
       const mode = !ready ? 'offline' : ap.enabled ? 'auto' : resumeAt ? 'paused' : 'manual';
       const paused = mode === 'paused';
-      const label = {offline:'未同步',auto:'托管中',paused:'已暂停',manual:'手动模式'}[mode];
+      const label = { offline: '未同步', auto: '托管中', paused: '已暂停', manual: '手动模式' }[mode];
       const status = deskEl('Status');
       status.textContent = label;
       status.classList.toggle('on', mode === 'auto');
@@ -5816,10 +4612,9 @@
       note.textContent = !ready ? '' : mode === 'manual' ? '开启自动托管后，会根据有效学习时长结算经验和娱乐额度。'
         : (runningSession ? '当前专注单独结算。' : '') +
           '暂停只影响自动托管，专注和计费照常。暂停期间的有效学习会在恢复后参与结算。';
-      pilotMain.textContent = {auto:'暂停托管 30 分钟', paused:'立即恢复托管', manual:'开启自动托管', offline:'重新同步'}[mode];
+      pilotMain.textContent = { auto: '暂停托管 30 分钟', paused: '立即恢复托管', manual: '开启自动托管', offline: '重新同步' }[mode];
       pilotManual.hidden = !ready || mode === 'manual';
       pilotMain.disabled = pilotManual.disabled = pilotSaving;
-      pilotPill.disabled = pilotSaving;
       clearTimeout(pilotTimer);
       if (paused && resumeAt > Date.now()) {
         pilotTimer = setTimeout(syncPilot, resumeAt - Date.now() + 150);
@@ -5842,28 +4637,26 @@
     }
     async function changePilot(action) {
       if (pilotSaving) return;
-      if (!['pause','manual','enable'].includes(action)) throw new RangeError('未知托管操作');
+      if (!['pause', 'manual', 'enable'].includes(action)) throw new RangeError('未知托管操作');
       const pause = action === 'pause';
       const enabled = action === 'enable';
-      const patch = pause ? {pauseAutopilotMin:30} : {rules:{autopilot:enabled}};
+      const patch = pause ? { pauseAutopilotMin: 30 } : { rules: { autopilot: enabled } };
       pilotSaving = true;
       pilotError.hidden = true;
-      pilotMain.disabled = pilotManual.disabled = pilotPill.disabled = true;
+      pilotMain.disabled = pilotManual.disabled = true;
       try {
-        const result = await api('/api/growth/profile', {method:'POST',body:JSON.stringify(patch)});
+        const result = await api('/api/growth/profile', { method: 'POST', body: JSON.stringify(patch) });
         const rules = result.profile?.rules;
         if (!result.ok || rules?.autopilot !== enabled ||
             (pause ? !Number.isSafeInteger(rules.autopilotResumeAt) : Object.hasOwn(rules, 'autopilotResumeAt'))) {
           throw new Error(result.msg || result.error || '服务未返回预期的托管设置');
         }
-        if (!pilotDialog.open) playAstrolabeMorph(enabled);
         await syncPilot();
         if (!pilotError.hidden) return;
         if (STATE.autopilot.enabled !== enabled || STATE.profile.rules.autopilotResumeAt !== rules.autopilotResumeAt) {
           throw new Error('托管状态已发生变化');
         }
         if (!pilotDialog.open) showToast(pause ? '已暂停托管 30 分钟' : enabled ? '已开启自动托管' : '已切换手动模式');
-        if (window.StudyGuardSimpleMode?.getMode() === 'simple') await window.StudyGuardSimpleMode.refresh();
       } catch (error) {
         reportPilotError(error);
       } finally {
@@ -5887,7 +4680,6 @@
       pilotDialog.close();
       return window.openHealthModal();
     };
-    pilotPill.onclick = () => deskEl('Status').click();
 
     document.getElementById('synthChronicleBtn').onclick = async () => {
       const btn = document.getElementById('synthChronicleBtn');
@@ -5903,36 +4695,6 @@
       } finally {
         btn.disabled = false;
         btn.textContent = '史官撰写今日纪要';
-      }
-    };
-
-    window.triggerSystemEvolution = async () => {
-      const btn = document.getElementById('evoRunBtn');
-      if (btn) { btn.disabled = true; btn.textContent = '基因评估中…'; }
-      try {
-        const r = await api('/api/growth/evolve', { method: 'POST', body: '{}' });
-        if (r && r.evolved) {
-          playSystemChime();
-          showCeremony(`SYSTEM EVOLVED · GEN ${r.generation}`, '系统完成自我进化', r.entry ? r.entry.summary : '基因参数已对齐宿主真实节奏');
-          window.speakSystem(`系统完成自我进化，迈入第${r.generation}代。`);
-        } else {
-          showToast((r && r.reason) || '当前系统基因与宿主节奏已高度契合');
-        }
-        await refresh();
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '立即评估进化'; }
-      }
-    };
-    document.getElementById('evoRunBtn').onclick = () => window.triggerSystemEvolution();
-    window.awakenEmergingAttr = async (label) => {
-      if (!label) return;
-      const attrs = (STATE.profile.attributes || []).map((a) => ({ id: a.id, name: a.name, icon: a.icon, exp: a.exp }));
-      if (!attrs.some((a) => a.name === label)) {
-        attrs.push({ id: 'attr_' + Date.now().toString(36), name: label, icon: '✦', exp: 0 });
-        await api('/api/growth/profile', { method: 'POST', body: JSON.stringify({ attributes: attrs }) });
-        playSystemChime();
-        showToast(`已觉醒新兴成长属性「${label}」`);
-        await refresh();
       }
     };
 
@@ -6029,7 +4791,6 @@
             if (wasOffline) {
               showToast('✦ 守护连接已恢复');
               refresh();
-              window.refreshProactiveState();
             }
           };
           es.addEventListener('pulse', (ev) => {
@@ -6041,30 +4802,19 @@
                 window.dispatchEvent(new CustomEvent('sg:camera-force-stop'));
                 return;
               }
-              if (d && d.kind === 'sensor_update' && d.meta && d.meta.mijia && STATE && STATE.mijia) {
-                STATE.mijia = { ...STATE.mijia, lastReading: d.meta.mijia };
-                updateMijiaPill(STATE.mijia);
-                return;
-              }
-              if (d && d.kind === 'evolution_nudge' && d.meta && d.meta.episodeId) {
-                showEvolutionFeedback(d);
-              } else if (d && d.message) {
+              if (d && d.message) {
                 if (d.meta && (d.meta.fromExt || d.meta.priority === 'high')) {
                   playSystemChime();
                   window.speakSystem(d.message);
                 }
-                if (d.pulseId) showProactiveToast(d);
+                if (d.kind) showProactiveToast(d);
                 else showToast(`✦ ${d.message}`);
                 if (document.hidden && d.meta && d.meta.priority === 'high' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-                  new Notification('StudyGuard 4.0 系统提示', { body: d.message });
+                  new Notification('StudyGuard 系统提示', { body: d.message });
                 }
-              }
-              if (d && d.meta && d.meta.resumeCard) {
-                window.renderResumeCard(d.meta.resumeCard);
               }
               if (!document.hidden) {
                 refresh();
-                window.refreshProactiveState();
               }
             } catch (err) { console.warn('[host3]', err); }
           });
@@ -6096,11 +4846,11 @@
 
     // 纯本地零上传摄像头视觉感知引擎（160×120 离屏采样，绝不存图或上传网络）
     (function initLocalCameraVision() {
-      const btn = document.getElementById('camSensorPill');
       const deskVisionBtn = document.getElementById('deskVision');
-      if (!btn) return;
+      if (!deskVisionBtn) return;
+      let visionStatusText = '◉ 视觉感知：关';
       function syncDeskVision(mode, label) {
-        if (!deskVisionBtn) return;
+        visionStatusText = label;
         deskVisionBtn.dataset.vision = mode;
         deskVisionBtn.setAttribute('aria-pressed', String(mode !== 'off'));
         deskVisionBtn.setAttribute('aria-label', label);
@@ -6126,7 +4876,6 @@
         ctx.drawImage(video, 0, 0, 160, 120);
         const img = ctx.getImageData(0, 0, 160, 120).data;
 
-        // 计算全局环境光亮度 + 中央区域像素变化与前景对比度
         let lumaSum = 0;
         let diffSum = 0;
         let centerCount = 0;
@@ -6141,7 +4890,6 @@
             if (x >= 35 && x <= 125 && y >= 15 && y <= 110) {
               centerCount++;
               if (prevFrame) diffSum += Math.abs(g - prevFrame[y * 160 + x]);
-              // 简单肤色/前景启发式（无 FaceDetector 时辅助判定静止阅读在座）
               const r = img[idx], gr = img[idx + 1], b = img[idx + 2];
               if (r > 70 && gr > 40 && b > 25 && r > gr && r > b && (r - Math.min(gr, b)) > 15) {
                 darkSkinOrFg++;
@@ -6173,10 +4921,6 @@
         if (present) lastPresentAt = now;
         const awaySec = present ? 0 : Math.max(0, Math.round((now - lastPresentAt) / 1000));
 
-        btn.className = 'pill ' + (present ? 'ok' : (awaySec >= 60 ? 'warn' : ''));
-        btn.textContent = present
-          ? `◉ 在座 · 光${ambientLuma}`
-          : `◉ 离座 ${awaySec >= 60 ? Math.floor(awaySec / 60) + '分' : awaySec + '秒'}`;
         syncDeskVision(
           present ? 'on' : 'away',
           present
@@ -6212,8 +4956,6 @@
         }
         prevFrame = null;
         localStorage.setItem('sg3_cam_on', '0');
-        btn.className = 'pill';
-        btn.textContent = '◉ 视觉感知：关';
         syncDeskVision('off', '视觉感知：已关闭');
         if (!silent) {
           try {
@@ -6236,7 +4978,6 @@
             video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 2, max: 5 } },
             audio: false,
           });
-          // 若用户在授权/启动期间已点击关闭，立即释放刚拿到的流，防止僵尸占用
           if (!wantCam) {
             acquired.getTracks().forEach((t) => { try { t.stop(); } catch (err) { console.warn('[host3]', err); } });
             starting = false;
@@ -6259,8 +5000,6 @@
           lastPresentAt = Date.now();
           starting = false;
           localStorage.setItem('sg3_cam_on', '1');
-          btn.className = 'pill ok';
-          btn.textContent = '◉ 视觉感知：启动中';
           syncDeskVision('on', '视觉感知：已开启（本地离线分析）');
           timer = setInterval(sampleFrame, 5000);
           firstSampleTimer = setTimeout(sampleFrame, 800);
@@ -6279,16 +5018,16 @@
         }
       }
 
-      btn.onclick = () => {
+      deskVisionBtn.onclick = () => {
         const active = Boolean(stream || starting || wantCam);
-        const body = panel('视觉感知', [btn.textContent, '本机分析在座状态、环境光与距离。只提交检测结果，不存储或上传画面。'], {
-          [active ? '关闭感知' : '开启感知']: () => active ? stopCam(false) : startCam()
+        const body = panel('视觉感知', [visionStatusText, '本机分析在座状态、环境光与距离。只提交检测结果，不存储或上传画面。'], {
+          [active ? '关闭感知' : '开启感知']: () => (active ? stopCam(false) : startCam()),
         });
         const permission = document.createElement('p');
         body.append(permission);
         permission.textContent = '摄像头权限 · 系统未提供查询';
-        if (navigator.permissions) navigator.permissions.query({name:'camera'}).then(p => {
-          permission.textContent = '摄像头权限 · ' + ({granted:'已授权',denied:'已拒绝',prompt:'开启时询问'})[p.state];
+        if (navigator.permissions) navigator.permissions.query({ name: 'camera' }).then(p => {
+          permission.textContent = '摄像头权限 · ' + ({ granted: '已授权', denied: '已拒绝', prompt: '开启时询问' })[p.state];
         }, err => { permission.textContent = '权限查询失败 · ' + err.message; });
       };
       window.__captureVisionFrame = () => {
@@ -6303,18 +5042,13 @@
         snapCtx.drawImage(video, 0, 0, snap.width, snap.height);
         return snap.toDataURL('image/jpeg', 0.82);
       };
-      if (deskVisionBtn) {
-        deskVisionBtn.onclick = () => btn.onclick();
-        syncDeskVision('off', '视觉感知：已关闭');
-      }
-      // 跨窗口（Electron 窗口 + 所有浏览器标签页）实时同步关闭摄像头
+      syncDeskVision('off', '视觉感知：已关闭');
       window.addEventListener('sg:camera-force-stop', () => { stopCam(true); });
       window.addEventListener('storage', (ev) => {
         if (ev.key === 'sg3_cam_on' && ev.newValue === '0') stopCam(true);
       });
       window.addEventListener('pagehide', () => { stopCam(true); });
       window.addEventListener('beforeunload', () => { stopCam(true); });
-      // 安全隐私策略：绝不在页面启动/刷新时自动偷偷开启摄像头，必须由用户主动点击开启
       localStorage.setItem('sg3_cam_on', '0');
     })();
 
@@ -6376,175 +5110,6 @@
       }
     })();
 
-    // 主动智能控制舱与零摩擦回座接续卡状态同步
-    let PROACTIVE_STATE = null;
-    let dismissedResumeAt = '';
-
-    window.renderResumeCard = (card) => {
-      const box = document.getElementById('resumeCardBanner');
-      if (!box) return;
-      if (!card || !card.headline || card.generatedAt === dismissedResumeAt) {
-        box.classList.remove('on');
-        return;
-      }
-      document.getElementById('resumeHeadline').textContent = card.headline;
-      document.getElementById('resumeTrace').textContent = `上次断点：${card.lastTrace || '无'}`;
-      document.getElementById('resumeMicroStep').textContent = `下一步：${card.nextMicroStep || ''}`;
-      const notesEl = document.getElementById('resumeNotes');
-      notesEl.innerHTML = (card.relatedNotes || [])
-        .map((n) => `<span class="resume-note-chip">关联笔记：${esc(n.title)}</span>`)
-        .join('');
-      const actBtn = document.getElementById('resumeActionBtn');
-      actBtn.textContent = (card.oneClickAction && card.oneClickAction.label) || '一键续接';
-      box.classList.add('on');
-    };
-
-    window.executeResumeCard = async () => {
-      const card = PROACTIVE_STATE && PROACTIVE_STATE.lastResumeCard;
-      if (!card) return;
-      dismissedResumeAt = card.generatedAt || '';
-      window.renderResumeCard(null);
-      if (card.oneClickAction && card.oneClickAction.type === 'start_quest' && card.oneClickAction.questId) {
-        await window.startQuest(card.oneClickAction.questId, card.oneClickAction.durationMin || 15);
-      } else {
-        window.switchView('today');
-      }
-    };
-
-    window.dismissResumeCard = () => {
-      const card = PROACTIVE_STATE && PROACTIVE_STATE.lastResumeCard;
-      if (card && card.generatedAt) dismissedResumeAt = card.generatedAt;
-      window.renderResumeCard(null);
-    };
-
-    function renderProactiveModal() {
-      const st = PROACTIVE_STATE;
-      if (!st) return;
-      const ir = st.interruptibility || {};
-      const pct = Math.round(Number(ir.score || 0) * 100);
-      document.getElementById('proScoreVal').textContent = `${pct}%`;
-      document.getElementById('proScoreBar').style.width = `${pct}%`;
-      document.getElementById('proScoreReason').textContent = (ir.reasons && ir.reasons.length)
-        ? ir.reasons.join(' · ')
-        : (ir.allowImmediate ? '当前适合柔和沟通' : '心流保护中，低优提醒自动入队');
-
-      const used = Number(st.recentPulsesInHour || 0);
-      const maxB = Number(st.hourlyBudget || 4);
-      const remB = Math.max(0, maxB - used);
-      document.getElementById('proBudgetVal').textContent = `${remB} / ${maxB}`;
-      document.getElementById('proBudgetBar').style.width = `${Math.round((remB / Math.max(1, maxB)) * 100)}%`;
-
-      const listEl = document.getElementById('proDeferredList');
-      const inbox = st.deferredInbox || [];
-      document.getElementById('proFlushBtn').disabled = inbox.length === 0;
-      if (!inbox.length) {
-        listEl.innerHTML = '<div class="muted" style="font-size:12px; padding:8px 0;">暂无暂缓通知，心流期拦截的低优提示会暂存于此。</div>';
-      } else {
-        listEl.innerHTML = inbox.map((it) => `
-          <div class="deferred-item">
-            <div>
-              <div style="color:var(--ink); font-weight:500;">${esc(it.message)}</div>
-              <div class="muted" style="font-size:11px; margin-top:2px;">${esc(it.reason || '心流保护暂缓')} · ${esc((it.queuedAt || '').slice(11, 16))}</div>
-            </div>
-            <span class="kbd">${esc(it.kind)}</span>
-          </div>
-        `).join('');
-      }
-
-      const mem = st.semanticMemory;
-      const semBox = document.getElementById('proSemanticBox');
-      document.getElementById('proConsolTime').textContent = mem && mem.consolidatedAt
-        ? `更新于 ${mem.consolidatedAt.slice(0, 16).replace('T', ' ')}`
-        : '';
-      if (!mem) {
-        semBox.textContent = '尚未完成首次记忆整合，点击右上角「立即整合记忆」即可蒸馏近 14 天行为与成果画像。';
-      } else {
-        const chips = [];
-        for (const h of mem.peakStudyHours || []) chips.push(`高效时段 ${h}:00`);
-        for (const src of mem.topDistractionSources || []) chips.push(`分心源 ${src}`);
-        for (const c of mem.activeLifeContexts || []) chips.push(`节律 ${c}`);
-        semBox.innerHTML = `
-          <div>${esc(mem.briefSummary || '')}</div>
-          ${chips.length ? `<div class="sem-chips">${chips.map((x) => `<span class="sem-chip">${esc(x)}</span>`).join('')}</div>` : ''}
-        `;
-      }
-    }
-
-    window.refreshProactiveState = async () => {
-      try {
-        const st = await api('/api/proactive/state');
-        if (!st || !st.ok) return;
-        const prevDeferred = PROACTIVE_STATE ? Number(PROACTIVE_STATE.deferredCount || 0) : 0;
-        PROACTIVE_STATE = st;
-        const pill = document.getElementById('proactivePill');
-        const txt = document.getElementById('proactivePillText');
-        const badge = document.getElementById('proactiveBadge');
-        const ir = st.interruptibility || {};
-        const shielded = ir.allowImmediate === false;
-        if (pill) pill.classList.toggle('shield', shielded);
-        if (txt) txt.textContent = shielded ? '心流保护中' : `主动门控 ${Math.round((ir.score || 0) * 100)}%`;
-        const cnt = Number(st.deferredCount || 0);
-        if (badge) {
-          badge.textContent = String(cnt);
-          badge.classList.toggle('on', cnt > 0);
-        }
-        if (cnt > prevDeferred && pill) {
-          pulseElement(pill, 'rgba(74, 222, 128, 0.45)');
-        }
-        const sideCp = document.getElementById('sideCopilot');
-        const sbLabel = document.getElementById('sbStatusLabel');
-        if (sideCp) sideCp.classList.toggle('shielded', shielded);
-        if (sbLabel && !sideCp?.classList.contains('thinking')) {
-          sbLabel.textContent = shielded ? '副脑 · 心流护航' : '副脑 · 伴随同步';
-        }
-        const memChip = document.getElementById('sbMemoryChip');
-        const memTxt = document.getElementById('sbMemoryText');
-        if (memChip && memTxt) {
-          const summary = st.semanticMemory && st.semanticMemory.briefSummary;
-          if (summary && !summary.includes('样本积累中')) {
-            memTxt.textContent = summary;
-            memChip.classList.add('on');
-          } else {
-            memChip.classList.remove('on');
-          }
-        }
-        if (st.lastResumeCard) window.renderResumeCard(st.lastResumeCard);
-        const dlg = document.getElementById('proactiveDlg');
-        if (dlg && dlg.open) renderProactiveModal();
-      } catch (err) {
-        console.warn('[proactive-state]', err);
-      }
-    };
-
-    window.openProactiveModal = async () => {
-      await window.refreshProactiveState();
-      renderProactiveModal();
-      document.getElementById('proactiveDlg')?.showModal();
-    };
-
-    window.consolidateMemoryUi = async function consolidateMemoryUi() {
-      const btn = this && this.tagName === 'BUTTON' ? this : null;
-      const orig = btn ? btn.textContent : '';
-      if (btn) { btn.disabled = true; btn.textContent = '整合中…'; }
-      try {
-        const r = await api('/api/proactive/consolidate', { method: 'POST', body: '{}' });
-        if (r && r.ok) {
-          showToast('✦ Sleep-Time 长期认知画像已整合更新');
-          await window.refreshProactiveState();
-        }
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = orig || '立即整合记忆'; }
-      }
-    };
-
-    window.flushDeferredUi = async () => {
-      const r = await api('/api/proactive/flush-deferred', { method: 'POST', body: JSON.stringify({ maxItems: 10 }) });
-      if (r && r.ok) {
-        showToast(`已释放 ${(r.released || []).length} 条延迟通知`);
-        await window.refreshProactiveState();
-      }
-    };
-
     // 全站 <dialog> 点击遮罩层自动关闭（派发可取消的 cancel 事件，保留未保存提醒与弹窗回调清理）
     document.querySelectorAll('dialog').forEach((dlg) => {
       dlg.addEventListener('click', (ev) => {
@@ -6557,40 +5122,17 @@
       });
     });
 
-    window.toggleSidebar = () => {
-      const collapsed = document.body.classList.toggle('sidebar-collapsed');
-      localStorage.setItem('sg3_sidebar_collapsed', collapsed ? '1' : '0');
-      const btn = document.getElementById('sidebarToggleBtn');
-      if (btn) btn.setAttribute('aria-pressed', String(collapsed));
-    };
-    if (localStorage.getItem('sg3_sidebar_collapsed') !== '0') {
-      document.body.classList.add('sidebar-collapsed');
-      document.getElementById('sidebarToggleBtn')?.setAttribute('aria-pressed', 'true');
-    }
-
-    // 键盘高效导航：Alt+P 主动智能中枢、Alt+B 侧边栏折叠、Alt+I 聚焦副脑、1/2/3 切换三大主视图、/ 知识库搜索、? 快捷键速查
+    // 键盘高效导航：Alt+I 聚焦副脑、0/1/2/3 切换工作台视图、/ 知识库搜索、? 快捷键速查
     document.addEventListener('keydown', (ev) => {
-      if (document.querySelector('.sg31-modal-mask.open,dialog[open]') || ev.isComposing) return;
-      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'p' || ev.key === 'P')) {
-        ev.preventDefault();
-        window.openProactiveModal();
-        return;
-      }
-      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'b' || ev.key === 'B')) {
-        ev.preventDefault();
-        window.toggleSidebar();
-        return;
-      }
+      if (document.querySelector('dialog[open]') || ev.isComposing) return;
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'i' || ev.key === 'I')) {
         ev.preventDefault();
-        if (document.body.classList.contains('at-desk')) deskEl('Input').focus();
-        else showDeskChat();
+        showDeskChat();
         return;
       }
       if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
       const tag = (ev.target && ev.target.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || (ev.target && ev.target.isContentEditable)) return;
-      // 若 FSRS-6 四级回忆评分面板已展开，按 1/2/3/4 直接评分（Anki 级流式体验）
       const fsrsGrid = document.querySelector('#recallActions .fsrs-grid');
       if (fsrsGrid && (ev.key === '1' || ev.key === '2' || ev.key === '3' || ev.key === '4')) {
         const targetBtn = fsrsGrid.querySelector(`.fsrs-btn.r${ev.key}`);
@@ -6600,7 +5142,8 @@
           return;
         }
       }
-      if (ev.key === '1') window.switchView('today');
+      if (ev.key === '0') window.deskHome();
+      else if (ev.key === '1') window.switchView('today');
       else if (ev.key === '2') window.switchView('growth');
       else if (ev.key === '3') window.switchView('kb');
       else if (ev.key === '/') {
@@ -6653,8 +5196,7 @@
           lastFrameMs = nowMs;
           ctx.clearRect(0, 0, W, H);
           const dark = document.body.classList.contains('dark-theme');
-          const focused = Boolean(runningSession) || document.body.classList.contains('zen-mode')
-            || Boolean(PROACTIVE_STATE && PROACTIVE_STATE.interruptibility && PROACTIVE_STATE.interruptibility.allowImmediate === false);
+          const focused = Boolean(runningSession);
           focusBlend += ((focused ? 1 : 0) - focusBlend) * 0.06;
           const cx = W * 0.54;
           const cy = H * 0.36;
@@ -6745,8 +5287,5 @@
     })();
 
     refresh();
-    window.loadLearningPath();
-    window.refreshProactiveState();
-    setInterval(() => {
-      if (!document.hidden) window.refreshProactiveState();
-    }, 30_000);
+    void window.refreshCloudBadge();
+    void window.refreshLocalAiBadge();

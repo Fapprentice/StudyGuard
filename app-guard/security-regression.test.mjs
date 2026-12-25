@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { originOk, resolveListenHost, tokenOk } from './agent.mjs';
-import { isAllowedLanRequest, isPathInsideVault } from './routes-integration.mjs';
+import { originOk, resolveListenHost } from './agent.mjs';
+import { isPathInsideVault } from './routes-integration.mjs';
 import { createQuota2 } from './quota2.mjs';
-import { createMobileSync } from './mobile.mjs';
 import { createWatchSync } from './watch.mjs';
 import { createValidTime } from './validtime.mjs';
 
@@ -23,29 +22,6 @@ test('security: LAN listener binds locally by default and opens only by explicit
   assert.equal(resolveListenHost({ network: { lanEnabled: true } }, {}), '0.0.0.0');
   assert.equal(resolveListenHost({}, { STUDYGUARD_LAN: '1' }), '0.0.0.0');
   assert.equal(resolveListenHost({ network: { lanEnabled: false } }, { STUDYGUARD_LAN: '0' }), '127.0.0.1');
-});
-
-test('security: LAN credentials grant only mobile routes and authenticated or paired APK downloads', () => {
-  const lanToken = 'lan-secret';
-  const reqFor = (url, authorization = '') => ({
-    url,
-    headers: { host: '192.168.1.20:39100', authorization },
-  });
-  const allowed = (url, method, req) => isAllowedLanRequest({ url, method, req, lanToken, tokenOk });
-
-  const bearer = reqFor('/api/mobile/lan-sync', 'Bearer lan-secret');
-  assert.equal(allowed('/api/mobile/lan-sync', 'POST', bearer), true);
-  assert.equal(allowed('/api/mobile/jitai-policy', 'GET', reqFor('/api/mobile/jitai-policy', 'Bearer lan-secret')), true);
-  for (const [url, method] of [
-    ['/api/agent/manifest', 'GET'],
-    ['/api/agent/call', 'POST'],
-    ['/api/study/add', 'POST'],
-  ]) {
-    assert.equal(allowed(url, method, reqFor(url, 'Bearer lan-secret')), false, `${url} must reject lanToken`);
-  }
-
-  assert.equal(allowed('/download/mobile.apk', 'GET', reqFor('/download/mobile.apk')), false);
-  assert.equal(allowed('/download/mobile.apk', 'GET', reqFor('/download/mobile.apk', 'Bearer lan-secret')), true);
 });
 
 test('security: vault path containment rejects prefix siblings and traversal', () => {
@@ -84,33 +60,6 @@ test('quota2 regression: rejects negative deltaSec, rolls back failed resetPool,
     assert.equal(r.ok, false);
     assert.equal(q.summary().epoch, beforeEpoch);
     assert.equal(q.state().earnedSec, 30);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('mobile regression: onRemoteCommand pulls and executes without ReferenceError', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-mob-cmd-'));
-  try {
-    writeFileSync(path.join(dir, 'mobile.json'), JSON.stringify({ pcToken: 'test-pc-tok' }));
-    const q = createQuota2({ file: path.join(dir, 'monthly.json'), cfg: () => ({ quota2: { monthlyMinutes: 100 } }) });
-    const received = [];
-    const mobile = createMobileSync({
-      dataDir: dir,
-      getConfig: () => ({ mobile: { enabled: true, relayBaseUrl: 'https://relay.example', device: 'phone1' } }),
-      quota: q,
-      onRemoteCommand: async (cmd) => { received.push(cmd); },
-      fetchImpl: async (url) => {
-        const s = String(url);
-        if (s.includes('/v1/pull')) return { ok: true, status: 200, json: async () => ({ ok: true, rows: [] }) };
-        if (s.includes('/v1/commands')) return { ok: true, status: 200, json: async () => ({ ok: true, commands: [{ id: 'c1', action: 'pause_30' }] }) };
-        return { ok: true, status: 200, json: async () => ({ ok: true }) };
-      },
-    });
-    const res = await mobile.sync();
-    assert.equal(res.ok, true);
-    assert.equal(received.length, 1);
-    assert.equal(received[0].action, 'pause_30');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

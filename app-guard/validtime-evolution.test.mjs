@@ -6,7 +6,6 @@ import path from 'node:path';
 import { createValidTime } from './validtime.mjs';
 import { createLegacyTaskStore } from './legacy-tasks.mjs';
 import { evaluateStudyContext } from './guard-app-classifier.mjs';
-import { createEvolutionEngine } from './evolution-engine.mjs';
 
 function fixture(t) {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'sg-valid-evo-'));
@@ -67,55 +66,6 @@ test('interrupted focus carries unredeemed seconds and task evidence counts auto
   assert.throws(()=>store.studyEvidence(), /manual minutes/);
   vt.state().pendingSec = -1;
   assert.throws(settle, /pendingSec/);
-});
-
-function episode(t, target) {
-  const { dataDir, vt, start } = fixture(t);
-  const read = (asOfMs, startedAtMs) => vt.studySecAt(asOfMs, startedAtMs, 20_000);
-  const evo = createEvolutionEngine({
-    dataDir, getStudySecAt: read, rng: () => 0.5,
-    getStudyObservationAt: (asOfMs, startedAtMs) => vt.studyObservationAt(asOfMs, startedAtMs, 20_000),
-  });
-  const sample = (seconds, learning = false) => {
-    t.mock.timers.tick(seconds * 1000);
-    vt.tick({ dtSec: seconds, maxGapMs: 20_000, learning, hasInput: learning });
-  };
-  assert.equal(read(start), null);
-  vt.tick({ dtSec: 4, maxGapMs: 20_000 });
-  assert.equal(read(start), 0);
-  const pick = evo.selectAction({ vitalState: 'steady', hour: 12, nowMs: start, recordEpisode: true });
-  evo.recordDelivery({ episodeId: pick.episodeId, delivered: true, reason: 'dispatch_accepted', nowMs: start });
-  for (let i = 0; i < 4; i++) {
-    const last = i === 3 ? target - 165 : 15;
-    sample(15, true);
-    sample(15, true);
-    sample(last, true);
-    sample(30 - last);
-  }
-  assert.equal(read(Date.now(), start), target);
-  assert.equal(vt.settle(), target);
-  assert.equal(read(Date.now(), start), target);
-  for (let i = 0; i < 24; i++) sample(15);
-  return { evo, sample, start, read, deadline: start + 600_000 };
-}
-
-test('evolution uses measured seconds across quota settlement, not earned minutes', (t) => {
-  const { evo } = episode(t, 180);
-  evo.settlePendingEpisodes(Date.now());
-  assert.equal(evo.getSettledEpisodes()[0].reward, 1);
-});
-
-test('a qualifying minute closed during the poll grace period does not earn a reward', (t) => {
-  const { evo, sample, start, deadline, read } = episode(t, 179);
-  sample(15, true);
-  sample(15, true);
-  sample(15);
-  sample(14);
-  assert.equal(Date.now(), deadline + 59_000);
-  assert.equal(read(Date.now(), start), 209);
-  assert.equal(read(deadline, start), 179);
-  evo.settlePendingEpisodes(Date.now());
-  assert.equal(evo.getSettledEpisodes()[0].reward, 0);
 });
 
 test('synthetic cumulative counters: 179 at 600s and 180 at 659s stay distinct', (t) => {
@@ -222,17 +172,11 @@ test('non-aligned 12:10:47 cutoff: late idle close confirms only wholly earlier 
 });
 
 function fourSecondTrial(t, activity) {
-  const { vt, dataDir, start } = fixture(t);
+  const { vt, start } = fixture(t);
   const deadline = start + 600_000;
   const before = 1200;
   vt.state().settledSec = before;
   vt.tick({ dtSec: 4 });
-  const evo = createEvolutionEngine({
-    dataDir, getStudySecAt: vt.studySecAt, getStudyObservationAt: vt.studyObservationAt,
-    rng: () => 0.5,
-  });
-  const pick = evo.selectAction({ vitalState: 'steady', hour: 12, nowMs: start, recordEpisode: true });
-  evo.recordDelivery({ episodeId: pick.episodeId, delivered: true, reason: 'dispatch_accepted', nowMs: start });
   let elapsed = 0;
   const tick = (sec, learning) => {
     t.mock.timers.tick(sec * 1000);
@@ -245,24 +189,16 @@ function fourSecondTrial(t, activity) {
   }
   assert.equal(Date.now(), deadline);
   const observe = () => vt.studyObservationAt(deadline, start);
-  const settle = () => {
-    evo.settlePendingEpisodes(Date.now(), false);
-    return evo.getSettledEpisodes()[0];
-  };
-  return { vt, start, deadline, before, tick, observe, settle };
+  return { vt, start, deadline, before, tick, observe };
 }
 
 test('4s sampling: stopping after 460s gives an exact measured endpoint', (t) => {
-  const { before, deadline, observe, settle } = fourSecondTrial(t, (at) => ({ active: at < 460 }));
+  const { before, deadline, observe } = fourSecondTrial(t, (at) => ({ active: at < 460 }));
   assert.deepEqual(observe(), { kind: 'exact', seconds: before + 460, throughMs: deadline });
-  const outcome = settle();
-  assert.equal(outcome.gainedSec, 460);
-  assert.equal(outcome.measurementKind, 'exact');
-  assert.equal(outcome.reward, 1);
 });
 
 test('4s sampling: 580s uninterrupted through cutoff confirms threshold from closed buckets alone', (t) => {
-  const { vt, start, before, deadline, observe, tick, settle } = fourSecondTrial(t, (at) => ({ active: at >= 20 }));
+  const { vt, start, before, deadline, observe, tick } = fourSecondTrial(t, (at) => ({ active: at >= 20 }));
   assert.equal(vt.studySecAt(deadline, start), null);
   const bound = observe();
   assert.equal(bound.kind, 'lower_bound');
@@ -271,15 +207,10 @@ test('4s sampling: 580s uninterrupted through cutoff confirms threshold from clo
   for (let i = 0; i < 15; i++) tick(4, true);
   assert.ok(vt.summary().validSec > bound.seconds);
   assert.deepEqual(observe(), bound);
-  const outcome = settle();
-  assert.equal(outcome.measurementKind, 'lower_bound');
-  assert.equal(outcome.gainedSec, 576);
-  assert.equal(outcome.throughMs, bound.throughMs);
-  assert.equal(outcome.reward, 1);
 });
 
 test('179s lower bound stays unknown even if later activity crosses the threshold', (t) => {
-  const { start, before, observe, tick, settle } = fourSecondTrial(t, (at) => {
+  const { start, before, observe, tick } = fourSecondTrial(t, (at) => {
     // Four completed buckets: 56 + 60 + 31 + 32. One 3s/1s split models jitter.
     if (at === 144) return { active: true, sec: 3 };
     if (at === 147) return { active: false, sec: 1 };
@@ -289,11 +220,6 @@ test('179s lower bound stays unknown even if later activity crosses the threshol
   assert.deepEqual(bound, { kind: 'lower_bound', seconds: before + 179, throughMs: start + 212_000 });
   for (let i = 0; i < 15; i++) tick(4, true);
   assert.deepEqual(observe(), bound);
-  const outcome = settle();
-  assert.equal(outcome.measurementKind, 'lower_bound');
-  assert.equal(outcome.reward, null);
-  assert.equal(outcome.gainedSec, null);
-  assert.equal(outcome.trained, false);
 });
 
 test('no bound across an ambiguous baseline or gap even when the observed counter is high', (t) => {
