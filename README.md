@@ -61,11 +61,11 @@
 .
 ├─ main.js                Electron 桌面入口（Fuses、托盘、快捷键与打包自检）
 ├─ app-guard/             守护服务、Web 工作台与核心业务模块
-│  ├─ guard.mjs           HTTP 服务、进程计时、白名单与命令行入口（已拆出 `guard-probe-win.mjs` / `guard-ext-mcp.mjs` / `guard-legacy-system.mjs`）
+│  ├─ guard.mjs           HTTP 服务、进程计时、白名单与命令行入口（已拆出 `guard-probe-win.mjs` / `guard-ext-mcp.mjs` / `guard-legacy-system.mjs` / `guard-dev-auth.mjs` / `guard-agent-jobs.mjs` / `guard-autopilot-loop.mjs` / `guard-page-engine.mjs`）
 │  ├─ plugin-kernel.mjs   微内核插件注册表与路由门控（搭配 `plugin-camera.mjs` / `plugin-watch.mjs` / `plugin-obsidian.mjs` / `plugin-ai-hub.mjs`）
 │  ├─ host3.html          纯 Aurora 多视图主工作台
 │  ├─ hud.html            置顶专注悬浮窗
-│  ├─ ui-modules/         前端资源（host3.css / host3-app.js / aurora-hub.mjs / aurora-devices.mjs / aurora-fx.mjs / aurora-vision.mjs / aurora-wellness.mjs / hud-app.js / orb-state.* / focus-audio.mjs）
+│  ├─ ui-modules/         前端资源（host3.css / host3-app.js / aurora-hub.mjs / aurora-cmd.mjs / aurora-voice.mjs / aurora-kb.mjs / aurora-devices.mjs / aurora-fx.mjs / aurora-vision.mjs / aurora-wellness.mjs / hud-app.js / orb-state.* / focus-audio.mjs）
 │  ├─ routes-*.mjs        API 路由（growth / ai / copilot / integration / system）
 │  ├─ ai-router.mjs / cloud-chat.mjs / local-cli-agents.mjs / local-ai.mjs / local-ai-runtime.mjs / copilot-actions.mjs
 │  ├─ growth*.mjs         任务、专注会话、FSRS、商店、知识星图与成果引擎

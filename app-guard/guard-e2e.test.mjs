@@ -1,0 +1,281 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      srv.close(() => resolve(addr.port));
+    });
+  });
+}
+
+function rawHttpGet({ port, path: reqPath, host }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: reqPath, method: 'GET', headers: { Host: host } }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, core-plan, and security headers', async () => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'sg-live-e2e-'));
+  const cfg = JSON.parse(readFileSync(path.join(HERE, 'config.json'), 'utf8'));
+  cfg.page = { ...cfg.page, t2: { provider: 'strata', protocol: 'openai', baseUrl: 'http://127.0.0.1:1/v1', model: 'offline-test' } };
+  writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+
+  const port = await getFreePort();
+  const base = `http://127.0.0.1:${port}`;
+  const proc = spawn(process.execPath, [path.join(HERE, 'guard.mjs'), '--ui', String(port)], {
+    env: { ...process.env, GUARD_DATA_DIR: dataDir },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+
+  try {
+    let ready = false;
+    for (let i = 0; i < 60; i++) {
+      try {
+        const r = await fetch(`${base}/api/plugins`, { headers: { Origin: base } });
+        if (r.ok) { ready = true; break; }
+      } catch (err) {
+        if (!['ECONNREFUSED', 'ECONNRESET'].includes(err.cause?.code || err.code)) throw err;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(ready, true, 'guard.mjs live server failed to start in time');
+
+    // 1) All modular Aurora assets load with 200 OK & nosniff
+    for (const asset of [
+      '/host3',
+      '/hud',
+      '/assets/host3-app.js',
+      '/assets/aurora-hub.mjs',
+      '/assets/aurora-cmd.mjs',
+      '/assets/aurora-voice.mjs',
+      '/assets/aurora-kb.mjs',
+      '/assets/aurora-devices.mjs',
+      '/assets/aurora-vision.mjs',
+      '/assets/aurora-fx.mjs',
+      '/assets/aurora-wellness.mjs',
+    ]) {
+      const r = await fetch(`${base}${asset}`);
+      assert.equal(r.status, 200, `Expected 200 for ${asset}`);
+      assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    }
+
+    // 2) DNS Rebinding & sensitive GET protection
+    const evilHost = await rawHttpGet({ port, path: '/api/plugins', host: `evil.example:${port}` });
+    assert.equal(evilHost.status, 403);
+    assert.equal(JSON.parse(evilHost.body).error, 'forbidden_host');
+
+    const evilPair = await fetch(`${base}/api/devices/pair-info`, { headers: { Origin: 'https://evil.example' } });
+    assert.equal(evilPair.status, 403);
+    const localPair = await fetch(`${base}/api/devices/pair-info`, { headers: { Origin: base } });
+    assert.equal(localPair.status, 200);
+    assert.equal(localPair.headers.get('cache-control'), 'no-store');
+    assert.equal(typeof (await localPair.json()).token, 'string');
+
+    // 3) Microkernel plugin disable isolation across ALL 4 plugins
+    const localJsonHeaders = { 'Content-Type': 'application/json', Origin: base };
+    const noOriginToggle = await fetch(`${base}/api/plugins/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'vision-camera', enabled: false }),
+    });
+    assert.equal(noOriginToggle.status, 403);
+
+    for (const pluginId of ['vision-camera', 'watch-sync', 'obsidian-sync', 'ai-engine']) {
+      const t = await fetch(`${base}/api/plugins/toggle`, {
+        method: 'POST',
+        headers: localJsonHeaders,
+        body: JSON.stringify({ id: pluginId, enabled: false }),
+      });
+      assert.equal(t.status, 200);
+      const tj = await t.json();
+      assert.equal(tj.ok, true);
+      assert.equal(tj.capabilities[pluginId], false);
+    }
+
+    // Plugin-gated endpoints return 503 plugin_disabled
+    for (const [method, endpoint, body] of [
+      ['GET', '/api/watch/status', undefined],
+      ['GET', '/api/obsidian/status', undefined],
+      ['POST', '/api/camera/pulse', JSON.stringify({ enabled: true, present: true })],
+      ['GET', '/api/ai/cloud-chat', undefined],
+      ['GET', '/api/ai/cli-agents', undefined],
+    ]) {
+      const r = await fetch(`${base}${endpoint}`, {
+        method,
+        headers: method === 'POST' ? localJsonHeaders : { Origin: base },
+        body,
+      });
+      assert.equal(r.status, 503, `Expected 503 for disabled plugin route ${endpoint}`);
+      assert.equal((await r.json()).error, 'plugin_disabled');
+    }
+
+    // Core endpoints stay 200 OK with clean degradation when ALL 4 plugins are disabled
+    const dashRes = await fetch(`${base}/api/growth/dashboard`);
+    assert.equal(dashRes.status, 200);
+    const dash = await dashRes.json();
+    assert.equal(dash.cameraState.pluginEnabled, false);
+    assert.equal(dash.vitalState.code, 'unavailable');
+
+    const healthRes = await fetch(`${base}/api/system/health`, { headers: { Origin: base } });
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.modules.find((m) => m.id === 'watch').status, 'idle');
+    assert.equal(health.modules.find((m) => m.id === 'obsidian').status, 'idle');
+
+    const diagRes = await fetch(`${base}/api/system/diagnostics`, { headers: { Origin: base } });
+    assert.equal(diagRes.status, 200);
+    assert.equal((await diagRes.json()).ok, true);
+
+    const artRes = await fetch(`${base}/api/growth/artifacts?limit=10`);
+    assert.equal(artRes.status, 200);
+    assert.equal((await artRes.json()).ok, true);
+
+    const selfCheckRes = await fetch(`${base}/api/growth/selfcheck`);
+    assert.equal(selfCheckRes.status, 200);
+    const selfCheck = await selfCheckRes.json();
+    assert.equal(selfCheck.checks.aiBrain.model, 'AI 插件已关闭');
+
+    const cloudChatDisabled = await fetch(`${base}/api/growth/chat`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ message: '你好', cloudRevision: 1 }),
+    });
+    assert.equal(cloudChatDisabled.status, 503);
+    assert.equal((await cloudChatDisabled.json()).error, 'plugin_disabled');
+
+    const offlineChat = await fetch(`${base}/api/growth/chat`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ message: '今天做什么' }),
+    });
+    assert.equal(offlineChat.status, 200);
+    assert.equal((await offlineChat.json()).usedAi, false);
+
+    // Re-enable plugins and verify live Aurora Hub Cloud & CLI Agent API contracts
+    for (const pluginId of ['vision-camera', 'watch-sync', 'obsidian-sync', 'ai-engine']) {
+      const t = await fetch(`${base}/api/plugins/toggle`, {
+        method: 'POST',
+        headers: localJsonHeaders,
+        body: JSON.stringify({ id: pluginId, enabled: true }),
+      });
+      assert.equal(t.status, 200);
+    }
+
+    const cloudSt = await (await fetch(`${base}/api/ai/cloud-chat`, { headers: { Origin: base } })).json();
+    assert.equal(cloudSt.ok, true);
+    const cloudClear = await fetch(`${base}/api/ai/cloud-chat`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ action: 'clear', revision: cloudSt.revision }),
+    });
+    assert.equal(cloudClear.status, 200);
+
+    const cliSt = await (await fetch(`${base}/api/ai/cli-agents`, { headers: { Origin: base } })).json();
+    assert.equal(cliSt.ok, true);
+    const cliSave = await fetch(`${base}/api/ai/cli-agents`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({
+        action: 'save',
+        revision: cliSt.revision,
+        enabled: false,
+        enabledAgents: [],
+        activeAgent: '',
+        routeMode: 'local',
+        toolPolicy: 'none',
+      }),
+    });
+    assert.equal(cliSave.status, 200);
+
+    // 4) Extracted guard-dev-auth lifecycle (/api/dev/status -> unlock -> pause)
+    const devSt0 = await (await fetch(`${base}/api/dev/status`, { headers: { Origin: base } })).json();
+    assert.equal(devSt0.ok, true);
+    assert.equal(devSt0.unlocked, false);
+
+    const devLocked = await fetch(`${base}/api/dev/quota/pause`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ paused: true }),
+    });
+    assert.equal(devLocked.status, 401);
+
+    const devUnlock = await fetch(`${base}/api/dev/unlock`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ password: 'dev-password-123', confirm: 'dev-password-123' }),
+    });
+    assert.equal(devUnlock.status, 200);
+    assert.equal((await devUnlock.json()).unlocked, true);
+
+    const devPause = await fetch(`${base}/api/dev/quota/pause`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ paused: true }),
+    });
+    assert.equal(devPause.status, 200);
+    assert.equal((await devPause.json()).quotaPaused, true);
+
+    // 5) Daily core plan lock round-trip
+    const emptyPlan = await fetch(`${base}/api/system/core-plan`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ ids: [] }),
+    });
+    assert.equal(emptyPlan.status, 400);
+
+    const createdQ = await (await fetch(`${base}/api/growth/quests`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ kind: 'main', title: '完成端到端验收测试', attrId: 'focus', estMin: 25 }),
+    })).json();
+    assert.equal(createdQ.ok, true);
+
+    const lock1 = await fetch(`${base}/api/system/core-plan`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ ids: [createdQ.item.id] }),
+    });
+    assert.equal(lock1.status, 200);
+    assert.equal((await lock1.json()).total, 1);
+
+    const lock2 = await fetch(`${base}/api/system/core-plan`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ ids: [createdQ.item.id] }),
+    });
+    assert.equal(lock2.status, 400);
+  } finally {
+    const exited = new Promise((resolve) => {
+      if (proc.exitCode !== null || proc.killed) return resolve();
+      proc.once('exit', resolve);
+      setTimeout(resolve, 2000).unref();
+    });
+    try { proc.kill('SIGKILL'); } catch (err) {
+      if (err.code !== 'ESRCH') throw err;
+    }
+    await exited;
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
+  }
+});

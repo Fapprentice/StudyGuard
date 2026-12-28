@@ -22,7 +22,7 @@
 //   node guard.mjs --say                  立刻跑一次主动播报，看规则会说什么
 //   node guard.mjs --pagecheck            页面判定的实时倍率
 
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, mkdirSync, copyFileSync, readdirSync, unlinkSync, renameSync } from 'node:fs';
 function writeFileAtomic(filePath, data, enc = 'utf8') {
   mkdirSync(path.dirname(filePath), { recursive: true });
@@ -37,9 +37,9 @@ function writeFileAtomic(filePath, data, enc = 'utf8') {
 import http from 'node:http';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { createHash, randomInt, randomBytes, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomInt, randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { classifyPage, setOverride as setPageOverride, isBrowserProc, warmupT2, testModel, chatText, resolveT2, PROVIDERS, DEFAULT_PAGE_CFG, setAgentBridge } from './pagebrain.mjs';
+import { isBrowserProc, warmupT2, testModel, chatText, resolveT2, DEFAULT_PAGE_CFG, setAgentBridge } from './pagebrain.mjs';
 import {
   DEFAULT_SYS, readSys, writeSys, rollLoot, rollPunish, rollCrit,
   pushMsg, evalAchievements, levelFromExp, titleOf,
@@ -48,7 +48,6 @@ import {
 // v2：月度额度池 / 有效分钟 / Agent 规划任务
 import { createQuota2 } from './quota2.mjs';
 import { createDailyActivity } from './daily-activity.mjs';
-import { verifiedWatchSleepHours } from './watch.mjs';
 import { createValidTime } from './validtime.mjs';
 import {
   TASK2_DEFAULT, allocateDailyProgress, judgeOne as judgeTask2, rewardOf as rewardTask2,
@@ -69,7 +68,7 @@ import { createHealthMonitor } from './health-monitor.mjs';
 import { createSecretStore } from './secret-store.mjs';
 import { handleIntegrationRoutes } from './routes-integration.mjs';
 import { readJsonBody } from './http-utils.mjs';
-import { handleGrowthRoutes, finalizeSettledSession, suggestPostSessionAction } from './routes-growth.mjs';
+import { handleGrowthRoutes } from './routes-growth.mjs';
 import { createCloudChat, CloudInputError } from './cloud-chat.mjs';
 import { createAiDispatcher, createJournal, createMeter } from './ai-router.mjs';
 import { createLocalCliAgents, CliAgentInputError } from './local-cli-agents.mjs';
@@ -84,7 +83,7 @@ import { launchDetachedProcess } from './process-launch.mjs';
 import { buildFullObsidianContext, generateEmbedding, postOpenAiChat } from './local-ai.mjs';
 import { gradeFeynmanOffline } from './causal-insights.mjs';
 // StudyGuard 个人成长核心：宿主档案 + 多维属性 + 三类任务流
-import { createGrowthEngine, isSubstantiveNote, deviceTask, readyForAutoFocus } from './growth.mjs';
+import { createGrowthEngine, isSubstantiveNote, deviceTask } from './growth.mjs';
 // 原生 SQLite WAL 事务状态库（FTS5 + Embedding 缓存）
 import { openStateDb } from './state-db.mjs';
 import { createMemoryStore } from './memory-store.mjs';
@@ -96,6 +95,10 @@ import { createAiHubPlugin } from './plugin-ai-hub.mjs';
 import { createWinProbe } from './guard-probe-win.mjs';
 import { createExtMcpInstaller } from './guard-ext-mcp.mjs';
 import { createLegacySystem } from './guard-legacy-system.mjs';
+import { createDevAuth, hashPasswordSalted } from './guard-dev-auth.mjs';
+import { createAgentJobQueue, AGENT_POLL_TTL_MS, validateAgentTaskItems } from './guard-agent-jobs.mjs';
+import { createAutopilotLoop } from './guard-autopilot-loop.mjs';
+import { createPageEngine, maskKey } from './guard-page-engine.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -118,8 +121,6 @@ const LOG_PATH = path.join(DATA_DIR, 'guard.log');
 const PAGE_STATE_PATH = path.join(DATA_DIR, 'pagestate.json');
 const LOCKWIN = path.join(DIR, 'lockwin.ps1');
 const PROBE = path.join(DIR, 'probe.ps1');
-const DEV_UNLOCK_MS = 15 * 60 * 1000;
-let devUnlockedUntil = 0;
 
 // 外部 agent 的凭证。第一次跑自动生成 agent.json，token 落在数据目录
 let AGENT = ensureToken(DATA_DIR);
@@ -495,7 +496,7 @@ const STATE_DB = openStateDb(path.join(DATA_DIR, 'state.sqlite'));
 const ACTIVITY = createDailyActivity(STATE_DB);
 function activityBuildId() {
   const hash = createHash('sha256');
-  for (const name of ['guard.mjs','daily-activity.mjs','validtime.mjs','guard-app-classifier.mjs','causal-insights.mjs',
+  for (const name of ['guard.mjs','guard-autopilot-loop.mjs','guard-page-engine.mjs','daily-activity.mjs','validtime.mjs','guard-app-classifier.mjs','causal-insights.mjs',
     'routes-ai.mjs','routes-system.mjs','routes-integration.mjs','sensor-bus.mjs','local-ai.mjs','local-ai-runtime.mjs',
     'host3.html','ui-modules/host3-app.js']) hash.update(readFileSync(path.join(DIR, name)));
   return hash.digest('hex').slice(0, 12);
@@ -603,417 +604,6 @@ function emitSystemPulse(kind, message, meta = {}) {
   return { ok: true, delivered: accepted, dispatchAccepted: accepted, reason: accepted ? 'sent' : 'no_receiver' };
 }
 
-// 全自动无感托管循环（每 60 秒静默巡检）：
-// 1) OS 实测有效学习满一轮自动结算 EXP 与预算（零手动点击）
-// 2) 当日有效学习满 5 分钟自动触发今日限定奇遇
-// 3) 晚间 21:30 后自动撰写并铭刻今日史官编年史
-// 4) 超日 90 分钟神经固化提醒 + 晚间护签预警（严格频控）
-let lastUltradianPulseAt = 0;
-let lastStreakGuardDate = '';
-let lastAutoEncounterDate = '';
-let lastAutoChronicleDate = '';
-let lastMorningPulseDate = '';
-function runRollingBackup(today = todayStr()) {
-  const backupRoot = path.join(DATA_DIR, 'backups');
-  const targetDir = path.join(backupRoot, today);
-  mkdirSync(targetDir, { recursive: true });
-  const files = ['profile.json', 'quests.json', 'monthly.json'];
-  let copied = 0;
-  for (const f of files) {
-    const src = path.join(DATA_DIR, f);
-    if (existsSync(src)) {
-      try { copyFileSync(src, path.join(targetDir, f)); copied++; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-    }
-  }
-  try {
-    const dirs = readdirSync(backupRoot).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
-    while (dirs.length > 7) {
-      const old = dirs.shift();
-      const oldPath = path.join(backupRoot, old);
-      for (const f of readdirSync(oldPath)) try { unlinkSync(path.join(oldPath, f)); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-    }
-  } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-  return { ok: true, targetDir, copied };
-}
-
-function currentStudyPage() {
-  const page = readPage();
-  return page?.fresh && page.ageSec >= 0 && page.tier === 'study' && page.url && page.title ? page : null;
-}
-
-function getAutopilotProgress(dash) {
-  const enabled = !(dash && dash.profile && dash.profile.rules && dash.profile.rules.autopilot === false);
-  const blockMin = (dash && dash.flowChannel && dash.flowChannel.recommendedMin) || 25;
-  const validSec = (VALIDT.summary() || {}).validSec || 0;
-  const q = GROWTH.loadQuests();
-  const today = todayStr();
-  const settledSec = q.autoSettledDate === today ? (Number(q.autoSettledValidSec) || 0) : 0;
-  const deltaSec = Math.max(0, validSec - settledSec);
-  const blockSec = blockMin * 60;
-  const remainingMin = Math.max(1, Math.ceil((blockSec - (deltaSec % blockSec)) / 60));
-  const progressPct = Math.min(99, Math.round(((deltaSec % blockSec) / blockSec) * 100));
-  const context = decisionContext(Date.now(), { activeSession: dash.activeSession, attentionCoherence: dash.attentionCoherence });
-  const reviewAllowed = enabled && !context.quiet && !context.paused && !context.focused;
-  return { enabled, blockMin, validSec, progressPct, remainingMin, reviewAllowed };
-}
-setInterval(() => {
-  try {
-    const watchSvc = activeWatch();
-    const watchSt = watchSvc.status();
-    const coh = getAttentionCoherence();
-    const studyPage = currentStudyPage();
-    const dash = GROWTH.getDashboard({ vitalState: watchSt.hostVitalState, quotaSummary: QUOTA2.summary(), attentionCoherence: coh, studyPage });
-    const now = new Date();
-    const nowMs = now.getTime();
-    const today = todayStr(now);
-    const autopilotOn = !(dash.profile && dash.profile.rules && dash.profile.rules.autopilot === false);
-    const valid = VALIDT.summary();
-    const validSec = valid.validSec;
-
-    // 0) 晨间零点击觉醒播报（06:00-11:30 首次产生真实活动时静默问候一次，告知今日精力、黄金窗与首推动作）
-    if (autopilotOn && validSec >= 60 && now.getHours() >= 6 && now.getHours() < 12 && lastMorningPulseDate !== today) {
-      lastMorningPulseDate = today;
-      const rd = dash.readiness ? `状态规则估算 ${dash.readiness.score}/100` : '';
-      const gw = (dash.chronobiology && dash.chronobiology.goldenSlot) ? `黄金窗 ${dash.chronobiology.goldenSlot.label}` : '';
-      const nba = dash.nextBestAction ? `首推「${dash.nextBestAction.title}」` : '';
-      emitSystemPulse('morning_awaken', `☀ 晨间觉醒：${[rd, gw, nba].filter(Boolean).join(' · ')}`);
-    }
-
-    // 0.5) 服务端专注会话到期自动结算（即使用户关闭简洁页面或切换专业模式，也能可靠完成结算并解除无感托管阻塞）
-    if (dash.activeSession && dash.activeSession.endAt) {
-      const endMs = Date.parse(dash.activeSession.endAt);
-      if (Number.isFinite(endMs) && nowMs >= endMs && !dash.activeSession.decisionTimerOnly) {
-        settleValidStudy(true);
-      }
-      const latestValidSec = (VALIDT.summary() || {}).validSec || 0;
-      const wLatest = (activeWatch().status() || {}).latest;
-      const sleepMeta = wLatest && wLatest.metricMeta && wLatest.metricMeta.sleep;
-      const watchSleepHours = (sleepMeta && sleepMeta.quality === 'ok' && !sleepMeta.stale)
-        ? Number(wLatest.metrics && wLatest.metrics.sleep && wLatest.metrics.sleep.hours)
-        : NaN;
-      const expRes = GROWTH.settleExpiredSession({
-        nowMs: now.getTime(),
-        currentValidSec: latestValidSec,
-        watchSleepHours,
-        remainMin: (QUOTA2.summary() || {}).remainMin,
-      });
-      if (expRes && expRes.ok && expRes.settled) {
-        const afterQuests = GROWTH.loadQuests();
-        const dueReviewCount = (afterQuests.artifacts || []).filter((a) => {
-          const dueAt = a && (a.nextRecallAt || a.nextReviewAt);
-          return Boolean(a && a.status === 'verified' && dueAt && Date.parse(dueAt) <= nowMs);
-        }).length;
-        const nextTask = deviceTask(afterQuests, null, autopilotOn ? studyPage : null, nowMs);
-        const nextSuggestion = suggestPostSessionAction({
-          continuousFocusMin: Number((dash.chronobiology && dash.chronobiology.continuousFocusMin) || 0),
-          ultradianAlert: !!(dash.chronobiology && dash.chronobiology.ultradianAlert),
-          vitalState: watchSt.hostVitalState || null,
-          dueReviewCount,
-          nextTaskTitle: nextTask.nextConcreteStep || nextTask.title || '',
-        });
-        finalizeSettledSession(expRes, {
-          log,
-          QUOTA2,
-          WATCH: activeWatch(),
-          quotaAudit,
-          emitSystemPulse,
-          nextSuggestion,
-        });
-      }
-    }
-
-    // 1) 无感深度学习自动结算（每满一轮推荐心流时长自动入账，自动叠加实时共鸣增益）
-    if (autopilotOn && validSec > 0) {
-      const ctxLabel = studyPage ? studyPage.title : '';
-      const ctxUrl = studyPage ? studyPage.url : '';
-      const blockMin = (dash.flowChannel && dash.flowChannel.recommendedMin) || 25;
-      const synergyMult = (dash.activeBuffs && dash.activeBuffs.expMultiplier) || 1;
-      const curRemainMin = (QUOTA2.summary() || {}).remainMin;
-      const autoRes = GROWTH.settleAmbientBlock({ currentValidSec: validSec, blockMin, contextLabel: ctxLabel, contextUrl: ctxUrl, synergyMult, remainMin: curRemainMin });
-      if (autoRes && autoRes.settled) {
-        let creditedMin = 0;
-        if (autoRes.rewardMin > 0) {
-          creditedMin = QUOTA2.addEarned(autoRes.rewardMin, {
-            eventId: autoRes.eventId,
-            source: 'ambient_autopilot',
-            meta: { blockIndex: autoRes.blockIndex, blockMin: autoRes.blockMin },
-          });
-          if (creditedMin > 0) quotaAudit('earn_quest', creditedMin, `无感托管自动结算第 ${autoRes.blockIndex} 轮`, { eventId: autoRes.eventId });
-        }
-        publishWatchQuota();
-        emitSystemPulse(
-          'ambient_settle',
-          `✦ 无感结算第 ${autoRes.blockIndex} 轮（实测 ${autoRes.blockMin} 分）：+${autoRes.rewardExp} EXP · +${creditedMin} 分预算 · +${autoRes.rewardCoins || 0} 成长币`,
-          { priority: 'high', rewardExp: autoRes.rewardExp, rewardMin: creditedMin, rewardCoins: autoRes.rewardCoins || 0 }
-        );
-      }
-    }
-
-    // 1.2) Git 工程提交零点击自动感知（配置了 watchRepo 后，每次新 commit 自动入账 +40 EXP / +15 分预算）
-    const watchRepo = String((dash.profile && dash.profile.sensors && dash.profile.sensors.watchRepo) || '').trim();
-    const isSafeLocalRepo = watchRepo && !/^(\\\\|\/\/)/.test(watchRepo) && path.isAbsolute(watchRepo) && existsSync(watchRepo) && (() => { try { return statSync(watchRepo).isDirectory(); } catch { return false; } })();
-    if (autopilotOn && isSafeLocalRepo) {
-      const synergyMult = (dash.activeBuffs && dash.activeBuffs.expMultiplier) || 1;
-      execFile('git', ['-C', watchRepo, 'log', '-1', '--format=%H%n%s'], { encoding: 'utf8', timeout: 2000, windowsHide: true }, (err, stdout) => {
-        if (err || !stdout) return;
-        const [hash, message] = String(stdout).trim().split(/\r?\n/);
-        if (!hash) return;
-        const gr = GROWTH.settleGitCommit({ hash, message: message || '代码提交', synergyMult, remainMin: (QUOTA2.summary() || {}).remainMin });
-        if (gr && gr.settled) {
-          if (gr.rewardMin > 0) {
-            const got = QUOTA2.addEarned(gr.rewardMin, { eventId: gr.eventId, source: 'git_commit', meta: { hash } });
-            if (got > 0) quotaAudit('earn_quest', got, `Git 提交自动结算：${message || hash.slice(0, 7)}`, { eventId: gr.eventId });
-          }
-          publishWatchQuota();
-          emitSystemPulse('git_commit', `✦ 检测到真实代码提交「${String(message || '').slice(0, 26)}」· +${gr.rewardExp} EXP / +${gr.rewardMin} 分 / +${gr.rewardCoins || 0} 币`, { priority: 'high' });
-        }
-      });
-    }
-
-    // 1.5) 日常支线零点击自动打卡（依据真实有效学习时长与手表实测睡眠/体征）
-    if (autopilotOn) {
-      // Packet capture or sync time never substitutes for a measurement.
-      const watchTimeFor = key => {
-        const meta = watchSt?.latest?.metricMeta?.[key];
-        const stamp = watchSt?.latest?.metricTimes?.[key];
-        return watchSt?.enabled === true && meta?.quality === 'ok' && meta.stale === false &&
-          meta.fromFallback === false && typeof stamp === 'string' && stamp === meta.measuredAt &&
-          Date.parse(stamp) <= nowMs ? stamp : null;
-      };
-      const latestSleep = watchSt?.latest?.metrics?.sleep;
-      const measuredSleep = watchTimeFor('sleep');
-      const watchSleepPayload = measuredSleep && latestSleep && Number.isFinite(Number(latestSleep.hours))
-        ? {
-            hours: Number(latestSleep.hours),
-            score: Number(latestSleep.score) || 0,
-            measuredAt: measuredSleep,
-            stale: false,
-          }
-        : null;
-      const autoD = GROWTH.autoCompleteDailies({
-        currentValidSec: validSec,
-        vitalState: watchSt.hostVitalState,
-        watchSleep: watchSleepPayload,
-        remainMin: Number((QUOTA2.summary() || {}).remainMin),
-      });
-      if (autoD && autoD.completed && autoD.completed.length) {
-        for (const item of autoD.completed) {
-          if (item.rewardMin > 0) {
-            const got = QUOTA2.addEarned(item.rewardMin, { eventId: item.eventId, source: 'auto_daily', meta: { id: item.id } });
-            if (got > 0) quotaAudit('earn_quest', got, `自动点亮日常：${item.title}`, { eventId: item.eventId });
-          }
-          emitSystemPulse('auto_daily', `✓ 自动点亮日常「${item.title}」：+${item.rewardExp} EXP`);
-        }
-        publishWatchQuota();
-      }
-      // 1.6) 通用设备网格多源融合 + 主动智能时间/睡眠/离屏/文件自动裁决 + 事前预警 + 卡顿降阻
-      const camNow = activeCameraState();
-      const camFresh = camNow.enabled && (Date.now() - camNow.updatedAt < 30_000);
-      const qNow = QUOTA2.summary() || {};
-      const pcIdleSecNow = (typeof lastIdleMs === 'number' && lastIdleMs > 0) ? Math.round(lastIdleMs / 1000) : 0;
-
-      // 将内置传感器（PC / 手表）统一注入通用设备网格
-      SENSOR_BUS.ingest({
-        deviceId: 'pc-os',
-        deviceName: '本机桌面',
-        deviceType: 'pc',
-        capabilities: ['presence', 'activity'],
-        ttlSec: 180,
-        confidence: 0.85,
-        signals: { present: pcIdleSecNow < 120, awaySec: pcIdleSecNow },
-      });
-      if (watchSt && watchSt.latest && watchSt.latest.metrics) {
-        const wm = watchSt.latest.metrics;
-        const sigs = {};
-        if (watchSleepPayload) {
-          sigs.sleepHours = wm.sleep.hours;
-          sigs.sleepScore = wm.sleep.score;
-          sigs.sleepWakeMs = Date.parse(measuredSleep);
-        }
-        if (wm.hr && watchTimeFor('hr')) sigs.hr = wm.hr;
-        if (wm.stress != null && watchTimeFor('stress')) sigs.stress = wm.stress;
-        if (Object.keys(sigs).length) {
-          SENSOR_BUS.ingest({
-            deviceId: 'watch-primary',
-            deviceName: '智能手表',
-            deviceType: 'watch',
-            capabilities: ['sleep', 'vital'],
-            ttlSec: 600,
-            confidence: 0.92,
-            signals: sigs,
-          });
-        }
-      }
-
-      const fused = SENSOR_BUS.fuse();
-      let effectiveWatchLatest = watchSt.latest;
-      if (fused.sleep && fused.sleep.source !== 'watch-primary') {
-        const wakeIso = fused.sleep.wakeMs ? new Date(fused.sleep.wakeMs).toISOString() : new Date().toISOString();
-        effectiveWatchLatest = {
-          capturedAt: wakeIso,
-          metrics: {
-            ...(watchSt.latest && watchSt.latest.metrics ? watchSt.latest.metrics : {}),
-            sleep: {
-              hours: fused.sleep.hours,
-              score: fused.sleep.score ?? 80,
-              startTime: fused.sleep.bedMs ? new Date(fused.sleep.bedMs).toISOString() : undefined,
-              endTime: wakeIso,
-            },
-            ...(fused.vitals && fused.vitals.stress != null ? { stress: fused.vitals.stress } : {}),
-            ...(fused.vitals && fused.vitals.hr != null ? { hr: fused.vitals.hr } : {}),
-          },
-          metricMeta: {
-            ...(watchSt.latest && watchSt.latest.metricMeta ? watchSt.latest.metricMeta : {}),
-            sleep: { quality: 'ok', stale: false, measuredAt: wakeIso },
-          },
-        };
-      }
-
-      const adj = GROWTH.adjudicateTimedGoals({
-        watchLatest: effectiveWatchLatest,
-        pcIdleSec: pcIdleSecNow,
-        cameraAwaySec: fused.presence.present === false ? fused.presence.awaySec : (camFresh ? (Number(camNow.awaySec) || 0) : 0),
-        mobileRecentSec: 0,
-        remainMin: qNow.remainMin,
-      });
-      if (adj && ((adj.passed && adj.passed.length) || (adj.failed && adj.failed.length) || (adj.warnings && adj.warnings.length) || (adj.rescues && adj.rescues.length))) {
-        for (const w of adj.warnings || []) {
-          emitSystemPulse('deadline_warning', `⏳ ${w.message}`, { priority: 'high' });
-        }
-        for (const r of adj.rescues || []) {
-          emitSystemPulse('auto_rescue', `🛟 自动降阻护航：「${r.title}」已静置 ${r.daysStalled} 天，已将起步门槛降至 10 分钟`, { priority: 'high' });
-        }
-        for (const item of adj.passed || []) {
-          if (item.rewardMin > 0) {
-            const eid = item.eventId || `auto_adj:${item.trialId || item.id}:${item.stepId || ''}`;
-            const got = QUOTA2.addEarned(item.rewardMin, { eventId: eid, source: 'auto_adjudicate', meta: item });
-            if (got > 0) quotaAudit('earn_quest', got, `自动裁决达标：${item.title}`, { eventId: eid });
-          }
-          emitSystemPulse('auto_adjudicate_pass', `✦ 系统自动裁决通过「${item.title}」：${item.reason}`, { priority: 'high' });
-        }
-        for (const item of adj.failed || []) {
-          emitSystemPulse('auto_adjudicate_fail', `⏰ 「${item.title}」已自动判定超时失败：${item.reason}`, { priority: 'high' });
-        }
-        publishWatchQuota();
-      }
-
-      // 1.7) 浏览器深度阅读自动萃取（同一学习页停留满 12 分钟自动沉淀入知识星图与 FSRS）+ 自动感知开干启动专注
-      const pgNow = studyPage;
-      if (pgNow) {
-        if (STUDY_PAGE_TRACK.url !== pgNow.url) {
-          STUDY_PAGE_TRACK.url = pgNow.url;
-          STUDY_PAGE_TRACK.title = pgNow.title;
-          STUDY_PAGE_TRACK.tags = Array.isArray(pgNow.tags) ? pgNow.tags : [];
-          STUDY_PAGE_TRACK.firstSeenAt = nowMs;
-          STUDY_PAGE_TRACK.captured = false;
-        } else if (!STUDY_PAGE_TRACK.captured && nowMs - STUDY_PAGE_TRACK.firstSeenAt >= 12 * 60_000) {
-          STUDY_PAGE_TRACK.captured = true;
-          const cap = GROWTH.capturePassiveStudy({
-            title: STUDY_PAGE_TRACK.title,
-            url: STUDY_PAGE_TRACK.url,
-            tags: STUDY_PAGE_TRACK.tags,
-            dwellMin: Math.round((nowMs - STUDY_PAGE_TRACK.firstSeenAt) / 60_000),
-          });
-          if (cap && cap.ok && !cap.duplicate) {
-            emitSystemPulse('passive_study', `📚 深度阅读自动萃取「${STUDY_PAGE_TRACK.title.slice(0, 24)}」入知识库 · +${cap.rewardExp} EXP`);
-          }
-        }
-      } else {
-        STUDY_PAGE_TRACK.url = '';
-      }
-      const plan = dash.focusPlan;
-      if (plan && !dash.activeSession && dash.nextBestAction.action !== 'breathing_reset' &&
-          coh.switches30m === 0 && readyForAutoFocus(valid, nowMs) &&
-          VALIDT.studySecToday(INTERVAL + 5000) !== null) {
-        const context = decisionContext(nowMs, { activeSession: null, reminder: true });
-        if (!context.quiet && !context.paused && !context.focused) {
-          const st = GROWTH.startSession(plan.questId, { validSec, durationMin: plan.durationMin, source: 'automatic' });
-          if (st.ok) {
-            publishWatchQuota();
-            emitSystemPulse('auto_focus', `已检测到 5 分钟有效学习，自动开始「${st.session.title}」${st.session.estMin} 分钟。`);
-          } else if (st.error !== 'automatic_focus_blocked') throw new Error(st.error);
-        }
-      }
-    }
-
-    // 1.8) 主线零空窗自动续接：若今日主线为空，自动从阶段试炼或短板维度生成下一条主线
-    if (autopilotOn && (!dash.quests || !dash.quests.main || dash.quests.main.length === 0)) {
-      const rep = GROWTH.autoReplenishMainQuest({ flowChannel: dash.flowChannel });
-      if (rep && rep.created && rep.item) {
-        publishWatchQuota();
-        emitSystemPulse('auto_quest', `✦ 系统已为你自动续接主线：「${rep.item.title}」`);
-      }
-    }
-
-    // 2) 自动每日奇遇：当日实测有效学习满 5 分钟后自动派发，无需手动抽卡
-    if (autopilotOn && validSec >= 300 && lastAutoEncounterDate !== today) {
-      lastAutoEncounterDate = today;
-      const enc = GROWTH.rollEncounter({ vitalState: watchSt.hostVitalState });
-      if (enc && enc.ok && !enc.alreadyTriggered && enc.event) {
-        publishWatchQuota();
-        emitSystemPulse('auto_encounter', `✦ 今日限定奇遇已自动觉醒：「${enc.event.title}」`);
-      }
-    }
-
-    // 3) 晚间 21:30 后自动史官封存今日编年史（免手动点击）
-    if (autopilotOn && (now.getHours() > 21 || (now.getHours() === 21 && now.getMinutes() >= 30)) && lastAutoChronicleDate !== today) {
-      const todayArts = (dash.recentArtifacts || []).filter((a) => a && a.status === 'verified' && String(a.ts || '').startsWith(today));
-      const alreadyHas = (dash.chronicle || []).some((c) => c && c.kind === 'daily_synthesis' && c.date === today);
-      if (todayArts.length > 0 && !alreadyHas) {
-        lastAutoChronicleDate = today;
-        const p = dash.profile || {};
-        const detail = `${p.hostName || '宿主'}今日共沉淀 ${todayArts.length} 条真实成长成果（代表：「${todayArts[0].questTitle}」），系统在「${(dash.flowChannel && dash.flowChannel.label) || '稳健通道'}」下自动封存本日纪要。`;
-        const ins = GROWTH.inscribeDailyChronicle({ title: `${today} 宿主修行纪要`, detail });
-        if (ins && ins.ok) emitSystemPulse('auto_chronicle', `史官已自动封存「${today} 宿主修行纪要」`);
-        try {
-          const vaultDir = path.join(DATA_DIR, 'vault');
-          mkdirSync(vaultDir, { recursive: true });
-          const alm = GROWTH.exportMarkdownAlmanac();
-          writeFileSync(path.join(vaultDir, alm.filename), alm.markdown, 'utf8');
-          runRollingBackup(today);
-        } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-      }
-    }
-
-    // 4) 超日 90 分钟神经固化提醒 + 晚间护签预警
-    if (dash.chronobiology && dash.chronobiology.ultradianAlert && nowMs - lastUltradianPulseAt >= 90 * 60_000) {
-      lastUltradianPulseAt = nowMs;
-      emitSystemPulse(
-        'ultradian_rest',
-        `⚡ 超日节律提醒：连续推进约 ${dash.chronobiology.continuousFocusMin} 分钟，建议离屏 10 分钟固化记忆`,
-        { priority: 'high' }
-      );
-    }
-    if (dash.forecast && dash.forecast.streakRisk && dash.forecast.streakRisk.level === 'high' && lastStreakGuardDate !== today) {
-      lastStreakGuardDate = today;
-      emitSystemPulse('streak_guard', `🛡️ ${dash.forecast.streakRisk.message}`, { priority: 'high' });
-    }
-    HEALTH.recordOk('autopilot', `有效学习 ${Math.round(validSec / 60)} 分 · 余量 ${(QUOTA2.summary() || {}).remainMin || 0} 分`, '成长无感巡检');
-    HEALTH.recordOk('quota', `月度余量 ${(QUOTA2.summary() || {}).remainMin || 0} 分`, 'P0 账本守护');
-    const sleepHours = verifiedWatchSleepHours(watchSt);
-    if (sleepHours !== null && watchSt.latest.metricTimes?.sleep) {
-      ACTIVITY.sleep(Date.parse(watchSt.latest.metricTimes.sleep), sleepHours);
-    }
-    const wLast = watchSt && watchSt.lastSyncAt ? watchSt.lastSyncAt : '';
-    if (watchSt && watchSt.lastError) {
-      HEALTH.recordError('watch', watchSt.lastError, '智能手表体征');
-    } else if (wLast) {
-      const vitalCode = watchSt.hostVitalState && watchSt.hostVitalState.code;
-      const vitalLabel = (watchSt.hostVitalState && watchSt.hostVitalState.label) || '已同步';
-      if (vitalCode === 'unavailable') HEALTH.recordWarn('watch', vitalLabel, '智能手表体征');
-      else HEALTH.recordOk('watch', vitalLabel, '智能手表体征');
-    }
-    if (SENSOR_BUS && typeof SENSOR_BUS.listDevices === 'function') {
-      const meshNow = SENSOR_BUS.listDevices();
-      HEALTH.recordOk('sensorBus', `在线 ${meshNow.online || 0}/${meshNow.total || 0} 台设备`, '通用感知总线');
-    }
-  } catch (e) {
-    HEALTH.recordError('autopilot', e, '成长无感巡检');
-    log('AUTOPILOT-ERR', '', e && e.message ? e.message : String(e));
-  }
-}, 60_000).unref();
-
-const STUDY_PAGE_TRACK = { url: '', title: '', tags: [], firstSeenAt: 0, captured: false };
 const HEALTH = createHealthMonitor();
 HEALTH.register('quota', 'P0 账本守护');
 HEALTH.register('watch', '智能手表体征');
@@ -1113,78 +703,65 @@ const activeWatch = () => PLUGIN_KERNEL.getService('watch-sync') || DISABLED_WAT
 const activeObsidian = () => PLUGIN_KERNEL.getService('obsidian-sync');
 const activeAiOn = () => PLUGIN_KERNEL.isEnabled('ai-engine');
 
-// Sophie Leroy 注意力残留（Attention Residue）实时监测 + 高频分心域名自动铸造 If-Then 契约
-const ATTENTION_LOG = [];
-const DISTRACTION_HITS = [];
-let lastAttentionTier = '';
-let lastDistractionAt = 0;
-function recordAttentionTier(tier, urlStr = '') {
-  const t = String(tier || '').trim();
-  if (t !== 'study' && t !== 'entertain') return;
-  const now = Date.now();
-  const cutoff = now - 30 * 60_000;
-  if (t === 'entertain') {
-    lastDistractionAt = now;
-    let host = '';
-    try { host = new URL(String(urlStr || '')).hostname.replace(/^www\./, '').toLowerCase(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-    if (host) {
-      DISTRACTION_HITS.push({ at: now, host });
-      while (DISTRACTION_HITS.length && DISTRACTION_HITS[0].at < cutoff) DISTRACTION_HITS.shift();
-      const hostCount = DISTRACTION_HITS.filter((x) => x.host === host).length;
-      if (hostCount >= 3) {
-        const forged = GROWTH.autoForgeDistractionProtocol(host);
-        if (forged && forged.forged && forged.protocol) {
-          emitSystemPulse('auto_protocol', `✦ 检测到高频分心源 ${host}，已自动进化铸造定向契约`);
-        }
-      }
-    }
-  }
-  if (lastAttentionTier && lastAttentionTier !== t) {
-    ATTENTION_LOG.push({ at: now, from: lastAttentionTier, to: t });
-    while (ATTENTION_LOG.length && ATTENTION_LOG[0].at < cutoff) ATTENTION_LOG.shift();
-  }
-  lastAttentionTier = t;
-}
-function getAttentionCoherence() {
-  const now = Date.now();
-  const cutoff = now - 30 * 60_000;
-  while (ATTENTION_LOG.length && ATTENTION_LOG[0].at < cutoff) ATTENTION_LOG.shift();
-  return attentionSnapshot(now, ATTENTION_LOG.length, (VALIDT.summary() || {}).validSec || 0);
-}
+// 60 秒无感成长托管循环（仅在守护常驻模式下通过 AUTOPILOT_LOOP.start() 激活）
+const AUTOPILOT_LOOP = createAutopilotLoop({
+  dataDir: DATA_DIR,
+  todayStr,
+  readPage: () => readPage(),
+  decisionContext: (...a) => decisionContext(...a),
+  activeWatch,
+  activeCameraState,
+  getAttentionCoherence: () => getAttentionCoherence(),
+  settleValidStudy: (...a) => settleValidStudy(...a),
+  emitSystemPulse,
+  publishWatchQuota,
+  quotaAudit,
+  getLastIdleMs: () => lastIdleMs,
+  getIntervalMs: () => INTERVAL,
+  validTime: VALIDT,
+  growth: GROWTH,
+  quota2: QUOTA2,
+  activity: ACTIVITY,
+  health: HEALTH,
+  sensorBus: SENSOR_BUS,
+  log,
+});
+const { runRollingBackup, currentStudyPage, getAutopilotProgress } = AUTOPILOT_LOOP;
 
-function attentionSnapshot(now, switches30m, validSec) {
-  const validTodayMin = Math.round(validSec / 60);
-  const cleanMin = lastDistractionAt > 0 ? Math.round((now - lastDistractionAt) / 60_000) : validTodayMin;
-  const score = Math.max(20, Math.min(100, 100 - switches30m * 16));
-  if (switches30m >= 4) {
-    return {
-      status: 'fragmented',
-      score,
-      switches30m,
-      cleanMin,
-      label: '注意力残留偏高',
-      advice: `近 30 分钟发生 ${switches30m} 次学习/娱乐切换，建议闭目 2 分钟或开启 40Hz 伽马声场清除残留。`,
-    };
-  }
-  if (cleanMin >= 20 && switches30m === 0) {
-    return {
-      status: 'deep',
-      score: 100,
-      switches30m: 0,
-      cleanMin,
-      label: '深度心流护盾',
-      advice: `已保持 ${cleanMin} 分钟零娱乐切屏，注意力高度凝聚。`,
-    };
-  }
-  return {
-    status: 'steady',
-    score,
-    switches30m,
-    cleanMin,
-    label: '注意力平稳',
-    advice: switches30m > 0 ? `近 30 分钟切换 ${switches30m} 次，尽量减少任务间跳转。` : '当前专注上下文干净，无明显注意力残留。',
-  };
-}
+// ---------- 页面分类、计费倍率与注意力残留引擎（独立模块） ----------
+const {
+  recordAttentionTier,
+  getAttentionCoherence,
+  resetAttentionResidue,
+  readCurrentPages,
+  readPage,
+  appMultiplierOf,
+  isChargeGame,
+  weightOf,
+  pageMultiplierOf,
+  handlePage,
+  handleVote,
+  pageModelInfo,
+  setPageModel,
+  testPageModel,
+} = createPageEngine({
+  pageStatePath: PAGE_STATE_PATH,
+  cfgPath: CFG_PATH,
+  getPageCfg: () => PAGE,
+  setPageCfg: (next) => { PAGE = next; },
+  getChargeCfg: () => CHARGE,
+  setChargeCfg: (next) => { CHARGE = next; },
+  mergeCharge,
+  setCfg: (next) => { cfg = next; },
+  onCfgSaved: (mtimeMs) => { cfgStamp = mtimeMs; },
+  norm,
+  readJson,
+  writeFileAtomic,
+  getValidTime: () => VALIDT,
+  getGrowth: () => GROWTH,
+  emitSystemPulse,
+  log,
+});
 
 const readPauseUntil = (strict = false) => {
   const u = readJson(UNLOCK_PATH, {}, strict);
@@ -1198,221 +775,6 @@ const readFocusUntil = () => {
   const u = readJson(FOCUS_PATH, {});
   return u.until ? new Date(u.until).getTime() : 0;
 };
-
-// ---------- 页面分类：浏览器前台时按页面类型决定计费倍率 ----------
-
-// 同时开 Chrome 和 Edge 时各记一份，避免最后上报的那个把另一个的判定覆盖掉
-function readPageDb() {
-  const p = readJson(PAGE_STATE_PATH, null);
-  if (!p) return { byApp: {} };
-  if (!p.byApp) return { byApp: { default: p } };
-  return p;
-}
-
-function withFreshness(rec) {
-  if (!rec || !rec.at) return null;
-  const ageMs = Date.now() - new Date(rec.at).getTime();
-  return { ...rec, ageSec: Math.round(ageMs / 1000), fresh: ageMs >= 0 && ageMs < (Number(PAGE.staleSec) || 150) * 1000 };
-}
-
-function readCurrentPages() {
-  const { byApp } = readPageDb();
-  return { enabled: PAGE.enabled !== false, byApp: Object.fromEntries(
-    Object.entries(byApp).map(([app, rec]) => [app, withFreshness(rec)])) };
-}
-
-// 传进程名：只看这个浏览器自己的记录。不传：返回最近的一条
-function readPage(appName) {
-  const db = readPageDb();
-  if (appName) {
-    const k = norm(appName);
-    if (db.byApp[k]) return withFreshness(db.byApp[k]);
-    if (db.byApp.default) return withFreshness(db.byApp.default);
-    return null;
-  }
-  let best = null;
-  for (const rec of Object.values(db.byApp)) {
-    if (!rec || !rec.at) continue;
-    if (!best || new Date(rec.at) > new Date(best.at)) best = rec;
-  }
-  return withFreshness(best);
-}
-
-// 单个进程的「应用档位」：命中 charge.rules 就用规则倍率，否则用默认档（日常 1 倍）
-function appMultiplierOf(proc) {
-  const dft = Number(CHARGE.default);
-  const dftMult = dft > 0 ? dft : 1;
-  if (CHARGE.enabled === false) return dftMult;
-  const n = norm(proc.name);
-  if (!n) return dftMult;
-  for (const r of CHARGE.rules || []) {
-    const mult = Number(r.mult);
-    if (!(mult > 0)) continue;
-    for (const m of [...(r.match || []), ...(r.aliases || [])]) {
-      const k = norm(m);
-      if (k && (n === k || (r.exact === false && n.includes(k)))) return mult;
-    }
-  }
-  return dftMult;
-}
-
-// 这个进程是不是「双倍档的游戏」：界面和播报要单独统计，和浏览器娱乐页分开算
-function isChargeGame(proc) {
-  if (isBrowserProc(proc.name, PAGE)) return false; // 浏览器里的网页游戏算页面娱乐
-  return appMultiplierOf(proc) >= 2;
-}
-
-// 单个进程这一刻的计费倍率：
-// 非浏览器 → 看应用分档（日常 1 / 游戏 2）；
-// 浏览器 → 看当前页面（学习 0 / 中性 1 / 娱乐 2），扩展没上报就退回应用档位。
-function weightOf(proc) {
-  const app = appMultiplierOf(proc);
-  if (PAGE.enabled === false) return app;
-  if (!isBrowserProc(proc.name, PAGE)) return app;
-  const pg = readPage(proc.name);
-  if (!pg || !pg.fresh) return app; // 扩展没上报或已超时，按应用档位计
-  const w = PAGE.weights || {};
-  const v = w[pg.tier];
-  return v == null ? app : Number(v);
-}
-
-// 同时开着多个窗口时取最大倍率而不是相加，额度算的是「时间」不是「窗口数」
-function pageMultiplierOf(counting) {
-  let m = 0;
-  for (const r of counting) m = Math.max(m, weightOf(r));
-  return m;
-}
-
-let lastPageKey = '';
-
-async function handlePage(body) {
-  if (PAGE.enabled === false) {
-    return { ok: true, tier: 'neutral', layer: 'OFF', reasons: ['页面分类已关闭'] };
-  }
-  let r;
-  try {
-    r = await classifyPage(body, PAGE);
-  } catch (e) {
-    r = { tier: 'neutral', score: 0, layer: 'ERR', reasons: ['判定出错：' + String(e.message || e)], host: '' };
-  }
-  const rec = {
-    url: String(body.url || ''),
-    title: String(body.title || '').slice(0, 200),
-    host: r.host || '',
-    tier: r.tier,
-    score: r.score,
-    layer: r.layer,
-    reasons: (r.reasons || []).slice(0, 6),
-    ms: r.ms,
-    cached: !!r.cached,
-    visible: body.visible !== false,
-    browser: norm(body.browser || 'default'),
-    at: new Date().toISOString(),
-  };
-  const db = readPageDb();
-  db.byApp[rec.browser] = rec;
-  writeFileSync(PAGE_STATE_PATH, JSON.stringify(db, null, 2));
-
-  const key = rec.host + '|' + rec.tier;
-  if (key !== lastPageKey) {
-    lastPageKey = key;
-    log('PAGE', rec.host, `${rec.tier}（${rec.layer}）${rec.title.slice(0, 40)}`);
-  }
-  return { ...rec, ok: true };
-}
-
-function handleVote(body) {
-  const r = setPageOverride({ url: body.url, host: body.host, tier: body.tier || null });
-  log('PAGE-VOTE', String(body.host || body.url || ''), String(body.tier || '取消标记'));
-  return r;
-}
-
-// ---------- 模型配置（apiKey 只在内存与配置里，不下发给浏览器以外的任何地方） ----------
-
-function maskKey(k) {
-  const s = String(k || '');
-  if (!s) return '';
-  if (s.startsWith('${')) return s; // 环境变量引用，原样显示
-  if (s.length <= 10) return '••••';
-  return s.slice(0, 4) + '••••' + s.slice(-4);
-}
-
-function pageModelInfo() {
-  const t2 = PAGE.t2 || {};
-  const r = resolveT2(PAGE);
-  return {
-    ok: true,
-    t2: {
-      enabled: t2.enabled !== false,
-      provider: r.provider,
-      protocol: r.protocol,
-      baseUrl: t2.baseUrl || '',
-      model: t2.model || '',
-      apiKeyMasked: maskKey(t2.apiKey),
-      hasKey: r.hasKey,
-      keyEnv: (PROVIDERS[r.provider] || {}).keyEnv || '',
-      timeoutMs: r.timeoutMs,
-      maxTextChars: r.maxTextChars,
-      temperature: r.temperature,
-    },
-    resolved: {
-      label: r.label, baseUrl: r.baseUrl, bases: r.bases, model: r.model, local: r.local,
-    },
-    providers: Object.entries(PROVIDERS).filter(([, p]) => !p.local).map(([key, p]) => ({
-      key, label: p.label, protocol: p.protocol, local: false, viaAgent: !!p.viaAgent,
-      baseUrl: p.baseUrl, models: p.models || [], keyEnv: p.keyEnv || '', note: p.note || '',
-    })),
-  };
-}
-
-function setPageModel(body = {}) {
-  const raw = readJson(CFG_PATH, {});
-  raw.page = raw.page || {};
-  const t2 = Object.assign({}, raw.page.t2 || {});
-  const previousProvider = t2.provider;
-
-  for (const k of ['enabled', 'provider', 'protocol', 'baseUrl', 'model', 'timeoutMs', 'maxTextChars', 'temperature', 'keepAlive']) {
-    if (body[k] !== undefined) t2[k] = body[k];
-  }
-  if (body.provider && body.provider !== previousProvider && body.protocol === undefined) t2.protocol = '';
-  // key 留空表示「不修改」，要清空得显式传 clearKey
-  if (body.clearKey) t2.apiKey = '';
-  else if (typeof body.apiKey === 'string' && body.apiKey.trim()) t2.apiKey = body.apiKey.trim();
-
-  if (resolveT2({ t2 }).local) return { ok: false, msg: '本地模型已禁用，请选择接入的 Agent 或云端模型' };
-
-  raw.page.t2 = t2;
-  try {
-    writeFileAtomic(CFG_PATH, JSON.stringify(raw, null, 2), 'utf8');
-  } catch (e) {
-    return { ok: false, msg: '写配置失败：' + String(e.message || e) };
-  }
-  cfg = raw;
-  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-  PAGE = Object.assign({}, DEFAULT_PAGE_CFG, raw.page);
-  CHARGE = mergeCharge(raw.charge);
-  log('PAGE-MODEL', String(t2.provider || ''), `${t2.model || '(预设默认)'}`);
-  // 换了模型就重新预热，免得第一次判定吃冷启动
-  if (PAGE.enabled !== false) warmupT2(PAGE).catch(() => {});
-  return { ok: true, msg: '已保存，下一次灰区页面就用新模型' };
-}
-
-async function testPageModel(body = {}) {
-  const patch = Object.assign({}, body.t2 || body || {});
-  const savedBase = String((PAGE.t2 || {}).baseUrl || '').replace(/\/+$/, '');
-  const reqBase = String(patch.baseUrl || '').replace(/\/+$/, '');
-  const baseChanged = !!(reqBase && savedBase && reqBase !== savedBase);
-  if (!patch.apiKey) {
-    if (baseChanged) {
-      patch.apiKey = '';
-    } else {
-      delete patch.apiKey; // 仅在未更换 baseUrl 时沿用已存密钥，防止外泄
-    }
-  }
-  if (patch.provider && patch.provider !== (PAGE.t2 || {}).provider && patch.protocol === undefined) patch.protocol = '';
-  const merged = Object.assign({}, PAGE, { t2: Object.assign({}, PAGE.t2 || {}, patch) });
-  return await testModel(merged);
-}
 
 // ---------- v2 历史学习账本与任务进度（已拆出至 legacy-tasks.mjs） ----------
 const LEGACY_TASKS = createLegacyTaskStore({
@@ -2777,291 +2139,43 @@ function studySummary() {
   };
 }
 
-// ---------- 给 agent 派活：模型活儿挂在队列上等它来取 ----------
-//
-// 方向要说清楚：MCP 是「agent 调守护」，守护没法反过来敲 agent。
-// 所以守护只能把要判的页面、要写的句子挂到队列里，
-// agent 下次被叫醒时顺手取走、答完。它没来之前，规则先顶着。
-
-const JOB_PATH = path.join(DATA_DIR, 'jobs.json');
-const JOB_TTL_MS = 20 * 60 * 1000;         // 挂 20 分钟没人认领就算了
-const JOB_MAX = 50;
-const AGENT_POLL_PATH = path.join(DATA_DIR, 'agent-poll.json');
-const AGENT_POLL_TTL_MS = 10 * 60 * 1000;
-
-function readAgentPoll() {
-  const state = readJson(AGENT_POLL_PATH, {});
-  return {
-    at: typeof state.at === 'string' ? state.at : '',
-    client: typeof state.client === 'string' ? state.client : '',
-  };
-}
-
-function recordAgentPoll(client) {
-  const clientId = String(client || '').slice(0, 80);
-  const previous = readAgentPoll();
-  const previousAt = Date.parse(previous.at);
-  const now = Date.now();
-  if (previous.client === clientId && Number.isFinite(previousAt) && now >= previousAt && now - previousAt < 15_000) return;
-  try {
-    writeFileSync(AGENT_POLL_PATH, JSON.stringify({
-      at: new Date(now).toISOString(),
-      client: clientId,
-    }, null, 2));
-  } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-}
-
-function readJobs() {
-  const j = readJson(JOB_PATH, {});
-  return {
-    seq: Number(j.seq) || 0,
-    items: Array.isArray(j.items) ? j.items : [],
-  };
-}
-
-function writeJobs(j) {
-  try { writeFileSync(JOB_PATH, JSON.stringify(j, null, 2)); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-}
-
-function pruneJobs(j) {
-  const now = Date.now();
-  j.items = j.items.filter((it) => {
-    // Discard queued route jobs created by older versions.
-    if (!it || it.kind === 'learning_path' || it.status !== 'pending') return false;
-    if (it.kind === 'task_plan' && it.meta?.mode !== 'random') return false;
-    if (it.kind === 'task_plan' && String(it.meta?.targetDate || '') < todayStr()) return false;
-    const exp = Number(it.expireAt) || 0;
-    return exp > now;
-  }).slice(-JOB_MAX);
-}
-
-function submitJob(kind, payload) {
-  const j = readJobs();
-  pruneJobs(j);
-  // 同一件事不重复挂：同 kind + 同 key 已经在队列里就复用
-  const key = String(payload && payload.key || '').slice(0, 120);
-  const dup = j.items.find((x) => x.kind === kind && x.key === key && x.status === 'pending');
-  if (dup) return dup.id;
-  j.seq += 1;
-  const item = {
-    id: 'j' + j.seq,
-    kind,
-    key,
-    at: new Date().toISOString(),
-    expireAt: Date.now() + (kind === 'task_plan' ? 48 * 3600 * 1000 : JOB_TTL_MS),
-    status: 'pending',
-    prompt: String((payload && payload.prompt) || '').slice(0, 6000),
-    meta: (payload && payload.meta) || {},
-  };
-  j.items.push(item);
-  writeJobs(j);
-  log('JOB', kind, `${item.id}｜${key || '(无key)'}`);
-  return item.id;
-}
-
-function validateAgentTaskItems(raw, maxCount, maxMinutes) {
-  if (!Array.isArray(raw) || raw.length > maxCount) throw new Error(`items 必须是 0~${maxCount} 条任务的数组`);
-  const seen = new Set();
-  let total = 0;
-  return raw.map((x) => {
-    if (!x || typeof x !== 'object' || Array.isArray(x)) throw new Error('每条任务必须是对象');
-    const text = String(x.text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-    const est = Number(x.est);
-    if (!text || !Number.isInteger(est) || est < 5 || est > 120) throw new Error('任务标题不能为空，预估时间须为 5~120 的整数');
-    if (seen.has(text)) throw new Error('任务标题不能重复');
-    if (total + est > maxMinutes) throw new Error(`任务总时长不能超过 ${maxMinutes} 分钟`);
-    seen.add(text);
-    total += est;
-    return { text, est, why: String(x.why || '').slice(0, 160), src: 'agent' };
-  });
-}
-
-function pendingJobs() {
-  const j = readJobs();
-  pruneJobs(j);
-  writeJobs(j);
-  return j.items.filter((x) => x.status === 'pending');
-}
-
-// agent 答完活：分类结果进缓存（下次同站直接准），说话就直接播出去
-function answerJob(id, ans = {}) {
-  const j = readJobs();
-  pruneJobs(j);
-  writeJobs(j);
-  const it = j.items.find((x) => x.id === String(id));
-  if (!it) return { ok: false, msg: '没这件活，可能已经过期了' };
-  if (it.status !== 'pending') return { ok: false, msg: '这件活已经答过了' };
-
-  if (it.kind === 'task_plan') {
-    const meta = it.meta || {};
-    const targetDate = String(meta.targetDate || '');
-    const markStale = (msg) => {
-      it.status = 'done';
-      it.completedAt = new Date().toISOString();
-      it.result = { stale: true };
-      writeJobs(j);
-      return { ok: true, msg, effect: 'stale' };
-    };
-    if (meta.mode !== 'random') return markStale('旧版整份任务计划已停用，未覆盖本地任务');
-    if (TASK.autoDispatch?.enabled === false) return markStale('每日任务派发已暂停，随机任务未发布');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) return markStale('任务日期无效');
-
-    const today = todayStr();
-    const now = new Date();
-    if (targetDate < today || targetDate > dateOffset(today, 1)
-      || (targetDate === today && now.getHours() >= DAILY_RANDOM_CUTOFF_HOUR)) {
-      const currentPlan = readDailyPlan(targetDate);
-      if (currentPlan.randomJobId === it.id) expireDailyRandomTask(targetDate, now);
-      return markStale('随机任务已过期，未发布');
-    }
-
-    let items;
-    try {
-      items = validateAgentTaskItems(ans.items, 1, DAILY_RANDOM_MAX_MIN);
-      if (items.length !== 1) throw new Error('items 必须恰好包含一条随机任务');
-    } catch (e) {
-      return { ok: false, msg: String(e.message || e).slice(0, 160) };
-    }
-    const random = items[0];
-    const plan = readDailyPlan(targetDate);
-    if (plan.randomJobId && plan.randomJobId !== it.id) return markStale('已有更新的随机任务请求，旧结果未采用');
-    if (plan.randomStatus === 'published') return markStale('当天随机任务已经发布，不重复添加');
-    if (plan.randomStatus === 'expired') return markStale('随机任务已过期，未发布');
-    if (plan.randomStatus === 'prepared') {
-      if (plan.randomJobId === it.id) {
-        it.status = 'done';
-        it.completedAt = new Date().toISOString();
-        writeJobs(j);
-        return { ok: true, msg: '随机任务已备好，不重复处理', effect: 'prepared' };
-      }
-      return markStale('已有随机任务结果，旧结果未采用');
-    }
-    if (normalizedTaskText(random.text) === normalizedTaskText('学习30分钟')) {
-      return { ok: false, msg: '随机任务不能重复固定的30分钟学习任务' };
-    }
-    if (plan.previousRandomText && normalizedTaskText(random.text) === normalizedTaskText(plan.previousRandomText)) {
-      return { ok: false, msg: '随机任务不能与前一天重复，请换一个任务' };
-    }
-
-    const tasks = readTasks();
-    if (hasLegacyTaskPlan(tasks, targetDate)) return markStale('当天已有旧版任务清单，随机任务未追加');
-    if (tasks.date === targetDate && dailyTaskForRole(tasks.items, DAILY_RANDOM_ROLE)) {
-      plan.randomStatus = 'published';
-      plan.randomText = dailyTaskForRole(tasks.items, DAILY_RANDOM_ROLE).text;
-      plan.randomJobId = it.id;
-      plan.status = dailyPlanStatus(plan);
-      writeDailyPlan(plan);
-      return markStale('当天随机任务已经发布，不重复添加');
-    }
-
-    plan.randomItem = { text: random.text, est: random.est, why: random.why };
-    plan.randomText = random.text;
-    plan.randomStatus = 'prepared';
-    plan.randomJobId = it.id;
-    plan.randomPreparedAt = now.toISOString();
-    plan.note = String(ans.note || '').slice(0, 160);
-    plan.status = dailyPlanStatus(plan);
-    writeDailyPlan(plan);
-
-    if (targetDate === today) {
-      const [hour, minute] = String((TASK.autoDispatch || TASK_DEFAULT.autoDispatch).time || '10:00').split(':').map(Number);
-      const dispatchAt = (hour || 0) * 60 + (minute || 0);
-      const fixedPublished = tasks.date === today && !!dailyTaskForRole(tasks.items, DAILY_FIXED_ROLE);
-      if (fixedPublished || now.getHours() * 60 + now.getMinutes() >= dispatchAt) {
-        const result = publishDailyTasks(today, now);
-        if (!result.ok) return { ok: false, msg: result.msg || '随机任务暂时无法发布' };
-      }
-    }
-
-    it.status = 'done';
-    it.completedAt = new Date().toISOString();
-    writeJobs(j);
-    const latest = readDailyPlan(targetDate);
-    log('JOB-ANSWER', 'task_plan', `${it.id}｜随机任务 ${latest.randomStatus}`);
-    return {
-      ok: true,
-      msg: latest.randomStatus === 'published' ? '随机任务已追加' : '随机任务已备好，等待固定任务派发时间',
-      effect: latest.randomStatus === 'published' ? 'appended' : 'prepared',
-    };
-  }
-
-  if (it.kind === 'classify') {
-    const tier = ['study', 'neutral', 'entertain'].includes(ans.tier) ? ans.tier : '';
-    if (!tier) return { ok: false, msg: 'tier 只能是 study / neutral / entertain' };
-    const db = readAgentVerdict();
-    const host = String(it.meta.host || '');
-    if (host) {
-      db.hosts[host] = { tier, at: Date.now(), note: String(ans.note || '').slice(0, 160) };
-      writeAgentVerdict(db);
-    }
-    it.status = 'done';
-    writeJobs(j);
-    log('JOB-ANSWER', 'classify', `${it.id}｜${host} → ${tier}`);
-    return { ok: true, msg: `记下了：${host || '这个页面'} 属于 ${tier}`, effect: 'cached' };
-  }
-
-  if (it.kind === 'text') {
-    const title = String(ans.title || '').slice(0, 40);
-    const body = String(ans.body || '').slice(0, 220);
-    if (!title && !body) return { ok: false, msg: '得给一句 title 或 body' };
-    it.status = 'done';
-    writeJobs(j);
-    try {
-      const s = sysLoad();
-      pushMsg(s, { kind: 'say', tone: 'info', dedupe: '', title: title || '系统', body: body || '' });
-      sysSave(s);
-    } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-    log('JOB-ANSWER', 'text', `${it.id}｜${title}`);
-    return { ok: true, msg: '已经替系统说出来了', effect: 'spoke' };
-  }
-
-  return { ok: false, msg: '不认识的活儿' };
-}
-
-// agent 判过的站点：按 host 记 6 小时，比 URL 级缓存更耐放
-const AGENT_VERDICT_PATH = path.join(DATA_DIR, 'agentverdict.json');
-const AGENT_VERDICT_TTL = 6 * 3600 * 1000;
-
-function readAgentVerdict() {
-  const d = readJson(AGENT_VERDICT_PATH, {});
-  return { hosts: (d && typeof d.hosts === 'object' && d.hosts) || {} };
-}
-
-function writeAgentVerdict(d) {
-  try { writeFileSync(AGENT_VERDICT_PATH, JSON.stringify(d, null, 2)); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-}
-
-// 给 pagebrain / brain 用的桥
-async function agentBridge({ kind, input, prompt, maxTokens }) {
-  if (kind === 'classify') {
-    const url = String((input && input.url) || '');
-    let host = '';
-    try { host = new URL(url).hostname; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-    if (host) {
-      const db = readAgentVerdict();
-      const hit = db.hosts[host];
-      if (hit && Date.now() - Number(hit.at || 0) < AGENT_VERDICT_TTL) {
-        return { tier: hit.tier };
-      }
-    }
-    submitJob('classify', {
-      key: 'c:' + (host || url.slice(0, 80)),
-      prompt,
-      meta: { host, url: url.slice(0, 300), title: String((input && input.title) || '').slice(0, 160) },
-    });
-    return null;    // 这次先信规则，agent 判完下次就准了
-  }
-
-  if (kind === 'text') {
-    submitJob('text', {
-      key: 't:' + String(prompt || '').slice(0, 60),
-      prompt,
-      meta: { maxTokens: Number(maxTokens) || 220 },
-    });
-    return null;    // 这轮不硬编，等 agent 来写
-  }
-  return null;
-}
+// ---------- 外部 Agent 异步队列与桥接（独立模块） ----------
+const AGENT_JOBS = createAgentJobQueue({
+  dataDir: DATA_DIR,
+  readJson,
+  writeFileAtomic,
+  todayStr,
+  dateOffset,
+  getTaskCfg: () => TASK,
+  getTaskDefault: () => TASK_DEFAULT,
+  dailyFixedRole: DAILY_FIXED_ROLE,
+  dailyRandomRole: DAILY_RANDOM_ROLE,
+  dailyRandomMaxMin: DAILY_RANDOM_MAX_MIN,
+  dailyRandomCutoffHour: DAILY_RANDOM_CUTOFF_HOUR,
+  readDailyPlan,
+  writeDailyPlan,
+  expireDailyRandomTask,
+  normalizedTaskText,
+  readTasks,
+  hasLegacyTaskPlan,
+  dailyTaskForRole,
+  dailyPlanStatus,
+  publishDailyTasks,
+  sysLoad: () => sysLoad(),
+  sysSave: (s) => sysSave(s),
+  pushMsg,
+  log,
+});
+const {
+  readAgentPoll,
+  recordAgentPoll,
+  readJobs,
+  writeJobs,
+  submitJob,
+  pendingJobs,
+  answerJob,
+  agentBridge,
+} = AGENT_JOBS;
 
 // 桥接注册：pagebrain 的 agent 模式靠这个把活递出去
 setAgentBridge(agentBridge);
@@ -3134,133 +2248,26 @@ async function sysSay() {
   return await notifierTick(true, true);
 }
 
-function hashPasswordSalted(pwd) {
-  const salt = randomBytes(16).toString('hex');
-  const derived = pbkdf2Sync(String(pwd || ''), salt, 100000, 32, 'sha256').toString('hex');
-  return `pbkdf2$100000$${salt}$${derived}`;
-}
-
-function verifyPasswordHash(pwd, storedHash) {
-  const s = String(storedHash || '');
-  if (!s) return false;
-  if (s.startsWith('pbkdf2$')) {
-    const parts = s.split('$');
-    if (parts.length !== 4) return false;
-    const iters = Math.max(10000, Math.min(500000, Number(parts[1]) || 100000));
-    const expected = Buffer.from(parts[3], 'hex');
-    const actual = pbkdf2Sync(String(pwd || ''), parts[2], iters, expected.length, 'sha256');
-    return expected.length === actual.length && timingSafeEqual(expected, actual);
-  }
-  // 兼容旧版 SHA-256 哈希
-  const expected = Buffer.from(s, 'hex');
-  const actual = createHash('sha256').update(String(pwd || ''), 'utf8').digest();
-  return expected.length === actual.length && timingSafeEqual(expected, actual);
-}
-
-// 设置密码（不退出进程的版本，agent 要能调）
-function setPassword(pwd) {
-  const p = String(pwd || '');
-  if (p.length < 4) return { ok: false, msg: '密码至少 4 位' };
-  cfg.passwordHash = hashPasswordSalted(p);
-  writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-  log('PASS-SET', '', '密码已更新（值不记录）');
-  return { ok: true, msg: '密码已设置' };
-}
-
-let devFailCount = 0;
-let devLockoutUntil = 0;
-
-function devStatus() {
-  return {
-    passwordSet: !!cfg.passwordHash,
-    unlocked: devUnlockedUntil > Date.now(),
-    unlockUntil: devUnlockedUntil > Date.now() ? devUnlockedUntil : 0,
-    quotaPaused: !!(cfg.developer && cfg.developer.quotaPaused),
-  };
-}
-
-function unlockDeveloper(body = {}) {
-  const now = Date.now();
-  if (devLockoutUntil > now) {
-    const waitSec = Math.ceil((devLockoutUntil - now) / 1000);
-    return { ok: false, msg: `密码错误次数过多，请 ${waitSec} 秒后再试` };
-  }
-  const password = String(body.password || '');
-  if (!cfg.passwordHash) {
-    if (password.length < 4) return { ok: false, msg: '开发密码至少 4 位' };
-    if (password !== String(body.confirm || '')) return { ok: false, msg: '两次输入的密码不一致' };
-    const r = setPassword(password);
-    if (!r.ok) return r;
-  } else {
-    if (!verifyPasswordHash(password, cfg.passwordHash)) {
-      devFailCount += 1;
-      if (devFailCount >= 5) {
-        devLockoutUntil = now + 60_000;
-        devFailCount = 0;
-      }
-      return { ok: false, msg: '开发密码错误' };
-    }
-    devFailCount = 0;
-    devLockoutUntil = 0;
-    // 若仍为旧版无盐 SHA-256，校验通过后自动升级为加盐 PBKDF2
-    if (!String(cfg.passwordHash).startsWith('pbkdf2$')) {
-      setPassword(password);
-    }
-  }
-  devUnlockedUntil = Date.now() + DEV_UNLOCK_MS;
-  log('DEV-UNLOCK', '', '开发权限解锁 15 分钟');
-  return { ok: true, ...devStatus() };
-}
-
-function setDeveloperPause(paused) {
-  if (devUnlockedUntil <= Date.now()) return { ok: false, msg: '开发权限已锁定，请重新解锁' };
-  cfg.developer = { ...(cfg.developer || {}), quotaPaused: !!paused };
-  writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-  if (paused) QUOTA2.startPause({ durationMin: 0, scope: 'consume', reason: 'dev_pause' });
-  else QUOTA2.endPause({ scope: 'consume' });
-  log('DEV-QUOTA-PAUSE', '', paused ? '暂停额度消耗' : '恢复额度消耗');
-  return { ok: true, ...devStatus() };
-}
-
-function resetDeveloperQuota() {
-  if (devUnlockedUntil <= Date.now()) return { ok: false, msg: '开发权限已锁定，请重新解锁' };
-  const st = readState();
-  st.usedSec = 0;
-  writeState(st);
-  log('DEV-QUOTA-RESET', '', '今日已用额度清零');
-  return { ok: true, msg: '今日已用额度已清零' };
-}
-
-function resetDeveloperMonthQuota() {
-  if (devUnlockedUntil <= Date.now()) return { ok: false, msg: '开发权限已锁定，请重新解锁' };
-  const before = QUOTA2.summary();
-  const after = QUOTA2.resetPool({ reason: 'dev_month_reset' });
-  const st = readState();
-  st.usedSec = 0;
-  writeState(st);
-  quotaAudit('reset_quota', 0, `开发重置本月额度｜epoch ${before.epoch || 1}→${after.epoch || 1}｜重置前剩余 ${before.remainMin} 分`);
-  log('DEV-QUOTA-MONTH-RESET', '', `本月额度重置：epoch ${before.epoch || 1}→${after.epoch || 1}｜剩余 ${before.remainMin} → ${after.remainMin} 分`);
-  return {
-    ok: true,
-    msg: `本月额度已重置，当前可用 ${after.remainMin} 分钟`,
-    summary: after,
-  };
-}
-
-function resetDeveloperTasksAndAchievements() {
-  if (devUnlockedUntil <= Date.now()) return { ok: false, msg: '开发权限已锁定，请重新解锁' };
-  const st = readState();
-  st.taskMin = 0;
-  st.extraTask = 0;
-  writeState(st);
-  writeTasks({ date: todayStr(), total: 0, done: 0, syncedAt: '', items: [], pushedAt: '', pushedBy: '', note: '' });
-  try { unlinkSync(TASK_PLAN_PATH); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-  resetSys(DATA_DIR);
-  log('DEV-TASK-GROWTH-RESET', '', '清空任务与成长成就数据');
-  return { ok: true, msg: '任务、任务奖励、经验、等级、成就和道具已清空；学习记录保留' };
-}
+// ---------- 守护密码与开发者权限（独立模块） ----------
+const {
+  setPassword,
+  handleDevRoutes,
+} = createDevAuth({
+  getCfg: () => cfg,
+  cfgPath: CFG_PATH,
+  dataDir: DATA_DIR,
+  taskPlanPath: TASK_PLAN_PATH,
+  quota2: QUOTA2,
+  writeFileAtomic,
+  onCfgSaved: (mtimeMs) => { cfgStamp = mtimeMs; },
+  readState,
+  writeState,
+  writeTasks,
+  resetSys,
+  todayStr,
+  quotaAudit,
+  log,
+});
 
 // ---------- 系统调用与 Windows 进程探针（独立模块） ----------
 const {
@@ -4580,8 +3587,7 @@ function startUi(port) {
       const body = await readBody(req);
       const r = GROWTH.completeNeuralReset(body || {});
       // 生理叹息完成后清除本地注意力残留计数，恢复深度专注上下文
-      ATTENTION_LOG.length = 0;
-      lastDistractionAt = 0;
+      resetAttentionResidue();
       if (r.ok && r.rewardExp > 0) {
         publishWatchQuota();
         emitSystemPulse('neural_reset', `神经重置完成：注意力残留已清除 · +${r.rewardExp} EXP`);
@@ -5389,48 +4395,7 @@ function startUi(port) {
       return res.end(JSON.stringify({ ok: false, msg: '没有这个 agent 路由' }));
     }
 
-    if (url.startsWith('/api/dev/')) {
-      if (!originOk(req, port)) {
-        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '只接受本机调用' }));
-      }
-      if (url === '/api/dev/status' && req.method === 'GET') {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: true, ...devStatus() }));
-      }
-      if (url === '/api/dev/unlock' && req.method === 'POST') {
-        const r = unlockDeveloper(await readBody(req));
-        res.writeHead(r.ok ? 200 : 401, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify(r));
-      }
-      if (devUnlockedUntil <= Date.now()) {
-        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify({ ok: false, msg: '开发权限已锁定，请重新解锁' }));
-      }
-      if (url === '/api/dev/quota/pause' && req.method === 'POST') {
-        const body = await readBody(req);
-        const r = setDeveloperPause(body.paused === true);
-        res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify(r));
-      }
-      if (url === '/api/dev/quota/reset' && req.method === 'POST') {
-        const r = resetDeveloperQuota();
-        res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify(r));
-      }
-      if (url === '/api/dev/quota/month-reset' && req.method === 'POST') {
-        const r = resetDeveloperMonthQuota();
-        res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify(r));
-      }
-      if (url === '/api/dev/tasks/reset' && req.method === 'POST') {
-        const r = resetDeveloperTasksAndAchievements();
-        res.writeHead(r.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-        return res.end(JSON.stringify(r));
-      }
-      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify({ ok: false, msg: '没有这个开发权限路由' }));
-    }
+    if (await handleDevRoutes(req, res, { url, port, cors, originOk, readBody })) return;
 
     if (url === '/api/action' && req.method === 'POST') {
       const body = await readBody(req);
@@ -5902,6 +4867,7 @@ async function main() {
 
   if (MODE === 'quota') {
     PLUGIN_KERNEL.activate();
+    AUTOPILOT_LOOP.start(60_000);
     const st = readState();
     const quota = QUOTA2.summary();
     console.log(`额度守护启动｜白名单 ${ALLOW_NAMES.size} 项 + 系统应用｜${quota.monthKey} 月度池剩余 ${mins(quota.remainSec)} 分钟｜今日已用 ${mmss(st.usedSec)}`);
@@ -5918,6 +4884,7 @@ async function main() {
     setInterval(tick, INTERVAL);
   } else {
     PLUGIN_KERNEL.activate();
+    AUTOPILOT_LOOP.start(60_000);
     console.log(`黑名单守护启动｜${MODE}｜每 ${INTERVAL / 1000}s 检查｜名单 ${new Set(MATCH.values()).size} 项`);
     console.log('Ctrl+C 退出\n');
     let lockInFlight = false;

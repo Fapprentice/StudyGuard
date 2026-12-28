@@ -1,0 +1,362 @@
+// 浏览器页面分类状态、计费倍率计算、模型配置与注意力残留监测引擎
+// pagestate.json 使用 writeFileAtomic 原子落盘，防止进程强杀时截断。
+
+import { statSync } from 'node:fs';
+import {
+  classifyPage,
+  setOverride as setPageOverride,
+  isBrowserProc,
+  warmupT2,
+  testModel,
+  resolveT2,
+  PROVIDERS,
+  DEFAULT_PAGE_CFG,
+} from './pagebrain.mjs';
+
+export function maskKey(k) {
+  const s = String(k || '');
+  if (!s) return '';
+  if (s.startsWith('${')) return s;
+  if (s.length <= 10) return '••••';
+  return s.slice(0, 4) + '••••' + s.slice(-4);
+}
+
+export function createPageEngine(deps) {
+  if (!deps || typeof deps !== 'object') {
+    throw new TypeError('createPageEngine requires a dependencies object');
+  }
+  if (typeof deps.pageStatePath !== 'string' || !deps.pageStatePath.trim()) {
+    throw new TypeError('createPageEngine requires a non-empty pageStatePath');
+  }
+  if (typeof deps.cfgPath !== 'string' || !deps.cfgPath.trim()) {
+    throw new TypeError('createPageEngine requires a non-empty cfgPath');
+  }
+  const requiredFns = [
+    'getPageCfg', 'setPageCfg', 'getChargeCfg', 'setChargeCfg', 'mergeCharge',
+    'setCfg', 'onCfgSaved', 'norm', 'readJson', 'writeFileAtomic',
+    'getValidTime', 'getGrowth', 'emitSystemPulse', 'log',
+  ];
+  for (const name of requiredFns) {
+    if (typeof deps[name] !== 'function') {
+      throw new TypeError(`createPageEngine requires function dependency: ${name}`);
+    }
+  }
+
+  const {
+    pageStatePath,
+    cfgPath,
+    getPageCfg,
+    setPageCfg,
+    getChargeCfg,
+    setChargeCfg,
+    mergeCharge,
+    setCfg,
+    onCfgSaved,
+    norm,
+    readJson,
+    writeFileAtomic,
+    getValidTime,
+    getGrowth,
+    emitSystemPulse,
+    log,
+  } = deps;
+
+  const attentionLog = [];
+  const distractionHits = [];
+  let lastAttentionTier = '';
+  let lastDistractionAt = 0;
+  let lastPageKey = '';
+
+  function recordAttentionTier(tier, urlStr = '') {
+    const t = String(tier || '').trim();
+    if (t !== 'study' && t !== 'entertain') return;
+    const now = Date.now();
+    const cutoff = now - 30 * 60_000;
+    if (t === 'entertain') {
+      lastDistractionAt = now;
+      let host = '';
+      try { host = new URL(String(urlStr || '')).hostname.replace(/^www\./, '').toLowerCase(); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+      if (host) {
+        distractionHits.push({ at: now, host });
+        while (distractionHits.length && distractionHits[0].at < cutoff) distractionHits.shift();
+        const hostCount = distractionHits.filter((x) => x.host === host).length;
+        if (hostCount >= 3) {
+          const forged = getGrowth().autoForgeDistractionProtocol(host);
+          if (forged && forged.forged && forged.protocol) {
+            emitSystemPulse('auto_protocol', `✦ 检测到高频分心源 ${host}，已自动进化铸造定向契约`);
+          }
+        }
+      }
+    }
+    if (lastAttentionTier && lastAttentionTier !== t) {
+      attentionLog.push({ at: now, from: lastAttentionTier, to: t });
+      while (attentionLog.length && attentionLog[0].at < cutoff) attentionLog.shift();
+    }
+    lastAttentionTier = t;
+  }
+
+  function attentionSnapshot(now, switches30m, validSec) {
+    const validTodayMin = Math.round(validSec / 60);
+    const cleanMin = lastDistractionAt > 0 ? Math.round((now - lastDistractionAt) / 60_000) : validTodayMin;
+    const score = Math.max(20, Math.min(100, 100 - switches30m * 16));
+    if (switches30m >= 4) {
+      return {
+        status: 'fragmented',
+        score,
+        switches30m,
+        cleanMin,
+        label: '注意力残留偏高',
+        advice: `近 30 分钟发生 ${switches30m} 次学习/娱乐切换，建议闭目 2 分钟或开启 40Hz 伽马声场清除残留。`,
+      };
+    }
+    if (cleanMin >= 20 && switches30m === 0) {
+      return {
+        status: 'deep',
+        score: 100,
+        switches30m: 0,
+        cleanMin,
+        label: '深度心流护盾',
+        advice: `已保持 ${cleanMin} 分钟零娱乐切屏，注意力高度凝聚。`,
+      };
+    }
+    return {
+      status: 'steady',
+      score,
+      switches30m,
+      cleanMin,
+      label: '注意力平稳',
+      advice: switches30m > 0 ? `近 30 分钟切换 ${switches30m} 次，尽量减少任务间跳转。` : '当前专注上下文干净，无明显注意力残留。',
+    };
+  }
+
+  function getAttentionCoherence() {
+    const now = Date.now();
+    const cutoff = now - 30 * 60_000;
+    while (attentionLog.length && attentionLog[0].at < cutoff) attentionLog.shift();
+    return attentionSnapshot(now, attentionLog.length, (getValidTime().summary() || {}).validSec || 0);
+  }
+
+  function readPageDb() {
+    const p = readJson(pageStatePath, null);
+    if (!p) return { byApp: {} };
+    if (!p.byApp) return { byApp: { default: p } };
+    return p;
+  }
+
+  function withFreshness(rec) {
+    if (!rec || !rec.at) return null;
+    const pageCfg = getPageCfg();
+    const ageMs = Date.now() - new Date(rec.at).getTime();
+    return { ...rec, ageSec: Math.round(ageMs / 1000), fresh: ageMs >= 0 && ageMs < (Number(pageCfg.staleSec) || 150) * 1000 };
+  }
+
+  function readCurrentPages() {
+    const pageCfg = getPageCfg();
+    const { byApp } = readPageDb();
+    return {
+      enabled: pageCfg.enabled !== false,
+      byApp: Object.fromEntries(Object.entries(byApp).map(([app, rec]) => [app, withFreshness(rec)])),
+    };
+  }
+
+  function readPage(appName) {
+    const db = readPageDb();
+    if (appName) {
+      const k = norm(appName);
+      if (db.byApp[k]) return withFreshness(db.byApp[k]);
+      if (db.byApp.default) return withFreshness(db.byApp.default);
+      return null;
+    }
+    let best = null;
+    for (const rec of Object.values(db.byApp)) {
+      if (!rec || !rec.at) continue;
+      if (!best || new Date(rec.at) > new Date(best.at)) best = rec;
+    }
+    return withFreshness(best);
+  }
+
+  function appMultiplierOf(proc) {
+    const chargeCfg = getChargeCfg();
+    const dft = Number(chargeCfg.default);
+    const dftMult = dft > 0 ? dft : 1;
+    if (chargeCfg.enabled === false) return dftMult;
+    const n = norm(proc.name);
+    if (!n) return dftMult;
+    for (const r of chargeCfg.rules || []) {
+      const mult = Number(r.mult);
+      if (!(mult > 0)) continue;
+      for (const m of [...(r.match || []), ...(r.aliases || [])]) {
+        const k = norm(m);
+        if (k && (n === k || (r.exact === false && n.includes(k)))) return mult;
+      }
+    }
+    return dftMult;
+  }
+
+  function isChargeGame(proc) {
+    if (isBrowserProc(proc.name, getPageCfg())) return false;
+    return appMultiplierOf(proc) >= 2;
+  }
+
+  function weightOf(proc) {
+    const app = appMultiplierOf(proc);
+    const pageCfg = getPageCfg();
+    if (pageCfg.enabled === false) return app;
+    if (!isBrowserProc(proc.name, pageCfg)) return app;
+    const pg = readPage(proc.name);
+    if (!pg || !pg.fresh) return app;
+    const w = pageCfg.weights || {};
+    const v = w[pg.tier];
+    return v == null ? app : Number(v);
+  }
+
+  function pageMultiplierOf(counting) {
+    let m = 0;
+    for (const r of counting) m = Math.max(m, weightOf(r));
+    return m;
+  }
+
+  async function handlePage(body) {
+    const pageCfg = getPageCfg();
+    if (pageCfg.enabled === false) {
+      return { ok: true, tier: 'neutral', layer: 'OFF', reasons: ['页面分类已关闭'] };
+    }
+    let r;
+    try {
+      r = await classifyPage(body, pageCfg);
+    } catch (e) {
+      r = { tier: 'neutral', score: 0, layer: 'ERR', reasons: ['判定出错：' + String(e.message || e)], host: '' };
+    }
+    const rec = {
+      url: String(body.url || ''),
+      title: String(body.title || '').slice(0, 200),
+      host: r.host || '',
+      tier: r.tier,
+      score: r.score,
+      layer: r.layer,
+      reasons: (r.reasons || []).slice(0, 6),
+      ms: r.ms,
+      cached: !!r.cached,
+      visible: body.visible !== false,
+      browser: norm(body.browser || 'default'),
+      at: new Date().toISOString(),
+    };
+    const db = readPageDb();
+    db.byApp[rec.browser] = rec;
+    writeFileAtomic(pageStatePath, JSON.stringify(db, null, 2));
+
+    const key = rec.host + '|' + rec.tier;
+    if (key !== lastPageKey) {
+      lastPageKey = key;
+      log('PAGE', rec.host, `${rec.tier}（${rec.layer}）${rec.title.slice(0, 40)}`);
+    }
+    return { ...rec, ok: true };
+  }
+
+  function handleVote(body) {
+    const r = setPageOverride({ url: body.url, host: body.host, tier: body.tier || null });
+    log('PAGE-VOTE', String(body.host || body.url || ''), String(body.tier || '取消标记'));
+    return r;
+  }
+
+  function pageModelInfo() {
+    const pageCfg = getPageCfg();
+    const t2 = pageCfg.t2 || {};
+    const r = resolveT2(pageCfg);
+    return {
+      ok: true,
+      t2: {
+        enabled: t2.enabled !== false,
+        provider: r.provider,
+        protocol: r.protocol,
+        baseUrl: t2.baseUrl || '',
+        model: t2.model || '',
+        apiKeyMasked: maskKey(t2.apiKey),
+        hasKey: r.hasKey,
+        keyEnv: (PROVIDERS[r.provider] || {}).keyEnv || '',
+        timeoutMs: r.timeoutMs,
+        maxTextChars: r.maxTextChars,
+        temperature: r.temperature,
+      },
+      resolved: {
+        label: r.label, baseUrl: r.baseUrl, bases: r.bases, model: r.model, local: r.local,
+      },
+      providers: Object.entries(PROVIDERS).filter(([, p]) => !p.local).map(([key, p]) => ({
+        key, label: p.label, protocol: p.protocol, local: false, viaAgent: !!p.viaAgent,
+        baseUrl: p.baseUrl, models: p.models || [], keyEnv: p.keyEnv || '', note: p.note || '',
+      })),
+    };
+  }
+
+  function setPageModel(body = {}) {
+    const raw = readJson(cfgPath, {});
+    raw.page = raw.page || {};
+    const t2 = Object.assign({}, raw.page.t2 || {});
+    const previousProvider = t2.provider;
+
+    for (const k of ['enabled', 'provider', 'protocol', 'baseUrl', 'model', 'timeoutMs', 'maxTextChars', 'temperature', 'keepAlive']) {
+      if (body[k] !== undefined) t2[k] = body[k];
+    }
+    if (body.provider && body.provider !== previousProvider && body.protocol === undefined) t2.protocol = '';
+    if (body.clearKey) t2.apiKey = '';
+    else if (typeof body.apiKey === 'string' && body.apiKey.trim()) t2.apiKey = body.apiKey.trim();
+
+    if (resolveT2({ t2 }).local) return { ok: false, msg: '本地模型已禁用，请选择接入的 Agent 或云端模型' };
+
+    raw.page.t2 = t2;
+    try {
+      writeFileAtomic(cfgPath, JSON.stringify(raw, null, 2), 'utf8');
+    } catch (e) {
+      return { ok: false, msg: '写配置失败：' + String(e.message || e) };
+    }
+    setCfg(raw);
+    try { onCfgSaved(statSync(cfgPath).mtimeMs); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+    const nextPage = Object.assign({}, DEFAULT_PAGE_CFG, raw.page);
+    setPageCfg(nextPage);
+    setChargeCfg(mergeCharge(raw.charge));
+    log('PAGE-MODEL', String(t2.provider || ''), `${t2.model || '(预设默认)'}`);
+    if (nextPage.enabled !== false) warmupT2(nextPage).catch(() => {});
+    return { ok: true, msg: '已保存，下一次灰区页面就用新模型' };
+  }
+
+  async function testPageModel(body = {}) {
+    const pageCfg = getPageCfg();
+    const patch = Object.assign({}, body.t2 || body || {});
+    const savedBase = String((pageCfg.t2 || {}).baseUrl || '').replace(/\/+$/, '');
+    const reqBase = String(patch.baseUrl || '').replace(/\/+$/, '');
+    const baseChanged = !!(reqBase && savedBase && reqBase !== savedBase);
+    if (!patch.apiKey) {
+      if (baseChanged) {
+        patch.apiKey = '';
+      } else {
+        delete patch.apiKey;
+      }
+    }
+    if (patch.provider && patch.provider !== (pageCfg.t2 || {}).provider && patch.protocol === undefined) patch.protocol = '';
+    const merged = Object.assign({}, pageCfg, { t2: Object.assign({}, pageCfg.t2 || {}, patch) });
+    return await testModel(merged);
+  }
+
+  function resetAttentionResidue() {
+    attentionLog.length = 0;
+    lastDistractionAt = 0;
+  }
+
+  return {
+    recordAttentionTier,
+    getAttentionCoherence,
+    resetAttentionResidue,
+    readPageDb,
+    readCurrentPages,
+    readPage,
+    appMultiplierOf,
+    isChargeGame,
+    weightOf,
+    pageMultiplierOf,
+    handlePage,
+    handleVote,
+    pageModelInfo,
+    setPageModel,
+    testPageModel,
+  };
+}

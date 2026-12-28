@@ -312,6 +312,13 @@ test('ui-csp: host3 and hud contain zero inline event handlers and strict script
   assert.equal(inlineHandlerRe.test(host3Html), false, 'host3.html must not contain inline on*= handlers');
   assert.equal(inlineHandlerRe.test(host3Js), false, 'host3-app.js must not contain inline on*= handlers');
   assert.equal(inlineHandlerRe.test(hudHtml), false, 'hud.html must not contain inline on*= handlers');
+  for (const modName of [
+    'aurora-hub.mjs', 'aurora-cmd.mjs', 'aurora-voice.mjs', 'aurora-kb.mjs',
+    'aurora-devices.mjs', 'aurora-vision.mjs', 'aurora-fx.mjs', 'aurora-wellness.mjs',
+  ]) {
+    const modSrc = readFileSync(path.join(process.cwd(), 'app-guard/ui-modules', modName), 'utf8');
+    assert.equal(inlineHandlerRe.test(modSrc), false, `${modName} must not contain inline on*= handlers`);
+  }
   assert.equal(guardSrc.includes("script-src-attr 'unsafe-inline'"), false, 'HOST3_CSP must not allow unsafe-inline script attributes');
 });
 
@@ -360,7 +367,7 @@ test('成长分区只展示所选内容，非法分区不能清空当前页面',
 });
 
 test('知识库切换正文，拒绝筛选结果外的条目且保留原选择', () => {
-  const src = readFileSync(new URL('./ui-modules/host3-app.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./ui-modules/aurora-kb.mjs', import.meta.url), 'utf8');
   const entries = ['a','b'].map(note => ({ dataset:{ note }, setAttribute(name,value) { this[name] = value; } }));
   const readers = ['a','b'].map(reader => ({ dataset:{ reader } }));
   const select = runInNewContext(src.slice(src.indexOf('function selectArtifact('),src.indexOf('async function loadKbList')) + 'selectArtifact', {
@@ -468,7 +475,7 @@ test('electron-hardening: main.js uses utilityProcess without ELECTRON_RUN_AS_NO
 });
 
 test('guard watch inputs require original metric timestamps, never packet capture or fallback', () => {
-  const code = readFileSync(new URL('./guard.mjs', import.meta.url), 'utf8');
+  const code = readFileSync(new URL('./guard-autopilot-loop.mjs', import.meta.url), 'utf8');
   const section = (a, b) => code.slice(code.indexOf(a), code.indexOf(b, code.indexOf(a)));
   const src = section('const watchTimeFor =', 'const autoD =') +
     section('const wm = watchSt.latest.metrics;', 'if (Object.keys(sigs).length)') +

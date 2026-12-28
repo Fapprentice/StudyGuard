@@ -168,7 +168,7 @@
       const plan = resolvePulseAction(pulse, STATE);
       if (plan.type === 'breathing_reset') { window.openBreathingReset(); return plan; }
       if (plan.type === 'accept_hidden_quest') { await window.acceptHiddenQuestUi(); return plan; }
-      if (plan.type === 'kb') { window.switchView('kb'); if (typeof loadKbList === 'function') loadKbList(); return plan; }
+      if (plan.type === 'kb') { window.switchView('kb'); window.loadKbList?.(); return plan; }
       if (plan.type === 'growth') { window.switchView('growth', plan.section || 'overview'); return plan; }
       if (plan.type === 'autopilot') { deskEl('Status')?.click(); return plan; }
       window.showTasks();
@@ -756,7 +756,7 @@
         在成果库查看: () => {
           document.getElementById('kbQuery').value = '';
           document.getElementById('kbAttr').value = '';
-          requestedNote = a.id;
+          window.setRequestedKbNote?.(a.id);
           window.switchView('kb');
         }
       });
@@ -967,7 +967,7 @@
         heading.textContent = VIEW_TITLES[name];
         if (focusedView && focusedView.id !== `view-${name}`) heading.focus({ preventScroll: true });
       }
-      if (name === 'kb') loadKbList();
+      if (name === 'kb') window.loadKbList?.();
     };
 
     // Session Timer Bar + Live Tab Title + Screen Wake Lock API
@@ -1844,125 +1844,7 @@
       renderSessionBar();
     }
 
-    // Command Palette (Ctrl+K)
-    let cmdItems = [];
-    let cmdIdx = 0;
-    function buildCommands() {
-      const mainTop = STATE && STATE.quests && STATE.quests.main && STATE.quests.main[0];
-      return [
-        ...(mainTop ? [{ label: `开始推进：${mainTop.title}`, sub: '主线倒计时并同步手表', run: () => window.startQuest(mainTop.id) }] : []),
-        { label: '返回今日工作台（Aurora）', sub: '快捷键 0 · 专注核心与副脑', run: () => window.deskHome() },
-        { label: '本地 AI 运行时设置', sub: 'Ollama / LM Studio / llama.cpp 启停与检测', run: () => window.openLocalAiHub?.() },
-        { label: '云端 AI 与本机 Agent 设置', sub: '切换本地 / 云端 / 本机 CLI Agent', run: () => window.openCloudHub?.() },
-        { label: '费曼考题换娱乐', sub: '基于成果与 Obsidian 笔记答题解锁自由时间', run: () => window.openFeynmanUnlock?.() },
-        { label: '加密备份与安全恢复', sub: 'PBKDF2 + AES-256-GCM 备份与诊断包导出', run: () => window.openBackupModal?.() },
-        { label: '查看键盘快捷键速查表', sub: '快捷键 ? · 视图切换与全局呼出', run: () => document.getElementById('shortcutsDlg')?.showModal() },
-        { label: 'AI 拆解新目标', sub: '结合体征拆出今天最小一步', run: () => document.getElementById('aiDecomposeBtn').click() },
-        { label: '探测今日限定奇遇', sub: '针对短板属性生成 2 小时限时奇遇', run: () => window.triggerEncounter() },
-        { label: '立下新的阶段试炼', sub: '多节点 Boss 战役与编年史铭刻', run: () => window.openTrialDlg() },
-        { label: '新建主线任务', sub: '添加新的长期目标', run: () => window.openQuestEditor('main') },
-        { label: '新建日常支线', sub: '添加习惯或体能项', run: () => window.openQuestEditor('daily') },
-        { label: '切换日间晴空 / 深墨护眼主题', sub: 'Morning Aurora · Midnight Obsidian', run: () => window.toggleTheme() },
-        { label: '系统全域自检与即时备份', sub: '校验 P0 账本、AI 副脑与本地 7 日快照', run: () => window.runSelfCheck() },
-        { label: '神经重置舱（斯坦福生理叹息 60 秒）', sub: '清除注意力残留 +15 EXP', run: () => window.openBreathingReset?.() },
-        { label: '切换系统语音播报（Web Speech TTS）', sub: '突破与高优先级脉冲语音提示', run: () => window.toggleSystemTts() },
-        { label: '切换专注底噪（书房雨声）', sub: 'Web Audio 环境音', run: () => toggleFocusNoise(false) },
-        { label: '生成今日战报卡', sub: '导出高清 PNG 海报', run: () => window.openShareCard?.() },
-        { label: '查看时间钱包与账本流水', sub: 'P0 事件账本', run: () => window.openLedgerModal() },
-        { label: '打开应用白名单与手表体征', sub: '应用白名单 / 小米手表体征', run: () => window.openDevices?.('apps') },
-        { label: '应急放行 15 分钟', sub: '登记原因临时放行', run: () => document.getElementById('emergencyBtn').click() },
-        { label: '定制系统配置', sub: '称呼 / 人格 / 约束强度 / 补偿', run: () => openProfileDlg() },
-        { label: '导出我的系统剧本', sub: '脱敏分享个人系统模板', run: () => window.exportSystemTemplate() },
-      ];
-    }
-    window.openCmdPalette = () => {
-      cmdItems = buildCommands();
-      cmdIdx = 0;
-      const inp = document.getElementById('cmdInput');
-      inp.value = '';
-      renderCmdList('');
-      document.getElementById('cmdDlg').showModal();
-      inp.focus();
-    };
-    function fuzzyScore(text, query) {
-      if (!query) return 1;
-      const t = text.toLowerCase();
-      const idx = t.indexOf(query);
-      if (idx >= 0) return 100 - idx;
-      let qi = 0;
-      let streak = 0;
-      let score = 0;
-      for (let i = 0; i < t.length && qi < query.length; i++) {
-        if (t[i] === query[qi]) {
-          qi++;
-          streak++;
-          score += 2 + streak;
-        } else {
-          streak = 0;
-        }
-      }
-      return qi === query.length ? score : 0;
-    }
-    function highlightMatch(text, query) {
-      const safe = esc(text);
-      if (!query) return safe;
-      const idx = text.toLowerCase().indexOf(query);
-      if (idx < 0) return safe;
-      return esc(text.slice(0, idx))
-        + `<mark class="cmd-hit">${esc(text.slice(idx, idx + query.length))}</mark>`
-        + esc(text.slice(idx + query.length));
-    }
-    function getRecentCmds() {
-      try { return JSON.parse(localStorage.getItem('sg3_cmd_recent') || '[]'); } catch { return []; }
-    }
-    function recordRecentCmd(label) {
-      try {
-        const next = [label, ...getRecentCmds().filter((x) => x !== label)].slice(0, 6);
-        localStorage.setItem('sg3_cmd_recent', JSON.stringify(next));
-      } catch (err) { console.warn('[cmd-recent]', err); }
-    }
-    function executeCmdItem(item) {
-      document.getElementById('cmdDlg').close();
-      recordRecentCmd(item.label);
-      item.run();
-    }
-    function renderCmdList(q) {
-      const kw = q.trim().toLowerCase();
-      const recent = getRecentCmds();
-      const filtered = cmdItems
-        .map((c) => {
-          const s1 = fuzzyScore(c.label, kw) * 2;
-          const s2 = fuzzyScore(c.sub, kw);
-          const recIdx = recent.indexOf(c.label);
-          const recBoost = !kw && recIdx >= 0 ? (20 - recIdx * 2) : 0;
-          return { c, score: Math.max(s1, s2) + recBoost, recent: !kw && recIdx >= 0 };
-        })
-        .filter((x) => !kw || x.score > 0)
-        .sort((a, b) => b.score - a.score);
-      if (cmdIdx >= filtered.length) cmdIdx = 0;
-      const box = document.getElementById('cmdList');
-      box.innerHTML = filtered.map((x, i) => {
-        const lbl = x.c.label || '';
-        const dotCls = /主动|记忆|延迟/.test(lbl) ? 'proactive' : (/主线|奇遇|试炼|拆解/.test(lbl) ? 'quest' : '');
-        return `
-        <button class="cmd-item ${i === cmdIdx ? 'sel' : ''}" data-i="${i}">
-          <span><span class="cmd-dot ${dotCls}" aria-hidden="true"></span>${highlightMatch(lbl, kw)}${x.recent ? ' <span class="kbd">最近</span>' : ''}</span>
-          <span class="cmd-sub">${highlightMatch(x.c.sub, kw)}</span>
-        </button>
-      `;
-      }).join('') || '<div class="muted" style="padding:12px;">没有匹配的命令</div>';
-      box.querySelectorAll('.cmd-item').forEach((btn) => {
-        btn.onclick = () => executeCmdItem(filtered[Number(btn.dataset.i)].c);
-      });
-      box._filtered = filtered.map((x) => x.c);
-    }
-    document.getElementById('cmdInput').oninput = (e) => { cmdIdx = 0; renderCmdList(e.target.value); };
-    document.getElementById('cmdInput').onkeydown = (e) => {
-      const filtered = document.getElementById('cmdList')._filtered || [];
-      if (e.key === 'ArrowDown') { e.preventDefault(); cmdIdx = (cmdIdx + 1) % Math.max(1, filtered.length); renderCmdList(e.target.value); }
-      if (e.key === 'ArrowUp') { e.preventDefault(); cmdIdx = (cmdIdx - 1 + filtered.length) % Math.max(1, filtered.length); renderCmdList(e.target.value); }
-      if (e.key === 'Enter' && filtered[cmdIdx]) { e.preventDefault(); executeCmdItem(filtered[cmdIdx]); }
-    };
+    // Command Palette (Ctrl+K) lives in aurora-cmd.mjs
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -2909,362 +2791,7 @@
       await refresh();
     };
 
-    // Knowledge Base View (Health Diagnostics live in aurora-devices.mjs)
-
-    let OBSIDIAN_STATE = null;
-    async function loadObsidianStatus() {
-      if (document.getElementById('obsidianBar')?.dataset.pluginHidden === '1') return;
-      const r = await api('/api/obsidian/status');
-      if (!r || !r.ok) return;
-      OBSIDIAN_STATE = r;
-      const pill = document.getElementById('obsidianStatusPill');
-      const meta = document.getElementById('obsidianMetaText');
-      if (!pill || !meta) return;
-      const dirMap = { bidirectional: '双向同步', push: '仅推送', pull: '仅吸收' };
-      if (r.enabled && r.vaultPath) {
-        pill.className = 'pill ok';
-        pill.textContent = `Obsidian ${dirMap[r.direction] || '双向同步'} · ${r.vaultName || '已绑定'}`;
-        const tsTxt = r.lastSyncAt ? new Date(r.lastSyncAt).toLocaleTimeString('zh-CN', { hour12: false }) : '待同步';
-        const linked = (r.stats && r.stats.totalLinked) || 0;
-        meta.textContent = `${r.vaultPath} · 已关联 ${linked} 篇 · 上次同步 ${tsTxt}${r.watching ? ' · 实时监听中' : ''}`;
-      } else {
-        pill.className = 'pill';
-        pill.textContent = 'Obsidian 未绑定';
-        meta.textContent = '点击「绑定设置」选择本机 Obsidian 仓库目录';
-      }
-    }
-    window.syncObsidianNow = async () => {
-      showToast('正在执行 Obsidian 双向同步…');
-      const r = await api('/api/obsidian/sync', { method: 'POST', body: '{}' }).catch(err=>({ok:false,error:err.message}));
-      if (r && r.ok) {
-        showToast(`Obsidian 同步完成：吸收 ${r.pulled || 0} 篇 / 推送 ${r.pushed || 0} 篇（共 ${r.totalLinked || 0} 篇）`);
-        await loadObsidianStatus();
-        await loadKbList();
-        await refresh();
-      } else {
-        panel('Obsidian 同步失败',[r.error || '请检查仓库连接'],{重试:window.syncObsidianNow});
-      }
-    };
-    window.openObsidianConfig = async () => {
-      await loadObsidianStatus();
-      const dlg = document.getElementById('obsidianDlg');
-      const sel = document.getElementById('obsVaultSelect');
-      const inp = document.getElementById('obsVaultPathInput');
-      const dir = document.getElementById('obsDirectionSelect');
-      if (!dlg || !sel || !inp || !dir) return;
-      const vaults = (OBSIDIAN_STATE && OBSIDIAN_STATE.discoveredVaults) || [];
-      sel.innerHTML = `<option value="">-- 自定义路径或从本机仓库选择 --</option>` + vaults.map((v) =>
-        `<option value="${esc(v.path)}">${esc(v.name)}${v.open ? '（当前打开）' : ''} — ${esc(v.path)}</option>`
-      ).join('');
-      sel.onchange = () => { if (sel.value) inp.value = sel.value; };
-      inp.value = (OBSIDIAN_STATE && OBSIDIAN_STATE.vaultPath) || '';
-      dir.value = (OBSIDIAN_STATE && OBSIDIAN_STATE.direction) || 'bidirectional';
-      dlg.showModal();
-    };
-    window.saveObsidianConfig = async () => {
-      const vaultPath = document.getElementById('obsVaultPathInput').value.trim();
-      const direction = document.getElementById('obsDirectionSelect').value;
-      const r = await api('/api/obsidian/config', {
-        method: 'POST',
-        body: JSON.stringify({ vaultPath, enabled: !!vaultPath, direction }),
-      });
-      document.getElementById('obsidianDlg').close();
-      if (r && r.ok) {
-        const s = r.sync || {};
-        showToast(`已绑定 Obsidian：吸收 ${s.pulled || 0} 篇 / 推送 ${s.pushed || 0} 篇`);
-        await loadObsidianStatus();
-        await loadKbList();
-        await refresh();
-      } else {
-        showToast((r && r.error) || '保存失败');
-      }
-    };
-    window.openObsidianFolder = async () => {
-      const r = await api('/api/obsidian/open', { method: 'POST', body: JSON.stringify({ mode: 'folder' }) });
-      if (!r?.ok) showToast(r?.error || '无法打开 Obsidian 目录');
-    };
-    window.openInObsidian = async (relPath) => {
-      const r = await api('/api/obsidian/open', { method: 'POST', body: JSON.stringify({ relPath }) });
-      if (!r?.ok) showToast(r?.error || '无法拉起 Obsidian，请确认仓库路径有效');
-    };
-
-    let kbRequest = 0;
-    let requestedNote;
-    const library = document.getElementById('kbList');
-    function selectArtifact(id) {
-      const entries = [...library.querySelectorAll('[data-note]')];
-      if (!entries.some(entry => entry.dataset.note === id)) throw new RangeError('成果不在筛选结果中');
-      for (const entry of entries) entry.setAttribute('aria-current', String(entry.dataset.note === id));
-      for (const article of library.querySelectorAll('[data-reader]')) article.hidden = article.dataset.reader !== id;
-    }
-    async function loadKbList() {
-      const request = ++kbRequest;
-      loadObsidianStatus();
-      // 若用户正在选中复制知识库文字，暂缓重绘避免打断交互
-      const selTxt = window.getSelection ? String(window.getSelection() || '').trim() : '';
-      if (selTxt && document.getElementById('kbList')?.contains(window.getSelection().anchorNode)) return;
-      const oldReader = library.querySelector('article:not([hidden])');
-      const oldScroll = oldReader?.scrollTop;
-      const oldNav = library.querySelector('nav')?.scrollTop;
-      const q = document.getElementById('kbQuery').value.trim();
-      const attrId = document.getElementById('kbAttr').value;
-      const clrBtn = document.getElementById('kbClearBtn');
-      if (clrBtn) clrBtn.style.display = (q || attrId) ? 'inline-flex' : 'none';
-      const r = await api(`/api/growth/artifacts?q=${encodeURIComponent(q)}&attrId=${encodeURIComponent(attrId)}&limit=80`);
-      if (request !== kbRequest) return;
-      const items = (r && r.items) || [];
-      const metaEl = document.getElementById('kbMeta');
-      if (metaEl) {
-        metaEl.textContent = (q || attrId)
-          ? `筛选命中 ${items.length} 条成果`
-          : `共沉淀 ${items.length} 条真实成长成果`;
-      }
-      const requested = requestedNote;
-      requestedNote = undefined;
-      const previous = requested || library.querySelector('[data-note][aria-current=true]')?.dataset.note;
-      if (!items.length) {
-        library.textContent = '没有找到匹配的成果记录。';
-        if (q || attrId) {
-          const clear = document.createElement('button');
-          clear.textContent = '清空筛选';
-          clear.onclick = window.clearKbQuery;
-          library.append(clear);
-        }
-        library.classList.remove('reading');
-        return;
-      }
-      const keep = items.some(a => a.id === previous);
-      if (!keep) library.classList.remove('reading');
-      library.innerHTML = '<nav aria-label="成果索引">' + items.map(a => `
-        <button data-note="${esc(a.id)}">
-          <small>${esc((a.ts || '').slice(0,10))}</small>
-          <strong>${esc(a.questTitle)}</strong>
-          <span>${esc((a.note || '').slice(0,80))}</span>
-        </button>`).join('') + '</nav>' + items.map((a) => `
-        <article data-reader="${esc(a.id)}" tabindex="-1" hidden>
-          <button class="library-back">← 返回列表</button>
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-            <div>
-              <span class="ts">${esc((a.ts || '').slice(0, 10))} ${fmtTime(a.ts)}</span>
-              <strong>${esc(a.questTitle)}</strong>
-              <span class="pill" style="margin-left:4px;">${esc(a.trustLabel || a.evidenceType)}</span>
-              ${a.recallCount ? `<span class="pill ok" style="margin-left:4px;">已回忆 ${a.recallCount} 次</span>` : ''}
-            </div>
-            <div style="display:flex; gap:5px; align-items:center;">
-              <button class="ghost feynman-quiz-btn" style="padding:2px 8px; font-size:11.5px;" data-feynman-id="${esc(a.id)}" data-feynman-title="${esc(a.questTitle)}">AI 抽考</button>
-              ${a.obsidianRelPath ? `<button class="ghost obs-open-btn" style="padding:2px 8px; font-size:11.5px;" data-obs-rel="${esc(a.obsidianRelPath)}">Obsidian ↗</button>` : ''}
-            </div>
-          </div>
-          <div class="note-body">${esc(a.note || '')}</div>
-        </article>
-      `).join('');
-      selectArtifact(keep ? previous : items[0].id);
-      if (keep && !requested && oldReader) {
-        library.querySelector('article:not([hidden])').scrollTop = oldScroll;
-        library.querySelector('nav').scrollTop = oldNav;
-      }
-      if (q) {
-        const needle = q.toLowerCase();
-        for (const el of library.querySelectorAll('[data-note] strong,[data-note] span,.note-body')) {
-          const text = el.textContent;
-          const lower = text.toLowerCase();
-          let start = 0;
-          let at = lower.indexOf(needle);
-          if (at === -1) continue;
-          el.replaceChildren();
-          while (at !== -1) {
-            const mark = document.createElement('mark');
-            mark.textContent = text.slice(at,at+q.length);
-            el.append(text.slice(start,at),mark);
-            start = at+q.length;
-            at = lower.indexOf(needle,start);
-          }
-          el.append(text.slice(start));
-        }
-      }
-      if (requested && keep) library.classList.add('reading');
-      if (requested && !keep) showToast('这条成果已不在当前列表中');
-    }
-    window.clearKbQuery = () => {
-      const inp = document.getElementById('kbQuery');
-      const sel = document.getElementById('kbAttr');
-      if (inp) inp.value = '';
-      if (sel) sel.value = '';
-      loadKbList();
-      inp?.focus();
-    };
-    let kbDebounceTimer = null;
-    document.getElementById('kbQuery')?.addEventListener('input', () => {
-      clearTimeout(kbDebounceTimer);
-      kbDebounceTimer = setTimeout(loadKbList, 220);
-    });
-    document.getElementById('kbAttr')?.addEventListener('change', loadKbList);
-
-    library.addEventListener('click', (e) => {
-      const note = e.target.closest('[data-note]');
-      if (note) {
-        selectArtifact(note.dataset.note);
-        library.classList.add('reading');
-        const reader = library.querySelector('article:not([hidden])');
-        const nav = library.querySelector('nav');
-        const last = nav.querySelector('.reading-line');
-        const line = last || document.createElement('i');
-        line.className = 'reading-line';
-        if (!last) nav.append(line);
-        line.style.translate = '0 '+note.offsetTop+'px';
-        line.style.height = note.offsetHeight+'px';
-        reader.focus({preventScroll:true});
-        if (library.querySelector('nav').offsetWidth === 0) library.scrollIntoView({block:'start'});
-        return;
-      }
-      if (e.target.closest('.library-back')) {
-        library.classList.remove('reading');
-        library.querySelector('[aria-current=true]').focus();
-        return;
-      }
-      const obsBtn = e.target && e.target.closest ? e.target.closest('.obs-open-btn') : null;
-      if (obsBtn && obsBtn.dataset && obsBtn.dataset.obsRel) {
-        window.openInObsidian(obsBtn.dataset.obsRel);
-        return;
-      }
-      const fBtn = e.target && e.target.closest ? e.target.closest('.feynman-quiz-btn') : null;
-      if (fBtn && fBtn.dataset && fBtn.dataset.feynmanId) {
-        window.openFeynmanAiModal(fBtn.dataset.feynmanId, fBtn.dataset.feynmanTitle || '');
-      }
-    });
-
-    // 本地多模态识图入库交互
-    let visionImageDataUrl = '';
-    function setVisionPreview(dataUrl) {
-      visionImageDataUrl = dataUrl || '';
-      const img = document.getElementById('visionPreviewImg');
-      const hint = document.getElementById('visionDropHint');
-      if (visionImageDataUrl) {
-        img.src = visionImageDataUrl;
-        img.style.display = 'block';
-        hint.textContent = '图片已就绪（可重新粘贴或点击更换）';
-      } else {
-        img.style.display = 'none';
-        hint.textContent = '点击选择图片 / 拖拽至此 / 直接 Ctrl+V 粘贴截图';
-      }
-    }
-    function readImageFileToVision(file) {
-      if (!file || !file.type || !file.type.startsWith('image/')) return;
-      const fr = new FileReader();
-      fr.onload = () => setVisionPreview(String(fr.result || ''));
-      fr.readAsDataURL(file);
-    }
-    document.getElementById('visionFileInput').onchange = (e) => {
-      if (e.target && e.target.files && e.target.files[0]) readImageFileToVision(e.target.files[0]);
-    };
-    const vDrop = document.getElementById('visionDropZone');
-    vDrop.ondragover = (e) => { e.preventDefault(); };
-    vDrop.ondrop = (e) => {
-      e.preventDefault();
-      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) readImageFileToVision(e.dataTransfer.files[0]);
-    };
-    window.addEventListener('paste', (e) => {
-      const dlg = document.getElementById('visionNoteDlg');
-      if (!dlg || !dlg.open) return;
-      const items = (e.clipboardData && e.clipboardData.items) || [];
-      for (const it of items) {
-        if (it.type && it.type.startsWith('image/')) {
-          readImageFileToVision(it.getAsFile());
-          break;
-        }
-      }
-    });
-    window.openVisionNoteModal = () => {
-      setVisionPreview('');
-      document.getElementById('visionHintInput').value = '';
-      const st = document.getElementById('visionStatusBox');
-      st.style.display = 'none';
-      st.textContent = '';
-      document.getElementById('visionNoteDlg').showModal();
-    };
-    window.submitVisionNote = async () => {
-      if (!visionImageDataUrl) { showToast('请先粘贴截图或选择一张照片'); return; }
-      const btn = document.getElementById('visionSubmitBtn');
-      const st = document.getElementById('visionStatusBox');
-      btn.disabled = true;
-      st.style.display = 'block';
-      st.textContent = '本地 STRATA 多模态模型正在识图并整理 Markdown…';
-      const r = await api('/api/ai/vision-note', {
-        method: 'POST',
-        body: JSON.stringify({
-          imageDataUrl: visionImageDataUrl,
-          hint: document.getElementById('visionHintInput').value.trim(),
-          folder: document.getElementById('visionFolderInput').value.trim() || '视觉摘录',
-        }),
-      });
-      btn.disabled = false;
-      if (r && r.ok && r.note) {
-        st.textContent = `✓ 已提炼「${r.note.title}」并写入 Obsidian（${(r.written && r.written.relPath) || '知识库'}）\n摘要：${r.note.summary}\n自动生成考题：${r.note.quizQuestion}`;
-        showToast(`📷 识图沉淀成功：「${r.note.title}」(+30 EXP · +10 分)`);
-        await loadKbList();
-        await refresh();
-      } else {
-        st.textContent = `识图失败：${(r && r.error) || '请确认本地 STRATA 服务已启动'}`;
-      }
-    };
-
-    // 本地 AI 费曼考官交互
-    let activeFeynmanId = '';
-    let activeFeynmanQuestion = '';
-    async function loadFeynmanQuiz(force = false) {
-      const qBox = document.getElementById('feynmanAiQuestion');
-      const gBox = document.getElementById('feynmanAiGradeBox');
-      gBox.style.display = 'none';
-      qBox.textContent = '正在用本地 STRATA 生成主动回忆考题…';
-      const r = await api('/api/ai/feynman/quiz', {
-        method: 'POST',
-        body: JSON.stringify({ artifactId: activeFeynmanId, force }),
-      });
-      if (r && r.ok) {
-        activeFeynmanQuestion = r.question || '';
-        qBox.innerHTML = `<div><strong>考题：</strong>${esc(r.question)}</div>${r.cached ? '<div class="muted" style="font-size:11px; margin-top:4px;">已复用缓存考题（点「换一题」可重新出题）</div>' : ''}`;
-      } else {
-        qBox.textContent = (r && r.error) || '出题失败，请确认本地 STRATA 已启动';
-      }
-    }
-    window.openFeynmanAiModal = async (artifactId, title) => {
-      activeFeynmanId = artifactId;
-      activeFeynmanQuestion = '';
-      document.getElementById('feynmanAiTitle').textContent = `🧠 AI 费曼考官 · ${title || '知识抽考'}`;
-      document.getElementById('feynmanAiAnswer').value = '';
-      document.getElementById('feynmanAiDlg').showModal();
-      await loadFeynmanQuiz(false);
-    };
-    window.regenFeynmanQuiz = () => loadFeynmanQuiz(true);
-    window.submitFeynmanGrade = async () => {
-      const ans = document.getElementById('feynmanAiAnswer').value.trim();
-      if (ans.length < 4) { showToast('请至少写一句自己的理解'); return; }
-      const btn = document.getElementById('feynmanGradeBtn');
-      const gBox = document.getElementById('feynmanAiGradeBox');
-      btn.disabled = true;
-      gBox.style.display = 'block';
-      gBox.textContent = '本地 STRATA 正在对照原笔记语义批改…';
-      const r = await api('/api/ai/feynman/grade', {
-        method: 'POST',
-        body: JSON.stringify({ artifactId: activeFeynmanId, question: activeFeynmanQuestion, answer: ans }),
-      });
-      btn.disabled = false;
-      if (r && r.ok && r.grade) {
-        const g = r.grade;
-        const cov = (g.covered && g.covered.length) ? `<div>✓ 命中要点：${esc(g.covered.join('、'))}</div>` : '';
-        const mis = (g.missing && g.missing.length) ? `<div style="color:var(--warn);">⚠ 遗漏要点：${esc(g.missing.join('、'))}</div>` : '';
-        gBox.innerHTML = `
-          <div><strong>${g.passed ? '✓ 判定通过' : '✗ 需再巩固'} · 得分 ${g.score}/100</strong></div>
-          <div>${esc(g.feedback)}</div>
-          ${cov}${mis}
-          <div class="muted" style="font-size:11.5px; margin-top:4px;">已同步更新 FSRS-4.5 遗忘曲线稳定度</div>
-        `;
-        await loadKbList();
-        await refresh();
-      } else {
-        gBox.textContent = (r && r.error) || '批改失败';
-      }
-    };
+    // Knowledge Base, Obsidian, Vision-Note & AI Feynman Examiner live in aurora-kb.mjs
 
     // Aurora Copilot (unified across all Aurora views)
     let copilotPending = false;
@@ -3591,18 +3118,18 @@
           window.switchView?.('kb');
           const kbQ = document.getElementById('kbQuery');
           if (kbQ) kbQ.value = String(effect.query || '');
-          if (typeof loadKbList === 'function') await loadKbList();
+          await window.loadKbList?.();
           return;
         }
         if (effect.type === 'feynman_quiz') {
           window.switchView?.('kb');
           const kbQ = document.getElementById('kbQuery');
           if (kbQ) kbQ.value = String(effect.topic || '');
-          if (typeof loadKbList === 'function') await loadKbList();
+          await window.loadKbList?.();
           let quizBtn = document.querySelector('#kbList .feynman-quiz-btn');
           if (!quizBtn && kbQ && kbQ.value) {
             kbQ.value = '';
-            if (typeof loadKbList === 'function') await loadKbList();
+            await window.loadKbList?.();
             quizBtn = document.querySelector('#kbList .feynman-quiz-btn');
           }
           if (quizBtn) quizBtn.click();
@@ -3760,154 +3287,7 @@
       }
     }
 
-    (function initVoiceLink() {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      const hasMediaRec = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
-      const home = deskEl('Mic');
-      if ((!SR && !hasMediaRec) || !home) return;
-      home.hidden = false;
-      const input = deskEl('Input');
-      const hint = input.placeholder;
-      let recorder, stream, speech, audio, meter, samples, recordingClock;
-      let busy = false;
-      const reset = () => {
-        stream?.getTracks().forEach(track => track.stop());
-        if (audio) void audio.close();
-        stream = recorder = speech = audio = meter = null;
-        busy = false;
-        home.title = '语音输入';
-        home.setAttribute('aria-pressed', 'false');
-        input.readOnly = false;
-        updateSend();
-        clearInterval(recordingClock);
-        document.getElementById('voiceTime').hidden = true;
-        input.placeholder = hint;
-        desk.dataset.voice = '';
-        desk.style.removeProperty('--voice-scale');
-        if (typeof window.syncOrbState === 'function') window.syncOrbState();
-      };
-      function fail(message) {
-        reset();
-        orbError();
-        showToast(message);
-      }
-      async function transcribe(blob) {
-        const audioBase64 = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(blob);
-        });
-        const r = await api('/api/ai/transcribe', {
-          method: 'POST',
-          body: JSON.stringify({ audioBase64, mimeType: blob.type, filename: 'copilot.webm', language: 'zh' }),
-        });
-        if (!r.ok) throw Error(r.error || r.msg || '转写失败');
-        return r.text;
-      }
-      function listen() {
-        home.title = '再次点击结束录音';
-        home.setAttribute('aria-pressed', 'true');
-        desk.dataset.voice = 'listening';
-        if (typeof window.syncOrbState === 'function') window.syncOrbState();
-        updateSend();
-        const clock = document.getElementById('voiceTime');
-        clock.hidden = false;
-        const started = Date.now();
-        const tick = () => { clock.textContent = fmtClock((Date.now() - started) / 1000); };
-        tick();
-        recordingClock = setInterval(tick, 1000);
-        input.placeholder = '正在聆听 · 再点麦克风结束';
-      }
-      function levels() {
-        if (!meter || desk.dataset.voice !== 'listening') return;
-        meter.getByteTimeDomainData(samples);
-        const peak = samples.reduce((max, v) => Math.max(max, Math.abs(v - 128)), 0);
-        desk.style.setProperty('--voice-scale', String(1 + peak / 720));
-        desk.style.setProperty('--voice-height', String(.35 + peak / 90));
-        requestAnimationFrame(levels);
-      }
-      async function voice() {
-        if (busy) {
-          if (recorder?.state === 'recording') recorder.stop();
-          else if (speech) speech.stop();
-          return;
-        }
-        busy = true;
-        const draft = input.value;
-        input.readOnly = true;
-        function accept(text) {
-          input.value = draft + text;
-          input.scrollLeft = input.scrollWidth;
-        }
-        if (hasMediaRec) {
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-            recorder = new MediaRecorder(stream, { mimeType });
-            const chunks = [];
-            let preview;
-            recorder.ondataavailable = ev => {
-              if (!ev.data.size) return;
-              chunks.push(ev.data);
-              if (recorder.state === 'recording' && !preview && chunks.length <= 10) {
-                preview = transcribe(new Blob(chunks, { type: mimeType })).then(text => {
-                  if (text && recorder.state === 'recording') accept(text);
-                }, err => { home.title = '预览失败，结束后重试 · ' + err.message; })
-                  .finally(() => { preview = null; });
-              }
-            };
-            recorder.onstop = async () => {
-              stream.getTracks().forEach(track => track.stop());
-              clearInterval(recordingClock);
-              desk.dataset.voice = 'thinking';
-              if (typeof window.syncOrbState === 'function') window.syncOrbState();
-              home.title = input.placeholder = '正在转写…';
-              try {
-                await preview;
-                const text = await transcribe(new Blob(chunks, { type: mimeType }));
-                if (!text) throw Error('未识别到语音');
-                accept(text);
-                reset();
-              } catch (err) { fail(err.message); }
-            };
-            if (window.AudioContext && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-              audio = new window.AudioContext();
-              meter = audio.createAnalyser();
-              meter.fftSize = 256;
-              samples = new Uint8Array(meter.fftSize);
-              audio.createMediaStreamSource(stream).connect(meter);
-            }
-            recorder.start(4000);
-            listen();
-            levels();
-            return;
-          } catch (err) {
-            if (!SR) return fail(err.message);
-            console.warn('[host3] MediaRecorder:', err);
-            reset();
-            busy = true;
-          }
-        }
-        try {
-          speech = new SR();
-          speech.lang = 'zh-CN';
-          speech.interimResults = true;
-          speech.onresult = e => accept(e.results[0][0].transcript);
-          speech.onerror = e => { orbError(); showToast('语音识别失败 · ' + e.error); };
-          speech.onend = reset;
-          speech.start();
-          listen();
-        } catch (err) { fail(err.message); }
-      }
-      let acknowledged = false;
-      home.onclick = () => {
-        if (busy || acknowledged) return voice();
-        panel('语音输入', [hasMediaRec ? '录音将发往已配置的语音服务。前 40 秒分段预览，结束后完整转写。' : '将使用浏览器语音服务，可能联网。', '再次点击麦克风结束。文字会添加到草稿，确认后再发送。'], {
-          开始录音: () => { acknowledged = true; voice(); },
-        });
-      };
-    })();
+    // Voice input link lives in aurora-voice.mjs
 
     // Share Card PNG, Breathing Reset & Weekly Review live in aurora-wellness.mjs
 
@@ -4162,43 +3542,7 @@
       showToast(`已同步最新年鉴并打开目录：${r.filename}`);
     };
 
-    const graph = document.getElementById('kgWrap');
-    function highlightEdges(e) {
-      const active = e.target.closest('[data-node]')?.dataset.node;
-      const svg = graph.querySelector('.kg-svg');
-      if (svg) svg.classList.toggle('has-focus', Boolean(active));
-      const linked = new Set(active ? [active] : []);
-      for (const edge of graph.querySelectorAll('.sg-kg-edge')) {
-        const hit = Boolean(active && (edge.dataset.source === active || edge.dataset.target === active));
-        edge.classList.toggle('related', hit);
-        if (hit) {
-          linked.add(edge.dataset.source);
-          linked.add(edge.dataset.target);
-        }
-      }
-      for (const node of graph.querySelectorAll('.sg-kg-node')) {
-        node.classList.toggle('active-node', Boolean(active && node.dataset.node === active));
-        node.classList.toggle('related-node', Boolean(active && linked.has(node.dataset.node)));
-      }
-    }
-    graph.onpointerover = graph.onfocusin = highlightEdges;
-    graph.onpointerleave = () => highlightEdges({target:graph});
-    graph.onfocusout = graph.onpointerleave;
-    graph.onkeydown = e => {
-      if (e.target.dataset.node && ['Enter',' '].includes(e.key)) {
-        e.preventDefault();
-        window.filterKbByConcept(e.target.dataset.a0);
-      }
-    };
-    window.filterKbByConcept = (concept) => {
-      const inp = document.getElementById('kbQuery');
-      if (inp) {
-        inp.value = concept || '';
-        document.querySelector('.knowledge-map').open = false;
-        inp.focus();
-        loadKbList();
-      }
-    };
+    // Knowledge Constellation Graph interaction lives in aurora-kb.mjs
 
     // 可选系统语音播报（Web Speech Synthesis API，默认关闭，开启后在突破/高优先级脉冲时轻声播报）
     window.speakSystem = (text) => {
@@ -4403,18 +3747,26 @@
       }
     });
 
+    window.addEventListener('pagehide', () => toggleFocusNoise(true), { once: true });
+
     // Expose clean read-only core bridge for modular Aurora ES modules
     window.__sgCore = Object.freeze({
       api,
       esc,
       fmtTime,
+      fmtClock,
       motion,
       motionPaused,
       showToast,
       playSystemChime,
       panel,
       refresh,
-      loadObsidianStatus,
+      orbError,
+      updateSend,
+      toggleFocusNoise,
+      openProfileDlg,
+      deskEl,
+      loadObsidianStatus: () => window.loadObsidianStatus?.(),
       getState: () => STATE,
       isFocusing: () => Boolean(runningSession),
     });

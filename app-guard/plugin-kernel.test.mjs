@@ -14,6 +14,10 @@ import { createLocalAiRuntime } from './local-ai-runtime.mjs';
 import { createWinProbe } from './guard-probe-win.mjs';
 import { createExtMcpInstaller } from './guard-ext-mcp.mjs';
 import { createLegacySystem } from './guard-legacy-system.mjs';
+import { createDevAuth, hashPasswordSalted, verifyPasswordHash } from './guard-dev-auth.mjs';
+import { createAgentJobQueue, validateAgentTaskItems } from './guard-agent-jobs.mjs';
+import { createAutopilotLoop } from './guard-autopilot-loop.mjs';
+import { createPageEngine, maskKey } from './guard-page-engine.mjs';
 import { BACKUP_WHITELIST } from './backup-diagnostics.mjs';
 import { handleSystemRoutes, buildModuleHealthList } from './routes-system.mjs';
 import { handleGrowthRoutes } from './routes-growth.mjs';
@@ -461,6 +465,24 @@ test('extracted modules & backup whitelist: fail-fast constructor contracts', ()
 
   assert.throws(() => createLegacySystem(null), /dependencies object/);
   assert.throws(() => createLegacySystem({}), /function dependency/);
+
+  assert.throws(() => createDevAuth(null), /dependencies object/);
+  assert.throws(() => createDevAuth({}), /function dependency/);
+  const hashed = hashPasswordSalted('secret123');
+  assert.equal(verifyPasswordHash('secret123', hashed), true);
+  assert.equal(verifyPasswordHash('wrong', hashed), false);
+
+  assert.throws(() => createAgentJobQueue(null), /dependencies object/);
+  assert.throws(() => createAgentJobQueue({ dataDir: '' }), /non-empty dataDir/);
+  assert.throws(() => validateAgentTaskItems([{ text: '', est: 10 }], 1, 30), /不能为空/);
+
+  assert.throws(() => createAutopilotLoop(null), /dependencies object/);
+  assert.throws(() => createAutopilotLoop({ dataDir: '' }), /non-empty dataDir/);
+
+  assert.throws(() => createPageEngine(null), /dependencies object/);
+  assert.throws(() => createPageEngine({ pageStatePath: '', cfgPath: 'a' }), /non-empty pageStatePath/);
+  assert.equal(maskKey('sk-1234567890abcdef'), 'sk-1••••cdef');
+  assert.equal(maskKey('${OPENAI_API_KEY}'), '${OPENAI_API_KEY}');
 
   // Verify extMcpInstaller returns expected targets and status structure
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-ext-check-'));
