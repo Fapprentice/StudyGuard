@@ -1,7 +1,20 @@
+import { validInterval } from './daily-activity.mjs';
 import { launchDetachedProcess } from './process-launch.mjs';
 import { buildDiagnosticBundle, exportBackupArchive, restoreBackupArchive } from './backup-diagnostics.mjs';
 import { SYSTEM_TEMPLATES } from './growth-templates.mjs';
 import { sendJson } from './http-utils.mjs';
+
+const DISABLED_OBSIDIAN_STATUS = Object.freeze({
+  ok: true,
+  enabled: false,
+  pluginDisabled: true,
+  vaultPath: '',
+  vaultName: '',
+  watching: false,
+  lastSyncAt: '',
+  lastError: '',
+  stats: { totalLinked: 0 },
+});
 
 function isoOrEmpty(v) {
   if (typeof v === 'number' && Number.isFinite(v) && v > 0) return new Date(v).toISOString();
@@ -91,32 +104,38 @@ export function buildModuleHealthList({
   // 4) 智能手表体征
   const watchNode = nodeOf('watch');
   const vital = wSt.hostVitalState || {};
+  const watchPluginDisabled = Boolean(wSt.pluginDisabled);
   const watchCapturedAt = isoOrEmpty(wSt.latest && wSt.latest.capturedAt);
-  const watchErr = String(wSt.lastError || watchNode.lastError || '');
-  const watchStale = vital.code === 'unavailable';
+  const watchErr = watchPluginDisabled ? '' : String(wSt.lastError || watchNode.lastError || '');
+  const watchStale = !watchPluginDisabled && vital.code === 'unavailable';
   const watchMod = {
     id: 'watch',
     name: '智能手表体征',
-    status: watchErr ? 'error' : (!watchCapturedAt || watchStale ? 'warn' : 'ok'),
-    lastSuccessAt: watchCapturedAt,
-    lastErrorAt: isoOrEmpty(watchNode.lastErrorAt),
-    errorReason: watchErr || (watchStale ? (vital.reason || '体征数据已过期或未接入') : ''),
-    detail: `${vital.label || '未接入体征'} · 快照 ${Number(wSt.count || 0)} 条`,
+    status: watchPluginDisabled ? 'idle' : (watchErr ? 'error' : (!watchCapturedAt || watchStale ? 'warn' : 'ok')),
+    lastSuccessAt: watchPluginDisabled ? '' : watchCapturedAt,
+    lastErrorAt: watchPluginDisabled ? '' : isoOrEmpty(watchNode.lastErrorAt),
+    errorReason: watchPluginDisabled ? '' : (watchErr || (watchStale ? (vital.reason || '体征数据已过期或未接入') : '')),
+    detail: watchPluginDisabled
+      ? '手表同步插件已关闭'
+      : `${vital.label || '未接入体征'} · 快照 ${Number(wSt.count || 0)} 条`,
   };
 
   // 5) Obsidian 双向库
   const obNode = nodeOf('obsidian');
-  const obErr = String(ob.lastError || obNode.lastError || '');
+  const obPluginDisabled = Boolean(ob.pluginDisabled);
+  const obErr = obPluginDisabled ? '' : String(ob.lastError || obNode.lastError || '');
   const obMod = {
     id: 'obsidian',
     name: 'Obsidian 双向库',
-    status: obErr ? 'error' : (ob.vaultPath && isoOrEmpty(ob.lastSyncAt) ? 'ok' : 'idle'),
-    lastSuccessAt: isoOrEmpty(ob.lastSyncAt),
-    lastErrorAt: isoOrEmpty(obNode.lastErrorAt),
+    status: obPluginDisabled ? 'idle' : (obErr ? 'error' : (ob.vaultPath && isoOrEmpty(ob.lastSyncAt) ? 'ok' : 'idle')),
+    lastSuccessAt: obPluginDisabled ? '' : isoOrEmpty(ob.lastSyncAt),
+    lastErrorAt: obPluginDisabled ? '' : isoOrEmpty(obNode.lastErrorAt),
     errorReason: obErr,
-    detail: ob.vaultPath
-      ? `${ob.vaultName || '已绑定'} · 关联 ${Number((ob.stats && ob.stats.totalLinked) || ob.linkedCount || ob.totalLinked || 0)} 篇`
-      : '未绑定 Obsidian 仓库',
+    detail: obPluginDisabled
+      ? 'Obsidian 同步插件已关闭'
+      : (ob.vaultPath
+        ? `${ob.vaultName || '已绑定'} · 关联 ${Number((ob.stats && ob.stats.totalLinked) || ob.linkedCount || ob.totalLinked || 0)} 篇`
+        : '未绑定 Obsidian 仓库'),
   };
 
   // 6) 长期记忆、间隔复习与习惯协议
@@ -153,7 +172,7 @@ export function buildModuleHealthList({
 
 export async function handleSystemRoutes(req, res, {
   url, port, cors, originOk, tokenOk, readBody, detectBestLanIp, emitSystemPulse,
-  AGENT, SENSOR_BUS, OBSIDIAN, HEALTH, QUOTA2, VALIDT = null, MEMORY_STORE = null,
+  AGENT, SENSOR_BUS, OBSIDIAN, HEALTH, QUOTA2, VALIDT = null, ACTIVITY, runtimeId, activityBuildId, sampleGapMs, probeLocalAi, MEMORY_STORE = null,
   WATCH, SECRET_STORE, GROWTH, readPageDb = null, dataDir, onAfterRestore = null,
   spawnProcess, platform = process.platform,
 }) {
@@ -169,8 +188,8 @@ export async function handleSystemRoutes(req, res, {
     const bundle = buildDiagnosticBundle({
       healthSnapshot: HEALTH.snapshot(),
       quotaSummary: QUOTA2.summary(),
-      watchStatus: WATCH.status(),
-      obsidianStatus: OBSIDIAN.status(),
+      watchStatus: WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {},
+      obsidianStatus: OBSIDIAN && typeof OBSIDIAN.status === 'function' ? OBSIDIAN.status() : DISABLED_OBSIDIAN_STATUS,
       sensorMesh: SENSOR_BUS.listDevices(),
       secretStoreMode: SECRET_STORE ? SECRET_STORE.getMode() : 'plaintext',
       profile: GROWTH && typeof GROWTH.getProfile === 'function' ? GROWTH.getProfile() : null,
@@ -247,11 +266,18 @@ export async function handleSystemRoutes(req, res, {
     return sendJson(res, 400, r, cors);
   }
 
+  if (url === '/api/system/core-plan' && req.method === 'POST') {
+    if (!originOk(req, port)) return sendJson(res, 403, {ok:false, error:'仅限本机'}, cors);
+    const body = await readBody(req);
+    const result = ACTIVITY.lockPlan(body?.ids, GROWTH.loadQuests().main);
+    return sendJson(res, result.ok ? 200 : 400, result, cors);
+  }
+
   if (url === '/api/system/health' && req.method === 'GET') {
     const base = HEALTH.snapshot();
     const qSum = QUOTA2.summary() || {};
-    const wSt = WATCH.status() || {};
-    const ob = OBSIDIAN.status() || {};
+    const wSt = (WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {}) || {};
+    const ob = (OBSIDIAN && typeof OBSIDIAN.status === 'function' ? OBSIDIAN.status() : DISABLED_OBSIDIAN_STATUS) || DISABLED_OBSIDIAN_STATUS;
     const mesh = SENSOR_BUS.listDevices() || {};
     const modules = buildModuleHealthList({
       healthSnapshot: base,
@@ -264,9 +290,50 @@ export async function handleSystemRoutes(req, res, {
       quests: GROWTH && typeof GROWTH.loadQuests === 'function' ? GROWTH.loadQuests() : null,
       memoryList: MEMORY_STORE && typeof MEMORY_STORE.listMemories === 'function' ? MEMORY_STORE.listMemories() : null,
     });
+    const activity = ACTIVITY ? ACTIVITY.recent(14) : [];
+    if (activity.length) {
+      const today = activity[0];
+      const matches = runtimeId === activityBuildId();
+      const phone = mesh.devices.find(d => d.deviceType === 'phone');
+      const fresh = today.lastPcAt && today.lastPcAt <= Date.now() && Date.now() - today.lastPcAt <= sampleGapMs;
+      const seconds = n => n == null ? '未知' : Math.round(n) + ' 秒';
+      const covered = today.pcDayCoverage == null ? '无采样' : (today.pcDayCoverage * 100).toFixed(1) + '%';
+      modules.push({
+        id:'activity', name:'今日采样 · PC', status:fresh && today.validSec != null ? 'ok' : 'warn',
+        lastSuccessAt:isoOrEmpty(today.lastPcAt),
+        detail: `${fresh ? '采样中' : '采样缺失或过期'} · 自零点覆盖 ${covered} · 有效学习 ${seconds(today.validSec)} · 前台娱乐 ${seconds(today.pcSec)} · 仅统计已观测时段`,
+      }, {
+        id:'phone', name:'手机用量与跨端去重', status:phone?.status === 'online' && today.mobileSec != null ? 'ok' : 'idle',
+        lastSuccessAt:isoOrEmpty(phone?.lastSeenAt),
+        detail: today.mobileSec == null ? '没有今日手机娱乐区间，无法合算 · 右侧为设备心跳'
+          : `今日手机 ${seconds(today.mobileSec)} · 已观测设备合并 ${seconds(today.entertainSec)} · 右侧为设备心跳`,
+      }, {
+        id:'daily_results', name:'今日核心任务与成果', status:today.planned ? 'ok' : 'idle',
+        detail: (today.planned ? '达标 ' + (today.completed ?? '待采样') + ' / ' + today.planned : '未锁定核心任务')
+          + ' · 会话内有效专注 ' + seconds(today.focusSec) + ' · 已核验产出 ' + (today.verifiedOutputs ?? '未知')
+          + ' · 自动记录 ' + (today.autoArtifacts ?? '未知') + ' · 应急放行 ' + (today.releaseCount ?? '未知'),
+      }, {
+        id:'runtime', name:'运行版本', status:matches ? 'ok' : 'warn',
+        detail:'采集与统计模块 ' + runtimeId + (matches ? ' · 与启动目录一致' : ' · 磁盘版本有更新，请重启'),
+      });
+      const ledger = modules.find(m => m.id === 'quota_ledger');
+      const balanced = qSum.usedSec === qSum.usedPcSec + qSum.usedMobileSec && qSum.usedPcSec >= 0
+        && qSum.usedMobileSec >= 0 && qSum.remainSec === Math.max(0, qSum.totalSec - qSum.usedSec);
+      if (!balanced || qSum.lastWriteError) {
+        ledger.status = 'error';
+        ledger.errorReason = qSum.lastWriteError || '额度分项与余额不一致';
+      } else ledger.detail += ' · 分项与余额相符';
+      if (probeLocalAi && originOk(req, port)) {
+        const ai = await probeLocalAi();
+        const ready = ai?.reachable && ai.loadedModels.includes(ai.configuredModel);
+        modules.push({id:'local_ai', name:'本地 AI 模型', status:ready ? 'ok' : ai ? 'warn' : 'idle',
+          lastSuccessAt:ready ? new Date().toISOString() : '',
+          detail: !ai ? '未启用本地模型' : ready ? '服务可达，模型已列出' : ai.reachable ? '服务可达，未找到配置模型' : '服务不可达'});
+      }
+    }
     return sendJson(res, 200, {
       ...base,
-      modules,
+      modules, activity, runtimeId,
       security: {
         secretStoreMode: SECRET_STORE ? SECRET_STORE.getMode() : 'plaintext',
         lanZeroTrust: true,
@@ -350,7 +417,7 @@ export async function handleSystemRoutes(req, res, {
       lanUrl: `http://${lanIp}:${port}`,
       ingestUrl: `http://${lanIp}:${port}/api/devices/ingest`,
       token: AGENT.lanToken,
-    }, cors);
+    }, { ...cors, 'Cache-Control': 'no-store' });
   }
 
   if (url === '/api/devices/mesh' && req.method === 'GET') {
@@ -363,7 +430,13 @@ export async function handleSystemRoutes(req, res, {
       return sendJson(res, 403, { ok: false, msg: '需要本机来源或 Bearer Token（见 agent.json）' }, cors);
     }
     const body = await readBody(req);
+    const interval = body?.entertainmentInterval;
+    if (interval !== undefined && (!ACTIVITY || body.deviceType !== 'phone'
+        || !validInterval(interval?.startMs, interval?.endMs, Date.now()))) {
+      return sendJson(res, 400, {ok:false, error:'invalid phone entertainmentInterval'}, cors);
+    }
     const r = SENSOR_BUS.ingest(body || {});
+    if (r.ok && interval) ACTIVITY.mobile(interval.startMs, interval.endMs);
     if (r.ok) {
       HEALTH.recordOk('sensorBus', `设备 ${r.device ? r.device.deviceName : 'unknown'} 上报成功`, '通用感知总线');
       if (r.autoRegistered && r.device) {

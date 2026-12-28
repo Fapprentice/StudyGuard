@@ -466,3 +466,26 @@ test('queue overflow preserves leased commands', t => {
   db.exec("UPDATE command_status SET delivered_at='2000-01-01' WHERE id='0'");
   assert.equal(pull()[0].id, '0');
 });
+
+test('relay: rejects null/array JSON payloads on command and receipt routes with 400 (not 500)', async () => {
+  const app = await boot();
+  try {
+    const nullBody = Buffer.from('null');
+    const rCmd = await fetch(`${app.base}/v1/command`, {
+      method: 'POST',
+      headers: { ...sign({ token: DEVICE_TOKEN, device: DEVICE, body: nullBody }), 'Content-Type': 'application/json' },
+      body: nullBody,
+    });
+    assert.equal(rCmd.status, 400);
+
+    const arrBody = Buffer.from('[]');
+    const rReceipt = await fetch(`${app.base}/v1/command/cmd_1/receipt`, {
+      method: 'POST',
+      headers: { ...sign({ token: PC_TOKEN, device: 'pc', body: arrBody }), 'Content-Type': 'application/json' },
+      body: arrBody,
+    });
+    assert.equal(rReceipt.status, 400);
+  } finally {
+    await app.close();
+  }
+});

@@ -418,10 +418,15 @@ test('guard.mjs 3.0 HTTP API integration (dashboard, selfcheck, markdown, copilo
     else process.env.STUDYGUARD_EXTENSION_ID = oldExtId;
     if (oldExtOrigin === undefined) delete process.env.STUDYGUARD_EXTENSION_ORIGIN;
     else process.env.STUDYGUARD_EXTENSION_ORIGIN = oldExtOrigin;
+    const exited = new Promise((resolve) => {
+      if (proc.exitCode !== null || proc.killed) return resolve();
+      proc.once('exit', resolve);
+      setTimeout(resolve, 2000).unref();
+    });
     try { proc.kill('SIGKILL'); } catch (error) {
       if (error.code !== 'ESRCH') throw error;
     }
-    await new Promise((r) => setTimeout(r, 250));
-    rmSync(dataDir, { recursive: true, force: true });
+    await exited;
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
   }
 });

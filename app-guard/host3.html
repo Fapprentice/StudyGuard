@@ -66,10 +66,11 @@
 
     <aside popover id="deskSettings" aria-label="系统设置">
       <h2>系统设置</h2>
-      <button type="button" data-click="openLocalAiHub">本地 AI 运行时</button>
-      <button type="button" data-click="openCloudHub">云端 AI 设置</button>
-      <button type="button" data-click="openCliAgentsHub">本机 CLI Agent</button>
-      <button type="button" data-click="openFeynmanUnlock">费曼换娱乐</button>
+      <button type="button" data-click="openLocalAiHub" data-plugin-slot="ai-engine">本地 AI 运行时</button>
+      <button type="button" data-click="openCloudHub" data-plugin-slot="ai-engine">云端 AI 设置</button>
+      <button type="button" data-click="openCliAgentsHub" data-plugin-slot="ai-engine">本机 CLI Agent</button>
+      <button type="button" data-click="openPluginsHub">能力插件管理</button>
+      <button type="button" data-click="openFeynmanUnlock" data-plugin-slot="ai-engine">费曼换娱乐</button>
       <button type="button" data-click="openLedgerModal">时间钱包与额度</button>
       <button type="button" data-click="togglePauseQuota" id="settingsPauseBtn">暂停 / 恢复计费</button>
       <button type="button" data-click="openDevices" data-a0="apps">应用白名单与手表</button>
@@ -190,6 +191,16 @@
                 </div>
               </div>
               <div id="mainList"></div>
+              <button type="button" class="ghost" id="planToday">锁定今日核心任务</button>
+              <dialog id="corePlanDlg">
+                <h3>选择今日核心任务</h3>
+                <p>选 1 至 3 项。确认后当天不能更改，只有之后提交的已核验产出或通过的费曼验证才算达标。</p>
+                <div id="corePlanChoices"></div>
+                <div class="row" style="margin-top:12px">
+                  <button type="button" class="ghost" data-click="__closeDialog" data-a0="corePlanDlg">取消</button>
+                  <button type="button" class="primary" id="lockCorePlan">确认锁定</button>
+                </div>
+              </dialog>
             </div>
 
             <div class="card">
@@ -486,10 +497,11 @@
       <button type="button" class="ghost" data-click="__closeDialog" data-a0="aiHubDlg" aria-label="关闭">×</button>
     </div>
     <div id="aiHubTabs" class="growth-links" style="margin-bottom:14px;">
-      <button type="button" data-hub-tab="localai" aria-pressed="true">本地 AI</button>
-      <button type="button" data-hub-tab="cloud" aria-pressed="false">云端 AI</button>
-      <button type="button" data-hub-tab="cliagents" aria-pressed="false">本机 Agent</button>
+      <button type="button" data-hub-tab="localai" data-plugin-slot="ai-engine" aria-pressed="true">本地 AI</button>
+      <button type="button" data-hub-tab="cloud" data-plugin-slot="ai-engine" aria-pressed="false">云端 AI</button>
+      <button type="button" data-hub-tab="cliagents" data-plugin-slot="ai-engine" aria-pressed="false">本机 Agent</button>
       <button type="button" data-hub-tab="backup" aria-pressed="false">加密备份</button>
+      <button type="button" data-hub-tab="plugins" aria-pressed="false">能力插件</button>
     </div>
     <div id="aiHubBody" style="max-height:62vh;overflow:auto;"></div>
   </dialog>
@@ -960,6 +972,10 @@
 
   <script src="/assets/host3-app.js"></script>
   <script type="module" src="/assets/orb-state.mjs"></script>
+  <script type="module" src="/assets/aurora-fx.mjs"></script>
+  <script type="module" src="/assets/aurora-vision.mjs"></script>
+  <script type="module" src="/assets/aurora-devices.mjs"></script>
+  <script type="module" src="/assets/aurora-wellness.mjs"></script>
   <script type="module" src="/assets/aurora-hub.mjs"></script>
 </body>
 </html>

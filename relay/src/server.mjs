@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, upsertUsage, recordBatch, pullUsage, rememberNonce, prune, upsertQuota, getQuota, recordHealth, pullHealth, enqueueCommand, pullCommands, getCommandStatus, recordCommandReceipt } from './db.mjs';
@@ -107,17 +108,20 @@ export function createRelay({
     const now = Date.now();
     let b = rateBuckets.get(ip);
     if (!b || now - b.start >= 60_000) {
+      if (rateBuckets.size >= 2000 && !rateBuckets.has(ip)) {
+        for (const [k, v] of rateBuckets) if (now - v.start >= 60_000) rateBuckets.delete(k);
+        if (rateBuckets.size >= 2000) {
+          const oldestKey = rateBuckets.keys().next().value;
+          if (oldestKey !== undefined) rateBuckets.delete(oldestKey);
+        }
+      }
       b = { start: now, count: 0 };
       rateBuckets.set(ip, b);
-      if (rateBuckets.size > 1000) {
-        for (const [k, v] of rateBuckets) if (now - v.start >= 60_000) rateBuckets.delete(k);
-      }
     }
     b.count += 1;
     return b.count <= rateLimitPerMin;
   };
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url || '/', 'http://relay.local');
     const ip = resolveClientIp(req);
     if (!checkAuthThrottle(ip)) {
       return json(res, 429, { ok: false, error: 'auth_throttled' });
@@ -130,6 +134,12 @@ export function createRelay({
     });
 
     try {
+      let url;
+      try {
+        url = new URL(req.url || '/', 'http://relay.local');
+      } catch {
+        return json(res, 400, { ok: false, error: 'bad_url' });
+      }
       if (req.method === 'GET' && url.pathname === '/healthz') {
         return json(res, 200, { ok: true, time: new Date().toISOString() });
       }
@@ -404,7 +414,7 @@ export function createRelay({
         if (!auth.ok) return json(res, authStatus(auth.code), { ok: false, error: auth.code, msg: auth.msg });
         let body;
         try { body = JSON.parse(rawBody.toString('utf8')); } catch { return json(res, 400, { ok: false, error: 'bad_json' }); }
-        if (!['completed', 'failed'].includes(body.status) || !body.result || typeof body.result !== 'object' || Array.isArray(body.result)) {
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !['completed', 'failed'].includes(body.status) || !body.result || typeof body.result !== 'object' || Array.isArray(body.result)) {
           return json(res, 400, { ok: false, error: 'invalid_receipt' });
         }
         if (JSON.stringify(body.result).length > 4096) return json(res, 400, { ok: false, error: 'receipt_too_large' });
@@ -448,6 +458,9 @@ export function createRelay({
         }
         let body;
         try { body = JSON.parse(rawBody.toString('utf8')); } catch { return json(res, 400, { ok: false, error: 'bad_json' }); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return json(res, 400, { ok: false, error: 'bad_json' });
+        }
         const action = String(body.action || '').trim();
         if (!action || action.length > 64 || !/^[a-z0-9_:-]+$/i.test(action)) {
           return json(res, 400, { ok: false, error: 'invalid_action' });
@@ -457,7 +470,7 @@ export function createRelay({
           return json(res, 400, { ok: false, error: 'payload_too_large' });
         }
         const tsMs = Date.now();
-        const id = `cmd_${tsMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        const id = `cmd_${tsMs.toString(36)}_${randomBytes(5).toString('hex')}`;
         db.exec('BEGIN IMMEDIATE');
         try {
           if (!rememberNonce(db, device, auth.nonce, auth.timestamp)) {
@@ -535,9 +548,11 @@ export function relayFromEnv(env = process.env) {
 function start() {
   const { server, db, port, host, retentionDays, clockSkewSec } = relayFromEnv();
   let shuttingDown = false;
+  let pruneTimer = null;
   const shutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(pruneTimer);
     console.log(`StudyGuard relay received ${signal}, shutting down gracefully...`);
     server.close(() => {
       db.close();
@@ -553,8 +568,8 @@ function start() {
 
   server.listen(port, host, () => {
     console.log(`StudyGuard relay listening on http://${host}:${port}`);
-    const timer = setInterval(() => prune(db, retentionDays, clockSkewSec), 24 * 3600 * 1000);
-    timer.unref();
+    pruneTimer = setInterval(() => prune(db, retentionDays, clockSkewSec), 24 * 3600 * 1000);
+    pruneTimer.unref();
   });
   server.on('error', (e) => {
     console.error(`relay 启动失败：${e.message}`);

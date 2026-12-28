@@ -5,9 +5,17 @@ async function apiJson(url, opts = {}) {
     headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     ...opts,
   });
-  const data = await res.json();
-  if (!res.ok && data && data.ok === undefined) return { ok: false, error: data.error || data.msg || `HTTP ${res.status}` };
-  return data;
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = null; }
+  }
+  if (!res.ok) {
+    return (data && typeof data === 'object' && data.ok === false)
+      ? data
+      : { ok: false, error: (data && (data.error || data.msg)) || `HTTP ${res.status}` };
+  }
+  return data && typeof data === 'object' ? data : { ok: true };
 }
 
 function esc(s) {
@@ -125,23 +133,27 @@ function initAuroraHub() {
       hubBody.innerHTML = `<div class="muted">读取云端设置失败：${esc(err.message)}</div>`;
       return;
     }
-    const mode = st.mode || 'local';
-    const routeMode = st.routeMode || 'auto';
-    const providers = Array.isArray(st.providers) ? st.providers : [
-      { id: 'openai', label: 'OpenAI 兼容' },
-      { id: 'deepseek', label: 'DeepSeek' },
-      { id: 'anthropic', label: 'Anthropic Claude' },
-      { id: 'gemini', label: 'Google Gemini' },
-      { id: 'custom', label: '自定义端点' },
+    if (st && st.ok === false) {
+      hubBody.innerHTML = `<div class="muted">${esc(st.msg || st.error || '云端 AI 当前不可用')}</div>`;
+      return;
+    }
+    const mode = ['local', 'hybrid', 'cloud'].includes(st.mode) ? st.mode : 'local';
+    const presets = [
+      { id: 'custom', label: '自定义 OpenAI 兼容端点', baseUrl: '', model: '' },
+      { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+      { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      { id: 'gemini', label: 'Google Gemini (OpenAI 兼容)', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
     ];
+    const matchedPreset = presets.find((p) => p.baseUrl && String(st.baseUrl || '').startsWith(p.baseUrl))?.id || 'custom';
     const scopes = new Set(Array.isArray(st.scopes) ? st.scopes : ['tasks', 'notes']);
     const usage = st.usage || {};
+    const hasKey = Boolean(st.configured);
     hubBody.innerHTML = `
       <div class="aurora-hub-card">
         <div class="aurora-hub-row">
           <div>
             <strong>云端大模型副脑</strong>
-            <div class="muted" style="font-size:12px;margin-top:2px;">状态：${st.enabled ? (st.hasKey ? '已启用且已保存密钥' : '已启用但未填密钥') : '未启用'} · 今日调用 ${Number(usage.calls || 0)} 次</div>
+            <div class="muted" style="font-size:12px;margin-top:2px;">状态：${st.enabled ? (hasKey ? '已启用且已加密保存密钥' : '已启用但未配置密钥') : (hasKey ? '已保存配置（未启用）' : '未配置')} · 今日调用 ${Number(usage.requests || 0)} 次${Number(usage.tokens || 0) > 0 ? ` · ${Number(usage.tokens)} tok` : ''}</div>
           </div>
           <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
             <input type="checkbox" id="hubCloudEnabled" style="width:auto;" ${st.enabled ? 'checked' : ''} /> 启用云端
@@ -149,16 +161,16 @@ function initAuroraHub() {
         </div>
         <div class="aurora-hub-grid2">
           <div>
-            <label for="hubCloudProvider">服务商</label>
-            <select id="hubCloudProvider">
-              ${providers.map((p) => `<option value="${esc(p.id)}" ${p.id === st.provider ? 'selected' : ''}>${esc(p.label || p.id)}</option>`).join('')}
+            <label for="hubCloudPreset">常用服务商预设</label>
+            <select id="hubCloudPreset">
+              ${presets.map((p) => `<option value="${esc(p.id)}" ${p.id === matchedPreset ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
             </select>
           </div>
           <div>
             <label for="hubCloudMode">副脑模式</label>
             <select id="hubCloudMode">
               <option value="local" ${mode === 'local' ? 'selected' : ''}>仅本地</option>
-              <option value="ask" ${mode === 'ask' ? 'selected' : ''}>手动切换</option>
+              <option value="hybrid" ${mode === 'hybrid' ? 'selected' : ''}>智能混合（推荐）</option>
               <option value="cloud" ${mode === 'cloud' ? 'selected' : ''}>优先云端</option>
             </select>
           </div>
@@ -169,49 +181,64 @@ function initAuroraHub() {
             <input id="hubCloudModel" value="${esc(st.model || '')}" placeholder="如 deepseek-chat / gpt-4o-mini" />
           </div>
           <div>
-            <label for="hubCloudRoute">模块路由策略</label>
-            <select id="hubCloudRoute">
-              <option value="off" ${routeMode === 'off' ? 'selected' : ''}>仅副脑对话</option>
-              <option value="auto" ${routeMode === 'auto' ? 'selected' : ''}>自动协同（推荐）</option>
-              <option value="always" ${routeMode === 'always' ? 'selected' : ''}>全部模块优先云端</option>
-            </select>
+            <label for="hubCloudDailyLimit">每日调用上限（0 = 不限）</label>
+            <input id="hubCloudDailyLimit" type="number" min="0" max="10000" value="${Number(st.dailyLimit || 0)}" />
           </div>
         </div>
-        <label for="hubCloudBase">API 端点 URL（可选）</label>
+        <label for="hubCloudBase">API 端点 URL（必须为 HTTPS）</label>
         <input id="hubCloudBase" value="${esc(st.baseUrl || '')}" placeholder="https://api.deepseek.com/v1" />
-        <label for="hubCloudKey">API Key（本机加密存储，留空保留已存密钥）</label>
-        <input id="hubCloudKey" type="password" placeholder="${st.hasKey ? '已安全保存（输入新密钥可覆盖）' : '请输入 API Key'}" />
+        <label for="hubCloudKey">API Key（本机加密存储，留空保留当前端点的已存密钥）</label>
+        <input id="hubCloudKey" type="password" placeholder="${hasKey ? '已安全保存（输入新密钥可覆盖）' : '请输入 API Key'}" />
         <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;">
           <label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" id="hubScopeTasks" style="width:auto;" ${scopes.has('tasks') ? 'checked' : ''} /> 允许携带主线与额度状态</label>
           <label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" id="hubScopeNotes" style="width:auto;" ${scopes.has('notes') ? 'checked' : ''} /> 允许携带相关笔记摘录</label>
+          <label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" id="hubScopeMemory" style="width:auto;" ${scopes.has('memory') ? 'checked' : ''} /> 允许携带长期记忆与上下文</label>
         </div>
         <div class="aurora-hub-actions">
           <button type="button" class="primary" id="hubCloudSave">保存设置</button>
           <button type="button" class="ghost" id="hubCloudTest">测试连通</button>
-          ${st.hasKey ? '<button type="button" class="ghost" id="hubCloudClearKey">清除密钥</button>' : ''}
+          ${hasKey ? '<button type="button" class="ghost" id="hubCloudClearKey">清除密钥与配置</button>' : ''}
         </div>
       </div>
     `;
-    const collectCloud = () => {
+    const presetSel = document.getElementById('hubCloudPreset');
+    if (presetSel) {
+      presetSel.onchange = () => {
+        const picked = presets.find((p) => p.id === presetSel.value);
+        if (!picked || !picked.baseUrl) return;
+        document.getElementById('hubCloudBase').value = picked.baseUrl;
+        const modelEl = document.getElementById('hubCloudModel');
+        if (!modelEl.value.trim() && picked.model) modelEl.value = picked.model;
+      };
+    }
+    const collectCloud = (action) => {
       const nextScopes = [];
       if (document.getElementById('hubScopeTasks').checked) nextScopes.push('tasks');
       if (document.getElementById('hubScopeNotes').checked) nextScopes.push('notes');
-      const payload = {
-        action: 'save',
-        enabled: document.getElementById('hubCloudEnabled').checked,
-        provider: document.getElementById('hubCloudProvider').value,
-        mode: document.getElementById('hubCloudMode').value,
-        routeMode: document.getElementById('hubCloudRoute').value,
+      if (document.getElementById('hubScopeMemory').checked) nextScopes.push('memory');
+      const dailyLimit = Math.max(0, Math.min(10000, Math.round(Number(document.getElementById('hubCloudDailyLimit').value) || 0)));
+      return {
+        action,
+        revision: st.revision ?? null,
+        enabled: action === 'test' ? true : document.getElementById('hubCloudEnabled').checked,
         model: document.getElementById('hubCloudModel').value.trim(),
         baseUrl: document.getElementById('hubCloudBase').value.trim(),
+        apiKey: document.getElementById('hubCloudKey').value.trim(),
         scopes: nextScopes,
+        dailyLimit,
+        dailyTokenLimit: Number(st.dailyTokenLimit || 0),
       };
-      const key = document.getElementById('hubCloudKey').value.trim();
-      if (key) payload.apiKey = key;
-      return payload;
     };
     document.getElementById('hubCloudSave').onclick = async () => {
-      const r = await apiJson('/api/ai/cloud-chat', { method: 'POST', body: JSON.stringify(collectCloud()) });
+      const desiredMode = document.getElementById('hubCloudMode').value;
+      let r = await apiJson('/api/ai/cloud-chat', { method: 'POST', body: JSON.stringify(collectCloud('save')) });
+      if (r && r.ok !== false && r.enabled && desiredMode && desiredMode !== r.mode) {
+        const mr = await apiJson('/api/ai/cloud-chat', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'mode', mode: desiredMode, revision: r.revision }),
+        });
+        if (mr && mr.ok !== false) r = mr;
+      }
       toast(r.ok === false ? (r.error || '保存失败') : '云端 AI 设置已保存');
       if (r && r.ok !== false) window.dispatchEvent(new CustomEvent('sg:cloud-change', { detail: r }));
       window.refreshCloudBadge?.();
@@ -219,14 +246,20 @@ function initAuroraHub() {
     };
     document.getElementById('hubCloudTest').onclick = async () => {
       toast('正在测试云端模型连通性…', 1500);
-      const r = await apiJson('/api/ai/cloud-chat', { method: 'POST', body: JSON.stringify({ action: 'test' }) });
-      toast(r.ok === false ? (r.error || '连通测试失败') : `云端连通成功${r.ms ? `（${r.ms}ms）` : ''}`);
+      const t0 = performance.now();
+      const r = await apiJson('/api/ai/cloud-chat', { method: 'POST', body: JSON.stringify(collectCloud('test')) });
+      const ms = Math.round(performance.now() - t0);
+      toast(r.ok === false ? (r.error || '连通测试失败') : `云端连通成功（${ms}ms）`);
     };
     const clearBtn = document.getElementById('hubCloudClearKey');
     if (clearBtn) {
       clearBtn.onclick = async () => {
-        const r = await apiJson('/api/ai/cloud-chat', { method: 'POST', body: JSON.stringify({ action: 'clearKey' }) });
-        toast(r.ok === false ? (r.error || '清除失败') : '已清除云端 API Key');
+        const r = await apiJson('/api/ai/cloud-chat', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'clear', revision: st.revision ?? null }),
+        });
+        toast(r.ok === false ? (r.error || '清除失败') : '已清除云端 AI 配置与密钥');
+        if (r && r.ok !== false) window.dispatchEvent(new CustomEvent('sg:cloud-change', { detail: r }));
         window.refreshCloudBadge?.();
         await renderCloudTab();
       };
@@ -242,35 +275,55 @@ function initAuroraHub() {
       hubBody.innerHTML = `<div class="muted">读取本机 Agent 失败：${esc(err.message)}</div>`;
       return;
     }
+    if (st && st.ok === false) {
+      hubBody.innerHTML = `<div class="muted">${esc(st.msg || st.error || '本机 Agent 当前不可用')}</div>`;
+      return;
+    }
     const agents = Array.isArray(st.agents) ? st.agents : [];
-    const routeMode = st.routeMode || 'off';
-    const selectedId = st.selectedId || '';
+    const installedAgents = agents.filter((a) => a.installed);
+    const enabledSet = new Set(Array.isArray(st.enabledAgents) ? st.enabledAgents : []);
+    const routeMode = ['local', 'hybrid', 'agent'].includes(st.routeMode) ? st.routeMode : 'local';
+    const toolPolicy = ['none', 'readonly', 'full'].includes(st.toolPolicy) ? st.toolPolicy : 'none';
+    const activeAgent = st.activeAgent || '';
+    const routeLabel = { local: '仅本地', hybrid: '智能混合', agent: '优先本机 Agent' }[routeMode] || routeMode;
     hubBody.innerHTML = `
       <div class="aurora-hub-card">
         <div class="aurora-hub-row">
           <div>
             <strong>本机 CLI Agent 调度</strong>
-            <div class="muted" style="font-size:12px;margin-top:2px;">已检测到 ${agents.filter((a) => a.installed).length} 个本机 CLI Agent · 路由模式：${esc(routeMode)}</div>
+            <div class="muted" style="font-size:12px;margin-top:2px;">已检测到 ${installedAgents.length} 个本机 CLI Agent · 模式：${esc(st.enabled ? routeLabel : '未启用')}</div>
           </div>
-          <button type="button" class="ghost" id="hubAgentScan">↻ 重新扫描</button>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
+              <input type="checkbox" id="hubAgentEnabled" style="width:auto;" ${st.enabled ? 'checked' : ''} /> 启用调度
+            </label>
+            <button type="button" class="ghost" id="hubAgentScan">↻ 重新扫描</button>
+          </div>
         </div>
         <div class="aurora-hub-grid2" style="margin-top:8px;">
           <div>
-            <label for="hubAgentSelect">默认 Agent</label>
+            <label for="hubAgentSelect">当前主 Agent</label>
             <select id="hubAgentSelect">
-              <option value="">不指定</option>
-              ${agents.map((a) => `<option value="${esc(a.id)}" ${a.id === selectedId ? 'selected' : ''}>${esc(a.name)} ${a.installed ? '(已安装)' : '(未检测到)'}</option>`).join('')}
+              <option value="">自动选择首个已启用 Agent</option>
+              ${installedAgents.map((a) => `<option value="${esc(a.id)}" ${a.id === activeAgent ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
             </select>
           </div>
           <div>
-            <label for="hubAgentRoute">接入模式</label>
+            <label for="hubAgentRoute">调度模式</label>
             <select id="hubAgentRoute">
-              <option value="off" ${routeMode === 'off' ? 'selected' : ''}>关闭</option>
-              <option value="ask" ${routeMode === 'ask' ? 'selected' : ''}>仅副脑手动切换</option>
-              <option value="auto" ${routeMode === 'auto' ? 'selected' : ''}>自动协作（推荐）</option>
-              <option value="always" ${routeMode === 'always' ? 'selected' : ''}>优先使用本机 Agent</option>
+              <option value="local" ${routeMode === 'local' ? 'selected' : ''}>仅本地</option>
+              <option value="hybrid" ${routeMode === 'hybrid' ? 'selected' : ''}>智能混合（推荐）</option>
+              <option value="agent" ${routeMode === 'agent' ? 'selected' : ''}>优先使用本机 Agent</option>
             </select>
           </div>
+        </div>
+        <div style="margin-top:8px;">
+          <label for="hubAgentToolPolicy">工具权限策略</label>
+          <select id="hubAgentToolPolicy">
+            <option value="none" ${toolPolicy === 'none' ? 'selected' : ''}>纯推理（禁止外部工具，最安全）</option>
+            <option value="readonly" ${toolPolicy === 'readonly' ? 'selected' : ''}>只读检索与联网</option>
+            ${toolPolicy === 'full' ? '<option value="full" selected>完整工具权限（高风险）</option>' : ''}
+          </select>
         </div>
         <div class="aurora-hub-actions">
           <button type="button" class="primary" id="hubAgentSave">保存 Agent 设置</button>
@@ -281,23 +334,35 @@ function initAuroraHub() {
         ${agents.map((a) => `
           <div class="aurora-hub-card" style="padding:10px 12px;">
             <div class="aurora-hub-row">
-              <strong>${esc(a.name)}</strong>
-              <span class="pill ${a.installed ? 'ok' : ''}">${a.installed ? (a.version || '已就绪') : '未安装'}</span>
+              <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:${a.installed ? 'pointer' : 'default'};">
+                <input type="checkbox" data-cli-agent-id="${esc(a.id)}" style="width:auto;" ${enabledSet.has(a.id) ? 'checked' : ''} ${a.installed ? '' : 'disabled'} />
+                <strong>${esc(a.name)}</strong>
+              </label>
+              <span class="pill ${a.installed ? 'ok' : ''}">${a.installed ? esc(a.version || '已就绪') : '未安装'}</span>
             </div>
-            <div class="muted" style="font-size:11.5px;margin-top:4px;">${esc(a.command || a.path || '未在 PATH 中发现可执行文件')}</div>
+            <div class="muted" style="font-size:11.5px;margin-top:4px;">${esc(a.executable || '未在 PATH 中发现可执行文件')}</div>
           </div>
         `).join('') || '<div class="muted">未发现已注册的本机 CLI Agent。</div>'}
       </div>
     `;
     document.getElementById('hubAgentScan').onclick = () => void renderCliAgentsTab(true);
     document.getElementById('hubAgentSave').onclick = async () => {
+      const enabled = document.getElementById('hubAgentEnabled').checked;
+      const checkedIds = [...hubBody.querySelectorAll('[data-cli-agent-id]:checked')].map((el) => el.dataset.cliAgentId);
+      let chosenActive = document.getElementById('hubAgentSelect').value;
+      if (enabled && checkedIds.length === 0 && chosenActive) checkedIds.push(chosenActive);
+      if (chosenActive && !checkedIds.includes(chosenActive)) checkedIds.push(chosenActive);
+      if (!chosenActive && checkedIds.length) chosenActive = checkedIds[0];
       const r = await apiJson('/api/ai/cli-agents', {
         method: 'POST',
         body: JSON.stringify({
           action: 'save',
-          enabled: document.getElementById('hubAgentRoute').value !== 'off',
-          selectedId: document.getElementById('hubAgentSelect').value,
+          revision: st.revision,
+          enabled,
+          enabledAgents: checkedIds,
+          activeAgent: chosenActive,
           routeMode: document.getElementById('hubAgentRoute').value,
+          toolPolicy: document.getElementById('hubAgentToolPolicy').value,
         }),
       });
       toast(r.ok === false ? (r.error || '保存失败') : '本机 Agent 配置已保存');
@@ -306,10 +371,14 @@ function initAuroraHub() {
       await renderCliAgentsTab(false);
     };
     document.getElementById('hubAgentTest').onclick = async () => {
-      const id = document.getElementById('hubAgentSelect').value;
+      const checkedIds = [...hubBody.querySelectorAll('[data-cli-agent-id]:checked')].map((el) => el.dataset.cliAgentId);
+      const agentId = document.getElementById('hubAgentSelect').value || checkedIds[0] || installedAgents[0]?.id || '';
       toast('正在测试本机 Agent…', 1500);
-      const r = await apiJson('/api/ai/cli-agents', { method: 'POST', body: JSON.stringify({ action: 'test', id }) });
-      toast(r.ok === false ? (r.error || '测试失败') : `本机 Agent 响应正常${r.ms ? `（${r.ms}ms）` : ''}`);
+      const r = await apiJson('/api/ai/cli-agents', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'test', revision: st.revision, agentId }),
+      });
+      toast(r.ok === false ? (r.error || '测试失败') : `本机 Agent 响应正常${r.elapsedMs ? `（${r.elapsedMs}ms）` : ''}`);
     };
   }
 
@@ -365,17 +434,141 @@ function initAuroraHub() {
     };
   }
 
+  async function renderPluginsTab() {
+    hubBody.innerHTML = '<div class="muted">正在读取微内核能力插件状态…</div>';
+    let r;
+    try {
+      r = await apiJson('/api/plugins');
+    } catch (err) {
+      hubBody.innerHTML = `<div class="muted">读取插件列表失败：${esc(err.message)}</div>`;
+      return;
+    }
+    const list = Array.isArray(r.plugins) ? r.plugins : [];
+    const catLabel = { sensor: '感知', ai: 'AI 引擎', integration: '集成' };
+    hubBody.innerHTML = `
+      <div class="aurora-hub-card">
+        <strong>微内核可插拔能力</strong>
+        <div class="muted" style="font-size:12px;margin-top:3px;">关闭任意插件会立即回收对应监听/接口并自动隐藏顶栏与面板入口，核心账本与专注工作台不受影响。</div>
+      </div>
+      ${list.map((p) => {
+        const st = p.status || {};
+        const pillCls = p.enabled ? (st.state === 'warn' ? 'warn' : 'ok') : '';
+        return `
+          <div class="aurora-hub-card">
+            <div class="aurora-hub-row">
+              <div>
+                <strong>${esc(p.name)}</strong>
+                <span class="pill" style="margin-left:6px;font-size:11px;">${esc(catLabel[p.category] || p.category)}</span>
+                <span class="pill ${pillCls}" style="margin-left:4px;font-size:11px;">${esc(st.label || (p.enabled ? '已启用' : '已关闭'))}</span>
+              </div>
+              <button type="button" class="${p.enabled ? 'ghost' : 'primary'}" data-plugin-toggle="${esc(p.id)}" data-next-enabled="${p.enabled ? 'false' : 'true'}">${p.enabled ? '关闭插件' : '启用插件'}</button>
+            </div>
+            <div class="muted" style="font-size:12px;margin-top:6px;">${esc(p.description || '')}</div>
+          </div>
+        `;
+      }).join('')}
+    `;
+    for (const btn of hubBody.querySelectorAll('[data-plugin-toggle]')) {
+      btn.onclick = async () => {
+        const id = btn.dataset.pluginToggle;
+        const enabled = btn.dataset.nextEnabled === 'true';
+        btn.disabled = true;
+        try {
+          const resp = await apiJson('/api/plugins/toggle', { method: 'POST', body: JSON.stringify({ id, enabled }) });
+          if (!resp.ok) {
+            toast(resp.msg || resp.error || '切换插件失败');
+            btn.disabled = false;
+            return;
+          }
+          applyPluginCapabilities(resp.capabilities || {});
+          if (enabled && id === 'ai-engine') {
+            void window.refreshLocalAiBadge?.();
+            void window.refreshCloudBadge?.();
+          }
+          if (enabled && id === 'obsidian-sync') {
+            void window.__sgCore?.loadObsidianStatus?.();
+          }
+          toast(`插件已${enabled ? '启用' : '关闭'}`);
+          void renderPluginsTab();
+        } catch (err) {
+          toast(`切换插件失败：${err.message || err}`);
+          btn.disabled = false;
+        }
+      };
+    }
+  }
+
+  let lastCapabilities = {};
+  const AI_HUB_TABS = new Set(['localai', 'cloud', 'cliagents']);
+
+  function applyPluginCapabilities(caps = {}) {
+    lastCapabilities = { ...lastCapabilities, ...caps };
+    const setVisibleEl = (el, visible) => {
+      if (!el) return;
+      el.hidden = !visible;
+      if (!visible) el.setAttribute('data-plugin-hidden', '1');
+      else el.removeAttribute('data-plugin-hidden');
+    };
+    const setVisible = (id, visible) => setVisibleEl(document.getElementById(id), visible);
+    const setPluginSlots = (pluginId, visible) => {
+      for (const el of document.querySelectorAll(`[data-plugin-slot="${pluginId}"]`)) {
+        setVisibleEl(el, visible);
+      }
+    };
+    if (typeof caps['vision-camera'] === 'boolean') {
+      const on = caps['vision-camera'];
+      setVisible('deskVision', on);
+      setVisible('deskCamSnapBtn', on);
+      setPluginSlots('vision-camera', on);
+      if (!on) window.dispatchEvent(new CustomEvent('sg:camera-force-stop'));
+    }
+    if (typeof caps['ai-engine'] === 'boolean') {
+      const on = caps['ai-engine'];
+      setVisible('deskAi', on);
+      setVisible('deskCloud', on);
+      setPluginSlots('ai-engine', on);
+    }
+    if (typeof caps['watch-sync'] === 'boolean') {
+      const on = caps['watch-sync'];
+      setVisible('tabWatchBtn', on);
+      setVisible('vitalPill', on);
+      setPluginSlots('watch-sync', on);
+    }
+    if (typeof caps['obsidian-sync'] === 'boolean') {
+      const on = caps['obsidian-sync'];
+      setVisible('obsidianBar', on);
+      setPluginSlots('obsidian-sync', on);
+    }
+  }
+
+  async function refreshPluginSlots() {
+    try {
+      const r = await apiJson('/api/plugins');
+      if (r && r.ok && r.capabilities) {
+        applyPluginCapabilities(r.capabilities);
+        if (r.capabilities['ai-engine'] !== false) {
+          void window.refreshCloudBadge?.();
+          void window.refreshLocalAiBadge?.();
+        }
+      }
+    } catch (err) {
+      console.warn('[aurora-hub] plugins refresh failed:', err?.message || err);
+    }
+  }
+
   async function switchTab(tab) {
     setTabActive(tab);
     if (tab === 'localai') return renderLocalAiTab();
     if (tab === 'cloud') return renderCloudTab();
     if (tab === 'cliagents') return renderCliAgentsTab(false);
     if (tab === 'backup') return renderBackupTab();
+    if (tab === 'plugins') return renderPluginsTab();
   }
 
   function openHub(tab = 'localai') {
+    const targetTab = (lastCapabilities['ai-engine'] === false && AI_HUB_TABS.has(tab)) ? 'plugins' : tab;
     if (!hubDlg.open) hubDlg.showModal();
-    void switchTab(tab);
+    void switchTab(targetTab);
   }
 
   hubTabs.addEventListener('click', (e) => {
@@ -474,7 +667,17 @@ function initAuroraHub() {
   window.openCliAgentsHub = () => openHub('cliagents');
   window.openCliAgentHub = window.openCliAgentsHub;
   window.openBackupModal = () => openHub('backup');
+  window.openPluginsHub = () => openHub('plugins');
   window.openFeynmanUnlock = openFeynmanUnlock;
+  window.refreshPluginSlots = refreshPluginSlots;
+
+  window.addEventListener('sg:pulse', (ev) => {
+    const d = ev && ev.detail;
+    if (d && d.kind === 'plugins_updated' && d.meta && d.meta.capabilities) {
+      applyPluginCapabilities(d.meta.capabilities);
+    }
+  });
+  void refreshPluginSlots();
 }
 
 if (document.readyState === 'loading') {

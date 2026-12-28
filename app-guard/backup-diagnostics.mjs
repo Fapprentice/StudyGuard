@@ -32,6 +32,7 @@ export const BACKUP_WHITELIST = [
   'system.json',
   'study.json',
   'tasks.json',
+  'plugins.json',
   'task-plan.json',
   'task-dispatch.json',
   'validtime.json',
@@ -214,7 +215,7 @@ function sanitizeConfigForBackup(rawText) {
 }
 
 export function exportBackupArchive({
-  dataDir, behavior,
+  dataDir,
   passphrase = '',
   includeSecrets = false,
   appVersion = '4.0.0',
@@ -234,10 +235,6 @@ export function exportBackupArchive({
     totalBytes += Buffer.byteLength(raw, 'utf8');
   }
 
-  if (behavior) {
-    files['behavior-v1.json'] = JSON.stringify(behavior.snapshot());
-    totalBytes += Buffer.byteLength(files['behavior-v1.json']);
-  }
   const payload = {
     schema: 'studyguard-backup-v1',
     appVersion,
@@ -291,7 +288,7 @@ export function exportBackupArchive({
 }
 
 export function restoreBackupArchive({
-  dataDir, behavior,
+  dataDir,
   archive,
   passphrase = '',
 } = {}) {
@@ -334,18 +331,11 @@ export function restoreBackupArchive({
 
   const allowed = new Set(BACKUP_WHITELIST);
   const prepared = [];
-  const behaviorFile = 'behavior-v1.json';
-  if (Object.hasOwn(payload.files, behaviorFile) && !behavior) return { ok: false, error: '行为档案服务不可用' };
-  let snapshot;
   const skipped = [];
   let secretsPreserved = false;
   let secretsUnbound = 0;
 
   for (const [name, content] of Object.entries(payload.files)) {
-    if (name === behaviorFile) {
-      snapshot = JSON.parse(content);
-      continue;
-    }
     if (!allowed.has(name) || name.includes('..') || name.includes('/') || name.includes('\\')) {
       skipped.push(name);
       continue;
@@ -391,7 +381,7 @@ export function restoreBackupArchive({
   const backupsRoot = path.join(dataDir, 'backups');
   const snapshotDir = path.join(backupsRoot, `pre-restore-${Date.now()}`);
   try {
-    const pre = exportBackupArchive({ dataDir, behavior, includeSecrets: true });
+    const pre = exportBackupArchive({ dataDir, includeSecrets: true });
     if (pre.ok) {
       atomicWriteUtf8(path.join(snapshotDir, 'snapshot.json'), JSON.stringify(pre.archive, null, 2));
     }
@@ -423,16 +413,10 @@ export function restoreBackupArchive({
   }
 
   const restored = [];
-  function writeFiles() {
-    for (const [name, finalContent] of prepared) {
-      atomicWriteUtf8(path.join(dataDir, name), finalContent);
-      restored.push(name);
-    }
+  for (const [name, finalContent] of prepared) {
+    atomicWriteUtf8(path.join(dataDir, name), finalContent);
+    restored.push(name);
   }
-  if (snapshot !== undefined) {
-    behavior.restore(snapshot, writeFiles);
-    restored.push(behaviorFile);
-  } else writeFiles();
 
   return {
     ok: true,

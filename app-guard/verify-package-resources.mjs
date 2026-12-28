@@ -84,26 +84,11 @@ export function verifyPackageResources(root = project) {
   if (group?.from !== 'app-guard' || group.to !== 'app-guard' || !Array.isArray(group.filter)) {
     throw new Error('Expected explicit app-guard resources');
   }
-  // Outside app.asar, guard has no node_modules fallback. Only permit the
-  // pinned, self-contained model closure, including both upstream licenses.
-  let pins = {};
-  const digest = text => createHash('sha256').update(text.replaceAll('\r\n', '\n')).digest('hex');
-  if (group.filter.includes('fsrs7-shadow.mjs')) {
-    const manifest = readFileSync(checkedFile(root, 'app-guard/fsrs7-vendor-lock.json'), 'utf8');
-    if (digest(manifest) !== 'df5f7aacaad9ce3f5eb229f02f87518fda22ef7e3050f98f3dc644b35731792c') {
-      throw new Error('Unexpected FSRS vendor manifest');
-    }
-    pins = JSON.parse(manifest).sha256;
-    for (const [file, hash] of Object.entries(pins)) {
-      if (!group.filter.includes(file) || digest(readFileSync(checkedFile(root, 'app-guard/' + file), 'utf8')) !== hash) {
-        throw new Error('Missing or altered FSRS dependency: ' + file);
-      }
-    }
-  }
+  // Outside app.asar, guard has no node_modules fallback.
   const names = new Set();
   const seen = new Set();
   for (const name of group.filter) {
-    if (typeof name !== 'string' || (!allowed.test(name) && !Object.hasOwn(pins, name))
+    if (typeof name !== 'string' || !allowed.test(name)
       || /^(?:private|profile|credentials|secrets|tokens?)[._-]/i.test(posix.basename(name)) || /^(?:con|prn|aux|nul|com\d|lpt\d)\./i.test(posix.basename(name))
       || seen.has(name.toLowerCase())) throw new Error('Unsafe or duplicate package resource');
     names.add(name);

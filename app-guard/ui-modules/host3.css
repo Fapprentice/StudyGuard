@@ -3582,3 +3582,8 @@ body:not(.at-desk) #aurora > #deskAnswer {
   flex-wrap: wrap;
   margin-top: 12px;
 }
+
+/* Plugin-gated UI slots override inline-flex/flex/inline style cleanly */
+[data-plugin-hidden="1"] {
+  display: none !important;
+}

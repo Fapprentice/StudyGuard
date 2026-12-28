@@ -2,7 +2,6 @@
 import { sendJson } from './http-utils.mjs';
 import { gradeFeynmanOffline } from './causal-insights.mjs';
 
-let lastCameraCarePulseAt = 0;
 const todayStr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 // 统一任务/会话完成的用户输入白名单，严禁客户端注入 sessionValidSec / fileChanged / feynmanPassed / forceCrit 等服务端证据
@@ -389,9 +388,13 @@ export async function handleGrowthRoutes(req, res, {
         ? ((afterQuests.main || []).find((m) => m && !m.doneToday && (!m.status || m.status === 'active'))?.title || '')
         : '';
       const wStatus = (WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {}) || {};
+      const dashChrono = r && r.ok
+        ? (GROWTH.getDashboard({ vitalState: wStatus.hostVitalState || null, quotaSummary: QUOTA2.summary() }).chronobiology || {})
+        : {};
       const nextSuggestion = r && r.ok
         ? suggestPostSessionAction({
-          continuousFocusMin: Math.round(currentValidSec / 60),
+          continuousFocusMin: Number(dashChrono.continuousFocusMin || 0),
+          ultradianAlert: Boolean(dashChrono.ultradianAlert),
           vitalState: wStatus.hostVitalState || null,
           dueReviewCount,
           nextTaskTitle: firstActiveMain,
@@ -587,51 +590,7 @@ export async function handleGrowthRoutes(req, res, {
       return sendJson(res, r.ok ? 200 : 400, { ...r, quota: QUOTA2.summary() }, cors);
     }
 
-    if (url === '/api/camera/pulse' && req.method === 'POST') {
-      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      const body = await readBody(req);
-      const enabled = body.enabled !== false;
-      CAMERA_STATE.enabled = enabled;
-      CAMERA_STATE.present = !!body.present;
-      CAMERA_STATE.awaySec = Math.max(0, Math.round(Number(body.awaySec) || 0));
-      CAMERA_STATE.ambientLuma = Math.max(0, Math.min(255, Math.round(Number(body.ambientLuma) || 120)));
-      CAMERA_STATE.postureHint = ['normal', 'too_close', 'dark_room'].includes(body.postureHint) ? body.postureHint : 'normal';
-      CAMERA_STATE.updatedAt = Date.now();
-      if (!enabled) {
-        emitSystemPulse('camera_disabled', '', { enabled: false });
-      }
-      if (enabled) {
-        SENSOR_BUS.ingest({
-          deviceId: 'pc-camera',
-          deviceName: '本地视觉感知',
-          deviceType: 'camera',
-          capabilities: ['presence', 'environment'],
-          ttlSec: 30,
-          confidence: 0.9,
-          signals: {
-            present: CAMERA_STATE.present,
-            awaySec: CAMERA_STATE.awaySec,
-            ambientLuma: CAMERA_STATE.ambientLuma,
-            postureHint: CAMERA_STATE.postureHint,
-          },
-        });
-      }
-
-      // 护眼/环境光温和提醒（20 分钟冷却，绝不刷屏）
-      const nowMs = Date.now();
-      if (enabled && CAMERA_STATE.present && nowMs - lastCameraCarePulseAt >= 20 * 60_000) {
-        if (CAMERA_STATE.postureHint === 'too_close') {
-          lastCameraCarePulseAt = nowMs;
-          emitSystemPulse('camera_care', '◉ 视觉护眼提醒：距离屏幕偏近，建议微微后仰放松颈椎与睫状肌', { priority: 'low' });
-        } else if (CAMERA_STATE.ambientLuma < 28 && (new Date().getHours() >= 19 || new Date().getHours() < 6)) {
-          lastCameraCarePulseAt = nowMs;
-          emitSystemPulse('camera_care', '◉ 环境光偏暗（亮度 ' + CAMERA_STATE.ambientLuma + '）：建议打开台灯，避免夜间用眼疲劳', { priority: 'low' });
-        }
-      }
-      return sendJson(res, 200, { ok: true, cameraState: CAMERA_STATE }, cors);
-    }
-
-    // (/api/watch/* 与 /api/obsidian/* 已统一迁移至 routes-integration.mjs)
+    // (/api/camera/pulse、/api/watch/*、/api/obsidian/* 与 /api/ai/* 已由微内核插件与 routes-integration.mjs 托管)
 
     if (url === '/api/growth/trials/reset-step' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
@@ -672,7 +631,7 @@ export async function handleGrowthRoutes(req, res, {
       let usedAi = false;
       try {
         const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-        const hasLocal = Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+        const hasLocal = typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
         const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
         if (hasLocal || canDispatch) {
           const artsStr = todayArts.map((a) => `「${a.questTitle}」${a.note ? `(${a.note.slice(0, 40)})` : ''}`).join('；') || '今日暂无新留痕';
@@ -731,7 +690,7 @@ export async function handleGrowthRoutes(req, res, {
       let usedAi = false;
       try {
         const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-        const hasLocal = Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+        const hasLocal = typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
         const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
         if (hasLocal || canDispatch) {
           const arts = (dash.recentArtifacts || []).slice(0, 6).map((a) => `「${a.questTitle}」`).join('、') || '暂无';
@@ -945,7 +904,9 @@ export async function handleGrowthRoutes(req, res, {
       if (Array.isArray(r.items)) {
         r.items = r.items.map((a) => ({
           ...a,
-          obsidianUri: a.obsidianRelPath ? OBSIDIAN.getOpenUri(a.obsidianRelPath) : '',
+          obsidianUri: (a.obsidianRelPath && OBSIDIAN && typeof OBSIDIAN.getOpenUri === 'function')
+            ? OBSIDIAN.getOpenUri(a.obsidianRelPath)
+            : '',
         }));
       }
       return sendJson(res, 200, r, cors);

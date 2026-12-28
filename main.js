@@ -467,6 +467,8 @@ async function createTray(stopGuardOnExit) {
 }
 
 function stopGuard() {
+  clearTimeout(guardRestartTimer);
+  guardRestartTimer = null;
   if (!guardProc || !startedByUs) return;
   const pid = guardProc.pid;
   try {
@@ -587,6 +589,16 @@ if (smokeRequested) {
     } catch (err) {
       console.warn('[shortcut] register failed:', err.message);
     }
+  }).catch((err) => {
+    console.error('[main] startup failed:', err);
+    dialog.showMessageBoxSync({
+      type: 'error',
+      title: 'StudyGuard 启动失败',
+      message: '桌面端初始化过程中发生异常。',
+      detail: String((err && err.message) || err),
+      buttons: ['退出'],
+    });
+    app.quit();
   });
 
   app.on('will-quit', () => {

@@ -8,10 +8,20 @@
 
     async function api(url, opts = {}) {
       const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
-      return res.json();
+      const text = await res.text();
+      let data = null;
+      if (text) {
+        try { data = JSON.parse(text); } catch { data = null; }
+      }
+      if (!res.ok) {
+        return (data && typeof data === 'object' && data.ok === false)
+          ? data
+          : { ok: false, error: (data && (data.error || data.msg)) || `HTTP ${res.status}` };
+      }
+      return data && typeof data === 'object' ? data : { ok: true };
     }
     function esc(s) {
-      return String(s || '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     }
     function fmtTime(iso) {
       if (!iso) return '';
@@ -87,201 +97,8 @@
       requestAnimationFrame(step);
     }
 
-    // Global delegated pointer-aware sheen & subtle 3D tilt (1 passive listener + rAF throttle for all static & dynamic cards)
+    // Pointer-aware card sheen, 3D holo cards, and ambient stardust live in aurora-fx.mjs
     const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
-    (function initGlobalCardSheen() {
-      const SEL = '.card, .briefing, .quest-main, .realm-banner, .desk-growth, .growth-week, .library article, #deskAnswer';
-      let rafId = 0;
-      let pendingEv = null;
-      let activeCard = null;
-      function resetTilt(el) {
-        if (!el) return;
-        el.style.setProperty('--tilt-x', '0deg');
-        el.style.setProperty('--tilt-y', '0deg');
-      }
-      document.addEventListener('pointermove', (ev) => {
-        if (reduceMotion.matches || ev.pointerType === 'touch') return;
-        pendingEv = ev;
-        if (rafId) return;
-        rafId = requestAnimationFrame(() => {
-          rafId = 0;
-          const e = pendingEv;
-          if (!e || !e.target || typeof e.target.closest !== 'function') return;
-          const card = e.target.closest(SEL);
-          if (activeCard && activeCard !== card) resetTilt(activeCard);
-          activeCard = card;
-          if (!card) return;
-          const rect = card.getBoundingClientRect();
-          if (rect.width <= 0 || rect.height <= 0) return;
-          const x = e.clientX - rect.left;
-          const y = e.clientY - rect.top;
-          card.style.setProperty('--mx', `${Math.round(x)}px`);
-          card.style.setProperty('--my', `${Math.round(y)}px`);
-          const nx = Math.max(-1, Math.min(1, (x / rect.width) * 2 - 1));
-          const ny = Math.max(-1, Math.min(1, (y / rect.height) * 2 - 1));
-          card.style.setProperty('--tilt-x', `${(nx * 2.2).toFixed(2)}deg`);
-          card.style.setProperty('--tilt-y', `${(-ny * 2.2).toFixed(2)}deg`);
-        });
-      }, { passive: true });
-      document.addEventListener('pointerleave', () => {
-        resetTilt(activeCard);
-        activeCard = null;
-      });
-    })();
-
-    // Simey / Linxiang 风格 3D 弹簧全息镭射奖励卡片交互引擎（仅激活中卡片运行 rAF，静止零消耗）
-    (function initRewardHoloCards() {
-      const springInteract = { stiffness: 0.066, damping: 0.25 };
-      const springReturn = { stiffness: 0.01, damping: 0.06 };
-      const controllers = new WeakMap();
-
-      function createSpring(initial) {
-        const current = { ...initial };
-        const target = { ...initial };
-        const velocity = {};
-        for (const k of Object.keys(initial)) velocity[k] = 0;
-        return {
-          current,
-          target,
-          velocity,
-          set(next) {
-            for (const k of Object.keys(next)) target[k] = next[k];
-          },
-          step(cfg, dtScale) {
-            let moving = false;
-            const stepDt = Math.min(2.2, Math.max(0.35, dtScale));
-            for (const k of Object.keys(current)) {
-              const delta = target[k] - current[k];
-              velocity[k] = (velocity[k] + delta * cfg.stiffness * stepDt) * Math.pow(1 - cfg.damping, stepDt);
-              current[k] += velocity[k] * stepDt;
-              if (Math.abs(delta) > 0.01 || Math.abs(velocity[k]) > 0.01) {
-                moving = true;
-              } else {
-                current[k] = target[k];
-                velocity[k] = 0;
-              }
-            }
-            return moving;
-          },
-        };
-      }
-
-      function getController(card) {
-        let ctrl = controllers.get(card);
-        if (ctrl) return ctrl;
-        const rotator = card.querySelector('.reward-holo__rotator');
-        if (!rotator) return null;
-        const rotation = createSpring({ x: 0, y: 0 });
-        const background = createSpring({ x: 50, y: 50 });
-        const pointer = createSpring({ x: 50, y: 50, intensity: 0, scale: 1 });
-        let rafId = 0;
-        let lastTs = 0;
-        let cfg = springInteract;
-
-        function applyVisuals() {
-          const rx = rotation.current.x;
-          const ry = rotation.current.y;
-          const px = pointer.current.x;
-          const py = pointer.current.y;
-          const dist = Math.min(1, Math.hypot((px - 50) / 50, (py - 50) / 50));
-          rotator.style.setProperty('--tilt-lr', `${rx.toFixed(2)}deg`);
-          rotator.style.setProperty('--tilt-ud', `${ry.toFixed(2)}deg`);
-          rotator.style.setProperty('--tilt-lr-num', rx.toFixed(2));
-          rotator.style.setProperty('--tilt-ud-num', ry.toFixed(2));
-          rotator.style.setProperty('--bg-x', `${background.current.x.toFixed(2)}%`);
-          rotator.style.setProperty('--bg-y', `${background.current.y.toFixed(2)}%`);
-          rotator.style.setProperty('--pointer-x', `${px.toFixed(2)}%`);
-          rotator.style.setProperty('--pointer-y', `${py.toFixed(2)}%`);
-          rotator.style.setProperty('--pointer-from-center', dist.toFixed(3));
-          rotator.style.setProperty('--pointer-from-left', (px / 100).toFixed(3));
-          rotator.style.setProperty('--pointer-from-top', (py / 100).toFixed(3));
-          rotator.style.setProperty('--card-opacity', Math.max(0, Math.min(1, pointer.current.intensity)).toFixed(3));
-          rotator.style.setProperty('--holo-scale', pointer.current.scale.toFixed(4));
-        }
-
-        function tick(ts) {
-          if (!card.isConnected) {
-            rafId = 0;
-            return;
-          }
-          const dtScale = lastTs ? (ts - lastTs) / 16.667 : 1;
-          lastTs = ts;
-          const m1 = rotation.step(cfg, dtScale);
-          const m2 = background.step(cfg, dtScale);
-          const m3 = pointer.step(cfg, dtScale);
-          applyVisuals();
-          if (m1 || m2 || m3) {
-            rafId = requestAnimationFrame(tick);
-          } else {
-            rafId = 0;
-            lastTs = 0;
-            if (pointer.target.intensity === 0) card.removeAttribute('data-holo-active');
-          }
-        }
-
-        function ensureLoop() {
-          if (!rafId) {
-            lastTs = 0;
-            rafId = requestAnimationFrame(tick);
-          }
-        }
-
-        ctrl = {
-          interact(clientX, clientY) {
-            if (reduceMotion.matches) return;
-            const rect = card.getBoundingClientRect();
-            if (rect.width <= 0 || rect.height <= 0) return;
-            const px = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
-            const py = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
-            const cx = px - 50;
-            const cy = py - 50;
-            cfg = springInteract;
-            card.setAttribute('data-holo-active', 'true');
-            rotation.set({ x: -(cx / 3.2), y: cy / 3.4 });
-            background.set({ x: 50 + cx * 0.48, y: 50 + cy * 0.48 });
-            pointer.set({ x: px, y: py, intensity: 1, scale: 1.032 });
-            ensureLoop();
-          },
-          leave() {
-            cfg = springReturn;
-            rotation.set({ x: 0, y: 0 });
-            background.set({ x: 50, y: 50 });
-            pointer.set({ x: 50, y: 50, intensity: 0, scale: 1 });
-            ensureLoop();
-          },
-        };
-        controllers.set(card, ctrl);
-        return ctrl;
-      }
-
-      let hoveredCard = null;
-      document.addEventListener('pointermove', (ev) => {
-        if (reduceMotion.matches || ev.pointerType === 'touch') return;
-        const card = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('.reward-holo') : null;
-        if (hoveredCard && hoveredCard !== card) {
-          const prevCtrl = getController(hoveredCard);
-          if (prevCtrl) prevCtrl.leave();
-        }
-        hoveredCard = card;
-        if (!card) return;
-        const ctrl = getController(card);
-        if (ctrl) ctrl.interact(ev.clientX, ev.clientY);
-      }, { passive: true });
-      document.addEventListener('pointerleave', () => {
-        if (hoveredCard) {
-          const prevCtrl = getController(hoveredCard);
-          if (prevCtrl) prevCtrl.leave();
-          hoveredCard = null;
-        }
-      });
-      document.addEventListener('pointercancel', () => {
-        if (hoveredCard) {
-          const prevCtrl = getController(hoveredCard);
-          if (prevCtrl) prevCtrl.leave();
-          hoveredCard = null;
-        }
-      });
-    })();
 
     function showSealStampOverlay() {
       pulseElement(document.getElementById('coinsBox'));
@@ -993,7 +810,14 @@
     for (const minutes of [5, 10]) {
       document.getElementById('rest' + minutes).onclick = async () => {
         ledger.close();
-        await api('/api/action', { method: 'POST', body: JSON.stringify({ type: 'pause', minutes }) });
+        const r = await api('/api/ledger/emergency', {
+          method: 'POST',
+          body: JSON.stringify({ minutes, reason: '短时无计费休整' }),
+        });
+        if (!r || !r.ok) {
+          showToast(r?.msg || r?.error || '开启休整失败');
+          return;
+        }
         showToast(`已开启 ${minutes} 分钟无计费休整`);
         await refresh();
       };
@@ -1779,7 +1603,7 @@
         const attr = attrMap[m.attrId];
         const attrTag = attr ? attr.name : m.attrId;
         const resumeHtml = /^https?:\/\//i.test(m.resumeTarget || '')
-          ? `<a href="${esc(m.resumeTarget)}" target="_blank" style="color:var(--ink);">${esc(m.resumeTarget)}</a>`
+          ? `<a href="${esc(m.resumeTarget)}" target="_blank" rel="noopener noreferrer" style="color:var(--ink);">${esc(m.resumeTarget)}</a>`
           : esc(m.resumeTarget || '');
         return `
         <div data-task="${esc(m.id)}" class="quest-main ${isRun ? 'running' : ''}">
@@ -2040,12 +1864,12 @@
         { label: '新建日常支线', sub: '添加习惯或体能项', run: () => window.openQuestEditor('daily') },
         { label: '切换日间晴空 / 深墨护眼主题', sub: 'Morning Aurora · Midnight Obsidian', run: () => window.toggleTheme() },
         { label: '系统全域自检与即时备份', sub: '校验 P0 账本、AI 副脑与本地 7 日快照', run: () => window.runSelfCheck() },
-        { label: '神经重置舱（斯坦福生理叹息 60 秒）', sub: '清除注意力残留 +15 EXP', run: () => window.openBreathingReset() },
+        { label: '神经重置舱（斯坦福生理叹息 60 秒）', sub: '清除注意力残留 +15 EXP', run: () => window.openBreathingReset?.() },
         { label: '切换系统语音播报（Web Speech TTS）', sub: '突破与高优先级脉冲语音提示', run: () => window.toggleSystemTts() },
         { label: '切换专注底噪（书房雨声）', sub: 'Web Audio 环境音', run: () => toggleFocusNoise(false) },
-        { label: '生成今日战报卡', sub: '导出高清 PNG 海报', run: () => window.openShareCard() },
+        { label: '生成今日战报卡', sub: '导出高清 PNG 海报', run: () => window.openShareCard?.() },
         { label: '查看时间钱包与账本流水', sub: 'P0 事件账本', run: () => window.openLedgerModal() },
-        { label: '打开应用白名单与手表体征', sub: '应用白名单 / 小米手表体征', run: () => window.openDevices('apps') },
+        { label: '打开应用白名单与手表体征', sub: '应用白名单 / 小米手表体征', run: () => window.openDevices?.('apps') },
         { label: '应急放行 15 分钟', sub: '登记原因临时放行', run: () => document.getElementById('emergencyBtn').click() },
         { label: '定制系统配置', sub: '称呼 / 人格 / 约束强度 / 补偿', run: () => openProfileDlg() },
         { label: '导出我的系统剧本', sub: '脱敏分享个人系统模板', run: () => window.exportSystemTemplate() },
@@ -2161,7 +1985,9 @@
     };
     window.finishRunning = () => {
       if (!runningSession) return;
-      const elapsedMin = Math.max(1, Math.round((Date.now() - runningSession.startedAt) / 60000));
+      const refNow = runningSession.pausedAt || Date.now();
+      const activeMs = Math.max(0, refNow - runningSession.startedAt - (runningSession.pausedMs || 0));
+      const elapsedMin = Math.max(1, Math.round(activeMs / 60000));
       window.openComplete(runningSession.questId, elapsedMin);
     };
     document.getElementById('sessFinishBtn').onclick = () => window.finishRunning();
@@ -2557,30 +2383,6 @@
       }
     };
 
-    window.triggerRelapseCountermeasure = async () => {
-      const cm = STATE && STATE.relapseRadar && STATE.relapseRadar.countermeasure;
-      if (!cm) return;
-      if (cm.action === 'breathing_reset') {
-        window.openBreathingReset();
-      } else if (cm.action === 'protocol_shield') {
-        const firstProto = (STATE.protocols || [])[0];
-        if (firstProto) {
-          const ok = await sysConfirm(`如果「${firstProto.ifTrigger}」，那么立刻「${firstProto.thenAction}」。现在践行一次吗？`, '启动 If-Then 行为护盾');
-          if (ok) {
-            await api('/api/growth/protocols/hit', { method: 'POST', body: JSON.stringify({ id: firstProto.id }) });
-            await refresh();
-            showToast('🛡 契约护盾已生效 · +15 EXP');
-          }
-        } else {
-          window.openBreathingReset();
-        }
-      } else {
-        const firstMain = (STATE.quests && STATE.quests.main || [])[0];
-        if (firstMain) await window.startQuest(firstMain.id);
-        else window.openBreathingReset();
-      }
-    };
-
     // 统一墨纸异步确认/输入弹窗，彻底取代原生 confirm/prompt
     function openSysModal({ title = '系统提示', msg = '', mode = 'confirm', defaultValue = '' } = {}) {
       return new Promise((resolve) => {
@@ -2762,6 +2564,27 @@
         motion(card,[{opacity:.15,translate:'0 -12px',clipPath:'inset(0 0 90% 0)'},{opacity:1,translate:'0 0',clipPath:'inset(0)'}]);
       }
     };
+    const corePlanDlg = document.getElementById('corePlanDlg');
+    document.getElementById('planToday').onclick = () => {
+      if (!STATE?.quests) return showToast('主线尚未同步');
+      const tasks = STATE.quests.main.filter(m => m.status !== 'done');
+      if (!tasks.length) return showToast('请先创建主线');
+      document.getElementById('corePlanChoices').innerHTML = tasks.map(m =>
+        '<label style="display:block"><input type="checkbox" style="width:auto" value="' + esc(m.id) + '"> ' + esc(m.title) + '</label>'
+      ).join('');
+      corePlanDlg.showModal();
+    };
+    document.getElementById('lockCorePlan').onclick = async () => {
+      const ids = Array.from(corePlanDlg.querySelectorAll('input:checked'), el => el.value);
+      try {
+        const result = await api('/api/system/core-plan', {method:'POST',body:JSON.stringify({ids})});
+        if (!result.ok) return showToast(result.error || '锁定失败');
+        corePlanDlg.close();
+        showToast('已锁定 ' + result.total + ' 项，进度见系统诊断');
+      } catch (error) {
+        showToast('锁定失败：' + error.message);
+      }
+    };
     document.getElementById('newMainBtn').onclick = () => window.openQuestEditor('main');
     document.getElementById('newDailyBtn').onclick = () => window.openQuestEditor('daily');
 
@@ -2876,7 +2699,11 @@
 
     window.togglePauseQuota = async () => {
       const paused = STATE && STATE.quota && STATE.quota.paused;
-      await api('/api/action', { method: 'POST', body: JSON.stringify(paused ? { type: 'resume' } : { type: 'pause', minutes: 30 }) });
+      const r = await api('/api/action', { method: 'POST', body: JSON.stringify(paused ? { type: 'resume' } : { type: 'pause', minutes: 30 }) });
+      if (!r || !r.ok) {
+        showToast(r?.msg || r?.error || '手动暂停已锁定，请使用「应急放行」或「费曼换娱乐」');
+        return;
+      }
       await refresh();
     };
     document.getElementById('pauseBtn').onclick = window.togglePauseQuota;
@@ -3020,107 +2847,7 @@
       await refresh();
     };
 
-    // Devices & Whitelist Control Center
-    document.getElementById('vitalPill').onclick = () => window.openDevices('watch');
-    window.openDevices = async (tab = 'apps') => {
-      document.getElementById('devicesDlg').showModal();
-      await window.switchDevTab(tab);
-    };
-    window.switchDevTab = async (tab) => {
-      const safeTab = tab === 'watch' ? 'watch' : 'apps';
-      for (const k of ['apps', 'watch']) {
-        document.getElementById('devTab' + k[0].toUpperCase() + k.slice(1)).style.display = (k === safeTab ? 'block' : 'none');
-        const btn = document.getElementById('tab' + k[0].toUpperCase() + k.slice(1) + 'Btn');
-        btn.style.background = k === safeTab ? 'var(--ink)' : 'var(--surface)';
-        btn.style.color = k === safeTab ? '#fff' : 'var(--ink-2)';
-      }
-      if (safeTab === 'apps') await loadAppsTab();
-      if (safeTab === 'watch') await loadWatchTab();
-    };
-    async function loadAppsTab() {
-      const box = document.getElementById('devTabApps');
-      box.innerHTML = '<div class="muted">正在读取运行中应用…</div>';
-      const st = await api('/api/snapshot');
-      const apps = (st && (st.groups || st.apps)) || [];
-      const q = STATE?.quota;
-      box.innerHTML = apps.map((a) => `
-        <div class="item-row">
-          <div>
-            <strong>${esc(a.label || a.name || a.key)}</strong>
-            <div class="muted">${esc(a.key || '')} · ${a.state === 'whitelist' ? '白名单（不扣额度）' : (a.state === 'system' ? '系统应用' : '计额度')}</div>
-          </div>
-          ${a.state === 'system'
-            ? '<span class="pill">系统</span>'
-            : `<button class="icon-btn" data-click="toggleWhitelist" data-a0="${esc(a.key)}" data-b1="${a.state !== 'whitelist'}">${a.state === 'whitelist' ? '移出白名单' : '加入白名单'}</button>`}
-        </div>
-      `).join('') || '<div class="muted">未检测到窗口应用</div>';
-      const summary = document.createElement('p');
-      summary.textContent = Number.isFinite(q?.usedPcSec) ? (q.paused ? '计费暂停' : '守护计费中') + ' · 本月电脑扣时 ' + Math.round(q.usedPcSec/60) + ' 分钟' : '额度状态未同步';
-      box.prepend(summary);
-    }
-    window.toggleWhitelist = async (key, allow) => {
-      await api('/api/action', { method: 'POST', body: JSON.stringify({ type: allow ? 'allow' : 'deny', key }) });
-      await loadAppsTab();
-    };
-    async function loadWatchTab() {
-      const box = document.getElementById('devTabWatch');
-      box.innerHTML = '<div class="muted">加载手表体征中…</div>';
-      const w = await api('/api/watch/status');
-      const latest = (w && w.latest) || null;
-      const m = (latest && latest.metrics) || {};
-      const meta = (latest && latest.metricMeta) || {};
-      const vs = (w && w.hostVitalState) || {};
-      const items = [
-        ['心率', m.hr != null ? `${m.hr} bpm` : '—', meta.hr],
-        ['睡眠', m.sleep && m.sleep.hours ? `${Number(m.sleep.hours).toFixed(1)} 小时${m.sleep.score ? '（评分 ' + m.sleep.score + '）' : ''}` : '—', meta.sleep],
-        ['压力', m.stress != null ? `${m.stress}` : '—', meta.stress],
-        ['血氧', m.spo2 != null ? `${m.spo2}%` : '—', meta.spo2],
-        ['皮温', m.skinTempC != null ? `${Number(m.skinTempC).toFixed(1)} °C` : '—', meta.skinTempC],
-        ['血压', m.bp && m.bp.systolic ? `${m.bp.systolic}/${m.bp.diastolic || '-'}` : '设备未提供 / 暂不支持', meta.bp],
-      ];
-      box.innerHTML = `
-        <div class="item-row">
-          <div>
-            <strong>${esc(vs.label || '未接入体征')}</strong>
-            <div class="muted">${esc(vs.reason || '')}${vs.suggestion ? ' · ' + esc(vs.suggestion) : ''}</div>
-          </div>
-          <button data-click="syncWatchNow">立即同步</button>
-        </div>
-        <p>${esc(w.lastError || (w.sourceConfigured ? '已配置同步' : '尚未连接'))} · 上次同步 ${w.lastSyncAt ? esc(new Date(w.lastSyncAt).toLocaleString()) : '暂无'}</p>
-        <p>近期心率（bpm）</p>
-        <div class="heartSamples">${w.heartTrend?.map(([ts,hr]) => `<span title="${esc(new Date(ts).toLocaleString())}">${esc(hr)}</span>`).join(' → ') || '暂无带测量时间的样本'}</div>
-        ${latest ? `<div class="muted" style="font-size:11px;padding:3px 0 7px;">快照来源设备 ${esc(latest.device || '未知')} · 收到于 ${esc(latest.receivedAt ? new Date(latest.receivedAt).toLocaleString() : '未知时间')}；各指标按自己的测量时间展示，历史回退保留原测量时间。</div>` : ''}
-        ${items.map(([name, val, mt]) => {
-          const t = mt && mt.measuredAt ? fmtTime(mt.measuredAt) : '无记录';
-          const tag = !mt ? '' : (mt.quality === 'unsupported' ? '不支持' : (mt.stale ? '已过期' : (mt.fromFallback ? '历史回退' : '新鲜')));
-          return `<div class="item-row"><div><strong>${name}</strong> <span class="muted" style="margin-left:8px;">测量 ${esc(t)}</span></div><div><strong>${esc(val)}</strong> ${tag ? `<span class="pill" style="margin-left:6px;">${tag}</span>` : ''}</div></div>`;
-        }).join('')}
-      `;
-    }
-    async function syncDevice(button,device,reload) {
-      button.disabled = true;
-      button.textContent = '同步中…';
-      button.setAttribute('aria-busy','true');
-      try {
-        const result = await api('/api/'+device+'/sync',{method:'POST',body:'{}'});
-        if (!result.ok) throw Error(result.error || result.msg || '同步未完成，请检查连接');
-        const parent = button.closest('[id^=devTab]');
-        await reload();
-        const info = document.createElement('p');
-        info.setAttribute('role','status');
-        info.textContent = '✓ 已同步 · ' + new Date().toLocaleTimeString();
-        parent.prepend(info);
-        await refresh();
-      } catch (err) {
-        button.title = err.message;
-        button.textContent = '同步失败 · 重试';
-        button.disabled = false;
-        motion(button,[{translate:'-4px'},{translate:'4px'},{translate:'0'}],190);
-      } finally {
-        button.removeAttribute('aria-busy');
-      }
-    }
-    window.syncWatchNow = function() { return syncDevice(this,'watch',loadWatchTab); };
+    // Devices, Whitelist, Watch & Health Diagnostics live in aurora-devices.mjs
 
     // AI Decomposer
     document.getElementById('aiDecomposeBtn').onclick = () => {
@@ -3182,96 +2909,11 @@
       await refresh();
     };
 
-    // Knowledge Base View & Health Diagnostics
-    async function refreshHealthPill() {
-      let h;
-      try {
-        h = await api('/api/system/health');
-        if (!h?.ok) throw new Error(h?.error || '未返回健康数据');
-      } catch (error) {
-        document.getElementById('healthSecurityMeta').textContent = '检测失败，请刷新重试。' + error.message;
-        document.getElementById('healthNodeList').replaceChildren();
-        document.getElementById('healthErrWrap').style.display = 'none';
-        return null;
-      }
-      return h;
-    }
-    window.refreshHealthModal = async () => {
-      const h = await refreshHealthPill();
-      const meta = document.getElementById('healthSecurityMeta');
-      const list = document.getElementById('healthNodeList');
-      const errWrap = document.getElementById('healthErrWrap');
-      const errList = document.getElementById('healthErrList');
-      if (!h || !h.ok || !list) return;
-      const encTxt = h.security && h.security.secretStoreMode === 'dpapi'
-        ? 'Windows DPAPI + AES-256-GCM 密文保护'
-        : '本机绑定加密存储';
-      meta.textContent = `凭据加密：${encTxt} · 局域网零信任隔离已启用 · 检测时间 ${new Date(h.checkedAt).toLocaleTimeString('zh-CN', { hour12: false })}`;
-      const fmtTs = (iso) => {
-        if (!iso) return '暂无';
-        const d = new Date(iso);
-        if (!Number.isFinite(d.getTime())) return '暂无';
-        const mm = String(d.getMonth() + 1).padStart(2, '0');
-        const dd = String(d.getDate()).padStart(2, '0');
-        const hh = String(d.getHours()).padStart(2, '0');
-        const mi = String(d.getMinutes()).padStart(2, '0');
-        const ss = String(d.getSeconds()).padStart(2, '0');
-        return `${mm}-${dd} ${hh}:${mi}:${ss}`;
-      };
-      const badgeMap = { ok: '<span class="pill ok">正常</span>', warn: '<span class="pill">提醒</span>', error: '<span class="pill warn">异常</span>', idle: '<span class="pill">待激活</span>' };
-      const rows = Array.isArray(h.modules) && h.modules.length
-        ? h.modules
-        : (h.nodes || []).map((n) => ({
-          name: n.label || n.name,
-          status: n.status,
-          lastSuccessAt: n.lastOkAt || '',
-          lastErrorAt: n.lastErrorAt || '',
-          errorReason: n.lastError || '',
-          detail: n.detail || '等待首次心跳',
-        }));
-      const priority = { error: 0, warn: 1, ok: 2, idle: 3 };
-      rows.sort((a, b) => priority[a.status] - priority[b.status]);
-      list.innerHTML = rows.map((m) => {
-        const okTs = fmtTs(m.lastSuccessAt);
-        const errTs = m.lastErrorAt ? `（${fmtTs(m.lastErrorAt)}）` : '';
-        const errHtml = m.errorReason
-          ? `<div style="font-size:11.5px; margin-top:3px; color:var(--warn);">异常原因：${esc(m.errorReason)}${esc(errTs)}</div>`
-          : '';
-        return `
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; padding:9px 11px; border:1px solid var(--line); border-radius:8px; background:var(--surface-2);">
-            <div style="min-width:0; flex:1;">
-              <div style="font-size:13px; font-weight:600;">${esc(m.name)} ${badgeMap[m.status] || ''}</div>
-              <div class="muted" style="font-size:11.5px; margin-top:2px;">${esc(m.detail || '')}</div>
-              ${errHtml}
-            </div>
-            <div class="muted" style="font-size:11px; white-space:nowrap; text-align:right;">最后成功<br>${esc(okTs)}</div>
-          </div>
-        `;
-      }).join('');
-      if (h.recentErrors && h.recentErrors.length) {
-        errWrap.style.display = 'block';
-        errList.innerHTML = h.recentErrors.map((e) => `<div><code>${esc(e.ts.slice(11, 19))}</code> [${esc(e.label)}] ${esc(e.message)}</div>`).join('');
-      } else {
-        errWrap.style.display = 'none';
-      }
-    };
-    window.openHealthModal = async () => {
-      const dlg = document.getElementById('healthDlg');
-      if (!dlg) return;
-      dlg.showModal();
-      await window.refreshHealthModal();
-    };
-    const refreshHealthWhenVisible = () => {
-      if (document.hidden) return;
-      if (document.getElementById('healthDlg').open) void window.refreshHealthModal();
-      else void refreshHealthPill();
-    };
-    setTimeout(refreshHealthWhenVisible, 1800);
-    setInterval(refreshHealthWhenVisible, 45_000);
-    document.addEventListener('visibilitychange', refreshHealthWhenVisible);
+    // Knowledge Base View (Health Diagnostics live in aurora-devices.mjs)
 
     let OBSIDIAN_STATE = null;
     async function loadObsidianStatus() {
+      if (document.getElementById('obsidianBar')?.dataset.pluginHidden === '1') return;
       const r = await api('/api/obsidian/status');
       if (!r || !r.ok) return;
       OBSIDIAN_STATE = r;
@@ -3806,7 +3448,7 @@
     }
     window.refreshLocalAiBadge = async () => {
       const badge = deskEl('Ai');
-      if (!badge || badge.dataset.remote) return;
+      if (!badge || badge.dataset.remote || badge.dataset.pluginHidden === '1') return;
       try {
         const st = await api('/api/ai/runtime/status');
         if (badge.dataset.remote) return;
@@ -3823,6 +3465,7 @@
       }
     };
     window.refreshCloudBadge = async () => {
+      if (deskEl('Cloud')?.dataset.pluginHidden === '1') return;
       try {
         const [cl, ag] = await Promise.all([
           api('/api/ai/cloud-chat').catch(() => null),
@@ -4266,74 +3909,7 @@
       };
     })();
 
-    // Growth Card PNG
-    function drawGrowthCard() {
-      const canvas = document.getElementById('cardCanvas');
-      const ctx = canvas.getContext('2d');
-      const W = canvas.width, H = canvas.height;
-      const p = STATE.profile || {};
-      const ins = STATE.insights || {};
-      const titleName = (STATE.hostTitle && STATE.hostTitle.name) || '初醒宿主';
-      const quote = document.getElementById('cardQuote').value.trim() || '正事有进展，娱乐有边界。';
-
-      ctx.fillStyle = '#F6F5F0'; ctx.fillRect(0, 0, W, H);
-      ctx.strokeStyle = '#18181B'; ctx.lineWidth = 3; ctx.strokeRect(24, 24, W - 48, H - 48);
-      ctx.fillStyle = '#18181B'; ctx.fillRect(44, 44, W - 88, 128);
-      ctx.strokeStyle = '#F6F5F0'; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(96, 108, 22, -0.7, 4.1); ctx.stroke();
-      ctx.fillStyle = '#D9B36C'; ctx.beginPath(); ctx.arc(112, 92, 4.5, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#F6F5F0'; ctx.font = '600 24px "Microsoft YaHei", sans-serif';
-      ctx.fillText('STUDYGUARD 4.0', 138, 100);
-      ctx.fillStyle = '#D4D4D8'; ctx.font = '14px "Microsoft YaHei", sans-serif';
-      ctx.fillText(`个人成长系统战报 · ${new Date().toLocaleDateString('zh-CN')}`, 138, 130);
-
-      ctx.fillStyle = '#18181B'; ctx.font = '600 28px "Microsoft YaHei", sans-serif';
-      ctx.fillText(`${p.hostName || '宿主'} · Lv.${STATE.hostLevel || 1} ${titleName}`, 48, 220);
-      ctx.fillStyle = '#52525B'; ctx.font = '15px "Microsoft YaHei", sans-serif';
-      ctx.fillText(`连续推进 ${ins.streak || 0} 天 · 近 7 日成果密度 ${ins.activeDays7 || 0} / 7 天`, 48, 250);
-
-      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(48, 276, W - 96, 120);
-      ctx.strokeStyle = 'rgba(24,24,27,0.18)'; ctx.lineWidth = 1.5; ctx.strokeRect(48, 276, W - 96, 120);
-      ctx.fillStyle = '#76767F'; ctx.font = '13px "Microsoft YaHei", sans-serif';
-      ctx.fillText('今日真实进展', 68, 306);
-      ctx.fillStyle = '#18181B'; ctx.font = '600 20px "Microsoft YaHei", sans-serif';
-      const l1 = quote.slice(0, 22), l2 = quote.slice(22, 44);
-      ctx.fillText(`「${l1}${l2 ? '' : '」'}`, 68, 344);
-      if (l2) ctx.fillText(`${l2}」`, 84, 376);
-
-      ctx.fillStyle = '#18181B'; ctx.font = '600 16px "Microsoft YaHei", sans-serif';
-      ctx.fillText('成长属性面板', 48, 440);
-      (p.attributes || []).slice(0, 4).forEach((a, idx) => {
-        const y = 466 + idx * 54;
-        ctx.fillStyle = '#18181B'; ctx.font = '15px "Microsoft YaHei", sans-serif';
-        ctx.fillText(`${a.name} · Lv.${a.level}`, 48, y + 16);
-        ctx.fillStyle = '#76767F'; ctx.font = '13px monospace';
-        ctx.fillText(`${a.pct || 0}%`, W - 92, y + 16);
-        ctx.fillStyle = 'rgba(24,24,27,0.1)'; ctx.fillRect(48, y + 26, W - 96, 8);
-        ctx.fillStyle = '#18181B'; ctx.fillRect(48, y + 26, Math.max(8, ((W - 96) * (a.pct || 0)) / 100), 8);
-      });
-
-      ctx.strokeStyle = 'rgba(24,24,27,0.14)'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(48, H - 108); ctx.lineTo(W - 48, H - 108); ctx.stroke();
-      ctx.fillStyle = '#18181B'; ctx.font = '600 16px "Microsoft YaHei", sans-serif';
-      ctx.fillText('正事有进展，娱乐有边界', 48, H - 74);
-      ctx.fillStyle = '#76767F'; ctx.font = '13.5px "Microsoft YaHei", sans-serif';
-      ctx.fillText('明天一起把下一节推进完？ · StudyGuard 4.0', 48, H - 48);
-    }
-    window.openShareCard = () => {
-      const latest = (STATE && STATE.recentArtifacts && STATE.recentArtifacts[0]) || null;
-      document.getElementById('cardQuote').value = (latest && latest.note) || '今天推进了核心主线，今晚按约定放心休息。';
-      document.getElementById('shareCardDlg').showModal();
-      drawGrowthCard();
-    };
-    document.getElementById('cardQuote').oninput = () => drawGrowthCard();
-    document.getElementById('cardDownloadBtn').onclick = () => {
-      drawGrowthCard();
-      const a = document.createElement('a');
-      a.download = `studyguard-card-${new Date().toISOString().slice(0, 10)}.png`;
-      a.href = document.getElementById('cardCanvas').toDataURL('image/png');
-      a.click();
-    };
+    // Share Card PNG, Breathing Reset & Weekly Review live in aurora-wellness.mjs
 
     window.triggerEncounter = async () => {
       const r = await api('/api/growth/encounter', { method: 'POST', body: '{}' });
@@ -4414,132 +3990,6 @@
         body: JSON.stringify({ ifTrigger: ifTrigger.trim(), thenAction: thenAction.trim(), attrId: 'focus' }),
       });
       await refresh();
-    };
-
-    // 神经重置舱（斯坦福生理叹息 6 轮：2s 深吸 -> 1s 补吸 -> 6s 慢呼）
-    let breathTimer = null;
-    function stopBreathingLoop() {
-      if (breathTimer) { clearTimeout(breathTimer); breathTimer = null; }
-      const orb = document.getElementById('breathOrb');
-      const stage = document.getElementById('breathStage');
-      if (stage) stage.classList.remove('phase-inhale', 'phase-topup', 'phase-exhale');
-      if (orb) { orb.style.transform = 'scale(1)'; orb.textContent = '准备'; }
-    }
-    window.openBreathingReset = () => {
-      stopBreathingLoop();
-      document.getElementById('breathPhase').textContent = '点击下方开始 6 轮生理叹息';
-      document.getElementById('breathSub').textContent = '完成后自动清除注意力残留并奖励 +15 精力 EXP';
-      const sb = document.getElementById('breathStartBtn');
-      sb.disabled = false; sb.textContent = '开始重置（54 秒）';
-      document.getElementById('breathDlg').showModal();
-    };
-    document.getElementById('breathCloseBtn').onclick = () => {
-      stopBreathingLoop();
-      document.getElementById('breathDlg').close();
-    };
-    document.getElementById('breathDlg').addEventListener('close', stopBreathingLoop);
-    document.getElementById('breathStartBtn').onclick = () => {
-      stopBreathingLoop();
-      const sb = document.getElementById('breathStartBtn');
-      const orb = document.getElementById('breathOrb');
-      const ph = document.getElementById('breathPhase');
-      const sub = document.getElementById('breathSub');
-      sb.disabled = true; sb.textContent = '重置进行中…';
-      let cycle = 1;
-      const totalCycles = 6;
-      function runCycle() {
-        const stage = document.getElementById('breathStage');
-        if (cycle > totalCycles) {
-          if (stage) stage.classList.remove('phase-inhale', 'phase-topup', 'phase-exhale');
-          orb.style.transform = 'scale(1)';
-          orb.textContent = '完成';
-          ph.textContent = '神经重置完成 · 专注上下文已清空';
-          playSystemChime();
-          api('/api/growth/reset/complete', { method: 'POST', body: JSON.stringify({ method: 'physiological_sigh', durationSec: 54 }) })
-            .then((r) => {
-              sub.textContent = (r && r.rewardExp > 0) ? `已入账 +${r.rewardExp} 精力 EXP，注意力残留已清除` : '注意力残留已清除（今日 EXP 已领过）';
-              sb.disabled = false; sb.textContent = '再来一轮';
-              refresh();
-            });
-          return;
-        }
-        sub.textContent = `第 ${cycle} / ${totalCycles} 轮`;
-        ph.textContent = '鼻子深吸气…';
-        if (stage) { stage.classList.remove('phase-topup', 'phase-exhale'); stage.classList.add('phase-inhale'); }
-        orb.style.transition = 'transform 2s ease-out';
-        orb.style.transform = 'scale(1.36)';
-        orb.textContent = '吸气';
-        breathTimer = setTimeout(() => {
-          ph.textContent = '再补吸一小口至肺满…';
-          if (stage) { stage.classList.remove('phase-inhale'); stage.classList.add('phase-topup'); }
-          orb.style.transition = 'transform 0.9s ease-out';
-          orb.style.transform = 'scale(1.52)';
-          orb.textContent = '补吸';
-          breathTimer = setTimeout(() => {
-            ph.textContent = '嘴部极其缓慢地长呼气…';
-            if (stage) { stage.classList.remove('phase-topup'); stage.classList.add('phase-exhale'); }
-            orb.style.transition = 'transform 5.8s ease-in-out';
-            orb.style.transform = 'scale(0.9)';
-            orb.textContent = '长呼';
-            breathTimer = setTimeout(() => {
-              cycle++;
-              runCycle();
-            }, 6000);
-          }, 1000);
-        }, 2000);
-      }
-      runCycle();
-    };
-
-    window.openWeeklyReview = async () => {
-      const dlg = document.getElementById('weeklyDlg');
-      const body = document.getElementById('weeklyBody');
-      const adoptBtn = document.getElementById('weeklyAdoptBtn');
-      body.innerHTML = '<div class="muted">系统正在综合近 7 日遥测推演…</div>';
-      adoptBtn.style.display = 'none';
-      dlg.showModal();
-      const r = await api('/api/growth/weekly/review', { method: 'POST', body: '{}' });
-      if (!r || !r.ok) {
-        body.innerHTML = '<div class="muted">诊断暂时不可用，请稍后再试。</div>';
-        return;
-      }
-      body.innerHTML = `
-        <div style="padding:10px 12px; border-radius:8px; background:var(--surface-2); border:1px solid var(--line);">
-          <div style="font-size:11.5px; color:var(--ok); font-weight:600; margin-bottom:3px;">✦ 亮点突破</div>
-          <div style="font-size:13px;">${esc(r.highlight)}</div>
-        </div>
-        <div style="padding:10px 12px; border-radius:8px; background:var(--surface-2); border:1px solid var(--line);">
-          <div style="font-size:11.5px; color:#b88a3e; font-weight:600; margin-bottom:3px;">◈ 结构短板</div>
-          <div style="font-size:13px;">${esc(r.bottleneck)}</div>
-        </div>
-        <div style="padding:10px 12px; border-radius:8px; background:var(--ink); color:#f6f5f0;">
-          <div style="font-size:11.5px; color:#d9b36c; font-weight:600; margin-bottom:3px;">⚡ 下周唯一高杠杆动作</div>
-          <div style="font-size:13px;">${esc(r.nextLeverage)}</div>
-        </div>
-      `;
-      if (r.suggestedQuest && r.suggestedQuest.title) {
-        adoptBtn.style.display = 'inline-flex';
-        adoptBtn.disabled = false;
-        adoptBtn.textContent = '采纳杠杆为主线';
-        adoptBtn.onclick = async () => {
-          adoptBtn.disabled = true;
-          await api('/api/growth/quests', {
-            method: 'POST',
-            body: JSON.stringify({
-              kind: 'main',
-              title: r.suggestedQuest.title,
-              attrId: r.suggestedQuest.attrId || 'focus',
-              estMin: r.suggestedQuest.estMin || 25,
-              rewardMin: 15,
-              rewardExp: 40,
-              lastNote: '由系统战略周报诊断立项',
-            }),
-          });
-          playSystemChime();
-          adoptBtn.textContent = '已加入今日主线';
-          await refresh();
-        };
-      }
     };
 
     function applyThemeDom(dark) {
@@ -4678,7 +4128,7 @@
     pilotManual.onclick = () => changePilot('manual');
     document.getElementById('pilotHealth').onclick = () => {
       pilotDialog.close();
-      return window.openHealthModal();
+      return window.openHealthModal?.();
     };
 
     document.getElementById('synthChronicleBtn').onclick = async () => {
@@ -4802,6 +4252,9 @@
                 window.dispatchEvent(new CustomEvent('sg:camera-force-stop'));
                 return;
               }
+              if (d && d.kind === 'plugins_updated') {
+                return;
+              }
               if (d && d.message) {
                 if (d.meta && (d.meta.fromExt || d.meta.priority === 'high')) {
                   playSystemChime();
@@ -4844,213 +4297,7 @@
       openStream();
     })();
 
-    // 纯本地零上传摄像头视觉感知引擎（160×120 离屏采样，绝不存图或上传网络）
-    (function initLocalCameraVision() {
-      const deskVisionBtn = document.getElementById('deskVision');
-      if (!deskVisionBtn) return;
-      let visionStatusText = '◉ 视觉感知：关';
-      function syncDeskVision(mode, label) {
-        visionStatusText = label;
-        deskVisionBtn.dataset.vision = mode;
-        deskVisionBtn.setAttribute('aria-pressed', String(mode !== 'off'));
-        deskVisionBtn.setAttribute('aria-label', label);
-      }
-      let stream = null;
-      let video = null;
-      let canvas = null;
-      let ctx = null;
-      let timer = null;
-      let firstSampleTimer = null;
-      let bootTimer = null;
-      let wantCam = false;
-      let starting = false;
-      let prevFrame = null;
-      let lastPresentAt = Date.now();
-      let faceDet = null;
-      try {
-        if (typeof FaceDetector !== 'undefined') faceDet = new FaceDetector({ fastMode: true, maxDetectedFaces: 1 });
-      } catch (err) { console.warn('[host3]', err); }
-
-      async function sampleFrame() {
-        if (!video || !ctx || video.readyState < 2) return;
-        ctx.drawImage(video, 0, 0, 160, 120);
-        const img = ctx.getImageData(0, 0, 160, 120).data;
-
-        let lumaSum = 0;
-        let diffSum = 0;
-        let centerCount = 0;
-        let darkSkinOrFg = 0;
-        const curGray = new Uint8Array(160 * 120);
-        for (let y = 0; y < 120; y++) {
-          for (let x = 0; x < 160; x++) {
-            const idx = (y * 160 + x) * 4;
-            const g = Math.round(img[idx] * 0.299 + img[idx + 1] * 0.587 + img[idx + 2] * 0.114);
-            curGray[y * 160 + x] = g;
-            lumaSum += g;
-            if (x >= 35 && x <= 125 && y >= 15 && y <= 110) {
-              centerCount++;
-              if (prevFrame) diffSum += Math.abs(g - prevFrame[y * 160 + x]);
-              const r = img[idx], gr = img[idx + 1], b = img[idx + 2];
-              if (r > 70 && gr > 40 && b > 25 && r > gr && r > b && (r - Math.min(gr, b)) > 15) {
-                darkSkinOrFg++;
-              }
-            }
-          }
-        }
-        const ambientLuma = Math.round(lumaSum / (160 * 120));
-        const avgDiff = prevFrame && centerCount ? diffSum / centerCount : 0;
-        const fgRatio = centerCount ? darkSkinOrFg / centerCount : 0;
-        prevFrame = curGray;
-
-        let present = avgDiff > 3.2 || fgRatio > 0.06;
-        let postureHint = ambientLuma < 28 ? 'dark_room' : 'normal';
-        if (faceDet) {
-          try {
-            const faces = await faceDet.detect(canvas);
-            if (faces && faces.length > 0) {
-              present = true;
-              const box = faces[0].boundingBox;
-              if (box && box.width / 160 > 0.44) postureHint = 'too_close';
-            } else if (avgDiff < 2.2) {
-              present = false;
-            }
-          } catch (err) { console.warn('[host3]', err); }
-        }
-
-        const now = Date.now();
-        if (present) lastPresentAt = now;
-        const awaySec = present ? 0 : Math.max(0, Math.round((now - lastPresentAt) / 1000));
-
-        syncDeskVision(
-          present ? 'on' : 'away',
-          present
-            ? `视觉感知：在座 · 光照 ${ambientLuma}`
-            : `视觉感知：离座 ${awaySec >= 60 ? Math.floor(awaySec / 60) + '分' : awaySec + '秒'}`
-        );
-
-        try {
-          await api('/api/camera/pulse', {
-            method: 'POST',
-            body: JSON.stringify({ enabled: true, present, awaySec, ambientLuma, postureHint }),
-          });
-        } catch (err) { console.warn('[host3]', err); }
-      }
-
-      async function stopCam(silent = false) {
-        wantCam = false;
-        starting = false;
-        clearInterval(timer);
-        clearTimeout(firstSampleTimer);
-        clearTimeout(bootTimer);
-        timer = null;
-        firstSampleTimer = null;
-        bootTimer = null;
-        if (video) {
-          try { video.pause(); } catch (err) { console.warn('[host3]', err); }
-          try { video.srcObject = null; } catch (err) { console.warn('[host3]', err); }
-          video = null;
-        }
-        if (stream) {
-          stream.getTracks().forEach((t) => { try { t.stop(); } catch (err) { console.warn('[host3]', err); } });
-          stream = null;
-        }
-        prevFrame = null;
-        localStorage.setItem('sg3_cam_on', '0');
-        syncDeskVision('off', '视觉感知：已关闭');
-        if (!silent) {
-          try {
-            await api('/api/camera/pulse', { method: 'POST', body: JSON.stringify({ enabled: false }) });
-          } catch (err) { console.warn('[host3]', err); }
-        }
-      }
-
-      async function startCam() {
-        if (starting || stream) return;
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          showToast('当前环境不支持摄像头接口');
-          return;
-        }
-        wantCam = true;
-        starting = true;
-        syncDeskVision('starting', '视觉感知：正在启动…');
-        try {
-          const acquired = await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 2, max: 5 } },
-            audio: false,
-          });
-          if (!wantCam) {
-            acquired.getTracks().forEach((t) => { try { t.stop(); } catch (err) { console.warn('[host3]', err); } });
-            starting = false;
-            return;
-          }
-          stream = acquired;
-          video = document.createElement('video');
-          video.srcObject = stream;
-          video.muted = true;
-          video.playsInline = true;
-          await video.play();
-          if (!wantCam) {
-            await stopCam(true);
-            return;
-          }
-          canvas = document.createElement('canvas');
-          canvas.width = 160;
-          canvas.height = 120;
-          ctx = canvas.getContext('2d', { willReadFrequently: true });
-          lastPresentAt = Date.now();
-          starting = false;
-          localStorage.setItem('sg3_cam_on', '1');
-          syncDeskVision('on', '视觉感知：已开启（本地离线分析）');
-          timer = setInterval(sampleFrame, 5000);
-          firstSampleTimer = setTimeout(sampleFrame, 800);
-          showToast('◉ 本地视觉感知已开启（纯离线内存分析，绝不存图或上传）');
-        } catch (e) {
-          starting = false;
-          const reason = e && e.name === 'NotFoundError'
-            ? '没有检测到摄像头，请检查设备连接后重试'
-            : (e && e.name === 'NotAllowedError'
-              ? '没有摄像头访问权限，请在系统设置中允许后重试'
-              : (e && e.name === 'NotReadableError'
-                ? '摄像头无法读取，可能正被其他应用占用'
-                : '摄像头启动失败，请检查设备和系统权限'));
-          showToast(`${reason}；视觉感知保持关闭`);
-          await stopCam(true);
-        }
-      }
-
-      deskVisionBtn.onclick = () => {
-        const active = Boolean(stream || starting || wantCam);
-        const body = panel('视觉感知', [visionStatusText, '本机分析在座状态、环境光与距离。只提交检测结果，不存储或上传画面。'], {
-          [active ? '关闭感知' : '开启感知']: () => (active ? stopCam(false) : startCam()),
-        });
-        const permission = document.createElement('p');
-        body.append(permission);
-        permission.textContent = '摄像头权限 · 系统未提供查询';
-        if (navigator.permissions) navigator.permissions.query({ name: 'camera' }).then(p => {
-          permission.textContent = '摄像头权限 · ' + ({ granted: '已授权', denied: '已拒绝', prompt: '开启时询问' })[p.state];
-        }, err => { permission.textContent = '权限查询失败 · ' + err.message; });
-      };
-      window.__captureVisionFrame = () => {
-        if (!stream || !video || video.readyState < 2) return null;
-        const vw = video.videoWidth || 320;
-        const vh = video.videoHeight || 240;
-        const scale = Math.min(1, 640 / Math.max(vw, vh));
-        const snap = document.createElement('canvas');
-        snap.width = Math.max(1, Math.round(vw * scale));
-        snap.height = Math.max(1, Math.round(vh * scale));
-        const snapCtx = snap.getContext('2d');
-        snapCtx.drawImage(video, 0, 0, snap.width, snap.height);
-        return snap.toDataURL('image/jpeg', 0.82);
-      };
-      syncDeskVision('off', '视觉感知：已关闭');
-      window.addEventListener('sg:camera-force-stop', () => { stopCam(true); });
-      window.addEventListener('storage', (ev) => {
-        if (ev.key === 'sg3_cam_on' && ev.newValue === '0') stopCam(true);
-      });
-      window.addEventListener('pagehide', () => { stopCam(true); });
-      window.addEventListener('beforeunload', () => { stopCam(true); });
-      localStorage.setItem('sg3_cam_on', '0');
-    })();
+    // Local camera vision sensing lives in aurora-vision.mjs
 
     // 严格 CSP（零 unsafe-inline）统一事件委托调度器
     (function setupActionDelegation() {
@@ -5156,136 +4403,20 @@
       }
     });
 
-    // Living Order Stardust Canvas: 专注/心流越深，星尘越有序收敛成同心星轨；空闲时松散漂移
-    (function initOrderStardust() {
-      const canvas = document.getElementById('ambientCanvas');
-      if (!canvas || !canvas.getContext) return;
-      const ctx = canvas.getContext('2d');
-      let W = 0, H = 0, dpr = 1;
-      const mouse = { x: -9999, y: -9999 };
-      const N = 30;
-      const particles = Array.from({ length: N }, (_, i) => ({
-        x: Math.random() * 1200,
-        y: Math.random() * 800,
-        vx: (Math.random() - 0.5) * 0.22,
-        vy: (Math.random() - 0.5) * 0.22,
-        r: 1 + (i % 3) * 0.55,
-        angle: (Math.PI * 2 * i) / N,
-        ring: 140 + (i % 3) * 75,
-        speed: 0.0022 + (i % 4) * 0.0005,
-      }));
-
-      function resize() {
-        dpr = Math.min(2, window.devicePixelRatio || 1);
-        W = window.innerWidth;
-        H = window.innerHeight;
-        canvas.width = Math.round(W * dpr);
-        canvas.height = Math.round(H * dpr);
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      }
-      resize();
-      window.addEventListener('resize', resize);
-      window.addEventListener('pointermove', (ev) => { mouse.x = ev.clientX; mouse.y = ev.clientY; });
-      window.addEventListener('pointerleave', () => { mouse.x = -9999; mouse.y = -9999; });
-
-      let lastFrameMs = 0;
-      let focusBlend = 0;
-      function frame(nowMs) {
-        // 节能限帧 ~30fps（每 32ms 一帧），肉眼平滑且 CPU/GPU 占用减半；切后台彻底零计算
-        if (!document.hidden && nowMs - lastFrameMs >= 32) {
-          lastFrameMs = nowMs;
-          ctx.clearRect(0, 0, W, H);
-          const dark = document.body.classList.contains('dark-theme');
-          const focused = Boolean(runningSession);
-          focusBlend += ((focused ? 1 : 0) - focusBlend) * 0.06;
-          const cx = W * 0.54;
-          const cy = H * 0.36;
-          const dotColor = dark ? 'rgba(165, 192, 255, 0.32)' : 'rgba(84, 112, 228, 0.19)';
-          const dotAccent = dark ? 'rgba(216, 180, 254, 0.36)' : 'rgba(156, 112, 238, 0.18)';
-          const lineColor = dark ? 'rgba(148, 178, 255, 0.085)' : 'rgba(92, 120, 232, 0.055)';
-
-          // 专注/心流态渐显极淡星轨同心参考环，与浑天心流仪呼应
-          if (focusBlend > 0.02) {
-            ctx.save();
-            ctx.strokeStyle = dark
-              ? `rgba(165, 192, 255, ${(0.11 * focusBlend).toFixed(3)})`
-              : `rgba(84, 112, 228, ${(0.08 * focusBlend).toFixed(3)})`;
-            ctx.setLineDash([3, 7]);
-            ctx.lineWidth = 0.9;
-            for (const rad of [140, 215, 290]) {
-              ctx.beginPath();
-              ctx.ellipse(cx, cy, rad, rad * 0.62, 0, 0, Math.PI * 2);
-              ctx.stroke();
-            }
-            ctx.restore();
-          }
-
-          for (const p of particles) {
-            if (focused) {
-              p.angle += p.speed * 1.6;
-              const tx = cx + Math.cos(p.angle) * p.ring;
-              const ty = cy + Math.sin(p.angle) * (p.ring * 0.62);
-              p.x += (tx - p.x) * 0.045;
-              p.y += (ty - p.y) * 0.045;
-            } else {
-              p.x += p.vx * 1.6;
-              p.y += p.vy * 1.6;
-              if (p.x < 0) p.x = W;
-              if (p.x > W) p.x = 0;
-              if (p.y < 0) p.y = H;
-              if (p.y > H) p.y = 0;
-            }
-            const dx = p.x - mouse.x;
-            const dy = p.y - mouse.y;
-            const dist2 = dx * dx + dy * dy;
-            if (dist2 < 14000 && dist2 > 4) {
-              const dist = Math.sqrt(dist2);
-              const f = (1 - dist / 118) * 0.85;
-              p.x += (dx / dist) * f;
-              p.y += (dy / dist) * f;
-            }
-          }
-
-          ctx.strokeStyle = lineColor;
-          ctx.lineWidth = 0.8;
-          for (let i = 0; i < N; i++) {
-            for (let j = i + 1; j < N; j++) {
-              const dx = particles[i].x - particles[j].x;
-              const dy = particles[i].y - particles[j].y;
-              if (dx * dx + dy * dy < 14400) {
-                ctx.beginPath();
-                ctx.moveTo(particles[i].x, particles[i].y);
-                ctx.lineTo(particles[j].x, particles[j].y);
-                ctx.stroke();
-              }
-            }
-          }
-
-          for (let i = 0; i < N; i++) {
-            const p = particles[i];
-            const twinkle = 0.72 + 0.28 * Math.sin(nowMs * 0.002 + i * 1.3);
-            ctx.globalAlpha = twinkle;
-            ctx.fillStyle = i % 3 === 0 ? dotAccent : dotColor;
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-            ctx.fill();
-          }
-          ctx.globalAlpha = 1;
-        }
-        ambientFrame = requestAnimationFrame(frame);
-      }
-      let ambientFrame;
-      function syncAmbient() {
-        cancelAnimationFrame(ambientFrame);
-        if (!motionPaused()) ambientFrame = requestAnimationFrame(frame);
-        if (reduceMotion.matches) ctx.clearRect(0,0,W,H);
-      }
-      document.addEventListener('visibilitychange',syncAmbient);
-      reduceMotion.addEventListener('change',syncAmbient);
-      window.addEventListener('sg:overlays',syncAmbient);
-      syncAmbient();
-    })();
+    // Expose clean read-only core bridge for modular Aurora ES modules
+    window.__sgCore = Object.freeze({
+      api,
+      esc,
+      fmtTime,
+      motion,
+      motionPaused,
+      showToast,
+      playSystemChime,
+      panel,
+      refresh,
+      loadObsidianStatus,
+      getState: () => STATE,
+      isFocusing: () => Boolean(runningSession),
+    });
 
     refresh();
-    void window.refreshCloudBadge();
-    void window.refreshLocalAiBadge();

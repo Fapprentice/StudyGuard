@@ -15,12 +15,6 @@ function localDayKey(isoOrMs) {
   return `${y}-${m}-${day}`;
 }
 
-function localHourOf(isoOrMs) {
-  const d = new Date(isoOrMs);
-  if (Number.isNaN(d.getTime())) return -1;
-  return d.getHours();
-}
-
 function mean(arr) {
   if (!arr || !arr.length) return 0;
   return arr.reduce((a, b) => a + b, 0) / arr.length;
@@ -98,85 +92,35 @@ export function gradeFeynmanOffline({ title = '', note = '', userAnswer = '', ch
 }
 
 export function computeCausalInsights({
-  artifacts = [],
-  ledgerEvents = [],
-  watchSnapshots = [],
-  relapseLogs = [],
+  daily = [],
   nowMs = Date.now(),
   windowDays = 14,
 } = {}) {
-  const cutoffMs = nowMs - Math.max(3, Number(windowDays) || 14) * 86400000;
-  const byDay = new Map();
-  const studyByHour = new Array(24).fill(0);
-  const entertainByHour = new Array(24).fill(0);
-
-  function ensureDay(day) {
-    if (!byDay.has(day)) {
-      byDay.set(day, {
-        day,
-        studyMin: 0,
-        entertainMin: 0,
-        artifactCount: 0,
-        relapseCount: 0,
-        sleepHours: null,
-        stressAvg: null,
-      });
+  if (!Number.isSafeInteger(windowDays) || windowDays < 3 || !Number.isFinite(nowMs)) throw new RangeError('invalid activity window');
+  const cutoff = new Date(nowMs);
+  const cutoffMs = cutoff.setDate(cutoff.getDate() - windowDays);
+  const studyByHour = Array(24).fill(0);
+  const entertainByHour = Array(24).fill(0);
+  const activeDays = [];
+  const seen = new Set();
+  for (const d of daily) {
+    if (d.status === 'missing' || d.day <= localDayKey(cutoffMs) || d.day > localDayKey(nowMs)) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d.day) || localDayKey(d.day + 'T12:00:00') !== d.day) throw new RangeError('invalid day');
+    if (seen.has(d.day)) throw new Error('duplicate activity day');
+    seen.add(d.day);
+    if (d.validSec === null || d.pcSec === null || d.entertainSec === null) continue;
+    for (const [seconds, hourly, bins] of [[d.validSec, d.studyHours, studyByHour], [d.entertainSec, d.entertainHours, entertainByHour]]) {
+      if (!Number.isFinite(seconds) || seconds < 0 || seconds > 90000) throw new RangeError('invalid activity seconds');
+      if (hourly === null) continue;
+      if (!Array.isArray(hourly) || hourly.length !== 24 || hourly.some(v => !Number.isFinite(v) || v < 0)
+          || Math.abs(hourly.reduce((a,b) => a + b, 0) - seconds) > 0.001) throw new RangeError('invalid hourly activity');
+      hourly.forEach((v, i) => { bins[i] += v / 60; });
     }
-    return byDay.get(day);
+    if (d.sleepHours !== null && (!Number.isFinite(d.sleepHours) || d.sleepHours <= 0 || d.sleepHours > 24)) throw new RangeError('invalid sleep hours');
+    const artifactCount = d.verifiedOutputs;
+    if (!Number.isSafeInteger(artifactCount) || artifactCount < 0) throw new RangeError('invalid output count');
+    activeDays.push({studyMin: d.validSec / 60, entertainMin: d.entertainSec / 60, artifactCount, sleepHours: d.sleepHours});
   }
-
-  for (const a of Array.isArray(artifacts) ? artifacts : []) {
-    if (!a || a.status === 'revoked') continue;
-    const ts = Date.parse(a.createdAt || a.updatedAt || '');
-    if (!Number.isFinite(ts) || ts < cutoffMs) continue;
-    const day = localDayKey(ts);
-    const row = ensureDay(day);
-    row.artifactCount += 1;
-    const hr = localHourOf(ts);
-    if (hr >= 0) studyByHour[hr] += 15;
-  }
-
-  for (const ev of Array.isArray(ledgerEvents) ? ledgerEvents : []) {
-    if (!ev) continue;
-    const ts = Date.parse(ev.ts || ev.at || '');
-    if (!Number.isFinite(ts) || ts < cutoffMs) continue;
-    const day = localDayKey(ts);
-    const row = ensureDay(day);
-    const hr = localHourOf(ts);
-    const sec = Math.abs(Number(ev.deltaSec || 0));
-    const min = sec > 0 ? sec / 60 : Math.abs(Number(ev.deltaMin || 0));
-    if (ev.type === 'earn' || ev.type === 'earn_study' || ev.source === 'study') {
-      row.studyMin += min;
-      if (hr >= 0) studyByHour[hr] += min;
-    } else if (ev.type === 'consume' || ev.type === 'use' || ev.source === 'pc' || ev.source === 'mobile') {
-      row.entertainMin += min;
-      if (hr >= 0) entertainByHour[hr] += min;
-    }
-  }
-
-  for (const r of Array.isArray(relapseLogs) ? relapseLogs : []) {
-    const ts = Date.parse((r && (r.ts || r.at)) || '');
-    if (!Number.isFinite(ts) || ts < cutoffMs) continue;
-    const day = localDayKey(ts);
-    ensureDay(day).relapseCount += 1;
-    const hr = localHourOf(ts);
-    if (hr >= 0) entertainByHour[hr] += 10;
-  }
-
-  for (const w of Array.isArray(watchSnapshots) ? watchSnapshots : []) {
-    if (!w) continue;
-    const ts = Date.parse(w.ts || w.receivedAt || w.measuredAt || '');
-    if (!Number.isFinite(ts) || ts < cutoffMs) continue;
-    const day = localDayKey(ts);
-    const row = ensureDay(day);
-    const sh = Number(w.sleepHours ?? (w.sleepMin ? w.sleepMin / 60 : NaN));
-    if (Number.isFinite(sh) && sh > 0 && sh <= 16) row.sleepHours = sh;
-    const st = Number(w.stress);
-    if (Number.isFinite(st) && st > 0 && st <= 100) row.stressAvg = st;
-  }
-
-  const days = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
-  const activeDays = days.filter((d) => d.studyMin > 0 || d.entertainMin > 0 || d.artifactCount > 0 || d.sleepHours !== null);
 
   if (activeDays.length < 3) {
     return {
@@ -185,7 +129,7 @@ export function computeCausalInsights({
       daysCollected: activeDays.length,
       minDays: 3,
       windowDays,
-      summary: `已收集 ${activeDays.length}/3 天有效多源行为数据，满 3 天后自动解锁跨周因果归因。`,
+      summary: `已收集 ${activeDays.length}/3 天有效多源行为数据，满 3 天后展示已观测时段的统计。`,
       findings: [],
       recommendations: [],
     };
@@ -207,7 +151,7 @@ export function computeCausalInsights({
       findings.push({
         id: 'sleep_threshold',
         category: 'vital',
-        title: '睡眠门槛显著影响专注与抗分心能力',
+        title: '不同睡眠时长下的观测差异',
         evidence: `睡眠 ≥6.5h 日均专注 ${goodStudy} 分、娱乐消耗 ${goodEnt} 分；睡眠 <6.5h 日均专注 ${lowStudy} 分、娱乐消耗 ${lowEnt} 分。`,
         confidence: Math.min(0.95, 0.55 + sleepDays.length * 0.05),
       });
@@ -235,7 +179,7 @@ export function computeCausalInsights({
       id: 'relapse_hotspot',
       category: 'attention',
       title: `高频娱乐分心窗口集中在 ${label}`,
-      evidence: `近 ${windowDays} 天该 2 小时窗口累计产生 ${Math.round(worstWinVal)} 分钟娱乐/切屏消耗。`,
+      evidence: `近 ${windowDays} 天该 2 小时窗口累计产生 ${Math.round(worstWinVal)} 分钟已识别娱乐。`,
       confidence: 0.78,
     });
     recommendations.push({
@@ -260,8 +204,8 @@ export function computeCausalInsights({
     findings.push({
       id: 'golden_focus_window',
       category: 'chronobiology',
-      title: `你的实测黄金专注时段为 ${label}`,
-      evidence: `近 ${windowDays} 天该窗口有效专注与成果产出密度最高（分值 ${Math.round(bestWinVal)}）。`,
+      title: `已记录的有效学习集中在 ${label}`,
+      evidence: `近 ${windowDays} 天该窗口累计有效学习 ${Math.round(bestWinVal)} 分钟。`,
       confidence: 0.82,
     });
     recommendations.push({
@@ -286,7 +230,7 @@ export function computeCausalInsights({
       totalArtifacts,
       sleepSampleDays: sleepDays.length,
     },
-    summary: `近 ${activeDays.length} 个活跃日均有效专注 ${avgStudy} 分钟、沉淀 ${totalArtifacts} 份成果，识别出 ${findings.length} 条可执行因果规律。`,
+    summary: `近 ${activeDays.length} 个采样日，已观测时段日均有效学习 ${avgStudy} 分钟、沉淀 ${totalArtifacts} 份成果，识别出 ${findings.length} 条观测趋势。`,
     findings,
     recommendations,
   };

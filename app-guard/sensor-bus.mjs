@@ -109,6 +109,7 @@ export const DEVICE_SIGNAL_SCHEMA = {
   fields: {
     deviceId: 'string (required, unique ID, max 64 chars)',
     deviceName: 'string (optional display name)',
+    entertainmentInterval: 'phone only, optional {startMs, endMs}, Unix ms, max 24h, no future time',
     deviceType: 'pc | phone | watch | camera | ring | tablet | radar | lamp | generic',
     capabilities: 'string[] (presence | sleep | vital | activity | environment | focus)',
     confidence: 'number 0.1..1.0 (default 0.85)',
@@ -382,11 +383,20 @@ export function createSensorBus({ dataDir = '', nowFn = () => Date.now() } = {})
     return listDevices();
   }
 
+  function removeDevice(deviceId) {
+    const key = String(deviceId || '').trim();
+    if (!key) return false;
+    const removed = devices.delete(key);
+    if (removed) persist(true);
+    return removed;
+  }
+
   return {
     ingest,
     listDevices,
     fuse,
     reload,
+    removeDevice,
     schema: () => DEVICE_SIGNAL_SCHEMA,
   };
 }

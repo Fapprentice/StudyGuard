@@ -1,3 +1,5 @@
+import { verifiedWatchSleepHours } from './watch.mjs';
+import { dayOf } from './validtime.mjs';
 import path from 'node:path';
 import { computeCausalInsights, gradeFeynmanOffline } from './causal-insights.mjs';
 import {
@@ -19,7 +21,7 @@ export function isPathInsideVault(vaultPath, targetPath) {
 
 export async function handleAiRoutes(req, res, {
   url, port, cors, originOk, tokenOk, readBody, emitSystemPulse,
-  AGENT, OBSIDIAN, HEALTH, GROWTH, QUOTA2, WATCH, LOCAL_AI_RUNTIME = null,
+  AGENT, OBSIDIAN, HEALTH, GROWTH, QUOTA2, ACTIVITY, WATCH, LOCAL_AI_RUNTIME = null,
   getAiModelCfg, getCloudModelCfg = null, aiDispatch = null, quotaAudit,
 }) {
   const hasModel = (mcfg) => Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
@@ -254,10 +256,14 @@ export async function handleAiRoutes(req, res, {
       : (q.artifacts || []).find((a) => a && a.status !== 'revoked' && String(a.note || '').trim().length >= 12);
     if (!art) return sendJson(res, 404, { ok: false, error: '未找到对应学习成果卡片' }, cors);
 
-    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const todayPrefix = dayOf();
     const countFeynmanToday = () => {
       const ledgerRecent = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(200) : [];
-      return ledgerRecent.filter((e) => e && e.source === 'feynman_unlock' && String(e.ts || '').startsWith(todayPrefix)).length;
+      return ledgerRecent.filter((e) => {
+        if (!e || e.source !== 'feynman_unlock' || !e.ts) return false;
+        const ms = Date.parse(e.ts);
+        return Number.isFinite(ms) ? dayOf(ms) === todayPrefix : String(e.ts).startsWith(todayPrefix);
+      }).length;
     };
     if (countFeynmanToday() >= 4) {
       return sendJson(res, 429, { ok: false, error: '今日「费曼考题换娱乐」已达上限（4/4 次），请通过推进主线获取额度。' }, cors);
@@ -324,34 +330,17 @@ export async function handleAiRoutes(req, res, {
 
   // 4) 跨周因果洞察（纯离线统计）
   if (url === '/api/growth/causal-insights' && req.method === 'GET') {
-    const q = GROWTH.loadQuests();
-    const ledgerEvents = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(500) : [];
-    const wSt = WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {};
-    const watchSnapshots = [];
-    if (wSt && wSt.latest) {
-      const wm = wSt.latest.metrics || {};
-      watchSnapshots.push({
-        ts: wSt.lastSyncAt || new Date().toISOString(),
-        sleepHours: wm.sleep && wm.sleep.hours != null ? wm.sleep.hours : (wSt.latest.sleep && wSt.latest.sleep.hours),
-        stress: wm.stress != null ? (typeof wm.stress === 'object' ? wm.stress.value : wm.stress) : (wSt.latest.stress && wSt.latest.stress.value),
-      });
-    }
-    if (Array.isArray(wSt && wSt.history)) {
-      for (const h of wSt.history) watchSnapshots.push(h);
-    }
     return sendJson(res, 200, computeCausalInsights({
-      artifacts: q.artifacts || [],
-      ledgerEvents,
-      watchSnapshots,
-      relapseLogs: q.relapseLogs || [],
+      daily: ACTIVITY ? ACTIVITY.recent(14) : [],
     }), cors);
   }
 
   // 5) 浏览器划词大白话拆解 + 写入 Obsidian
   if (url === '/api/ai/explain-selection' && req.method === 'POST') {
     const reqOrigin = String((req.headers && req.headers.origin) || '');
-    const isBrowserExt = /^chrome-extension:\/\/[a-z]{16,40}$/i.test(reqOrigin)
-      && reqOrigin === String(process.env.STUDYGUARD_EXTENSION_ORIGIN || '');
+    const extId = String(process.env.STUDYGUARD_EXTENSION_ID || '').trim();
+    const allowedExtOrigin = String(process.env.STUDYGUARD_EXTENSION_ORIGIN || '').trim() || (extId ? `chrome-extension://${extId}` : '');
+    const isBrowserExt = /^chrome-extension:\/\/[a-z]{16,40}$/i.test(reqOrigin) && reqOrigin === allowedExtOrigin;
     if (!originOk(req, port) && !isBrowserExt && !tokenOk(req, AGENT.token)) {
       return sendJson(res, 403, { ok: false, msg: '仅接受本机或浏览器扩展调用' }, cors);
     }
@@ -452,6 +441,7 @@ export async function handleAiRoutes(req, res, {
     const activeMain = (q.main || []).find((m) => m && m.status !== 'done') || (q.main || [])[0] || null;
     const qSum = QUOTA2.summary() || {};
     const wSt = WATCH && typeof WATCH.status === 'function' ? WATCH.status() : {};
+    const today = ACTIVITY?.recent(1)[0];
     const hour = new Date().getHours();
     const stage = String((body && body.stage) || (hour < 11 ? 'morning' : (hour >= 20 ? 'evening' : 'progress')));
     try {
@@ -459,9 +449,9 @@ export async function handleAiRoutes(req, res, {
         persona: profile.persona || {},
         stage,
         mainTitle: (activeMain && activeMain.title) || '',
-        sleepHours: wSt?.latest?.metrics?.sleep?.hours ?? wSt?.latest?.sleep?.hours ?? null,
+        sleepHours: verifiedWatchSleepHours(wSt),
         vitalLabel: (wSt.hostVitalState && wSt.hostVitalState.label) || '平稳',
-        studyMinToday: Math.round(Number(qSum.earnedMin || 0) / 2),
+        studyMinToday: today?.validSec == null ? null : Math.round(today.validSec / 60),
         remainMin: Math.round(Number(qSum.remainMin || 0)),
         ambientLux: null,
         recentArtifacts: (q.artifacts || []).slice(0, 4),

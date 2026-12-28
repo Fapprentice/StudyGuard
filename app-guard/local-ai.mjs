@@ -449,7 +449,7 @@ export async function generatePersonaBriefing(
     mainTitle = '',
     sleepHours = null,
     vitalLabel = '',
-    studyMinToday = 0,
+    studyMinToday = null,
     remainMin = 0,
     ambientLux = null,
     recentArtifacts = [],
@@ -474,7 +474,7 @@ export async function generatePersonaBriefing(
       role: 'user',
       content: [
         `当前主线：${mainTitle || '未设定'}`,
-        `今日有效专注：${studyMinToday} 分钟 ｜ 剩余娱乐预算：${remainMin} 分钟`,
+        `今日有效专注：${studyMinToday === null ? '未知' : studyMinToday + ' 分钟'} ｜ 剩余娱乐预算：${remainMin} 分钟`,
         sleepHours != null ? `手表睡眠：${sleepHours} 小时（状态：${vitalLabel || '平稳'}）` : `体征状态：${vitalLabel || '未接入'}`,
         ambientLux != null ? `书桌雷达环境光：${ambientLux} lx` : '',
         artLines.length ? `今日/近期真实沉淀：\n${artLines.join('\n')}` : '今日暂无新沉淀成果',

@@ -12,7 +12,7 @@
 import { readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
-function dayOf(d = new Date()) {
+export function dayOf(d = new Date()) {
   const dt = d instanceof Date ? d : new Date(d);
   return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
 }
@@ -28,12 +28,13 @@ function empty(day) {
     sessionSec: 0,      // 当前连续学习秒
     restUntil: 0,       // 强制休息截止（epoch ms）
     restCount: 0,
+    focusSec: 0,
     suspectSec: 0,      // 被判可疑而降权的秒
     updatedAt: new Date().toISOString(),
   };
 }
 
-export function createValidTime({ file, cfg = {}, log = () => {} }) {
+export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
   mkdirSync(path.dirname(file), { recursive: true });
 
   const conf = () => {
@@ -113,14 +114,12 @@ export function createValidTime({ file, cfg = {}, log = () => {} }) {
 
   function load() {
     try {
-      const j = JSON.parse(readFileSync(file, 'utf8'));
-      if (j && j.day === dayOf()) return j;
-      // 跨天：历史由 guard 归档，这里只留一个日切痕迹
-      return { ...empty(dayOf()), prevDay: j && j.day, prevValidSec: j && (j.settledSec + j.pendingSec) };
+      return JSON.parse(readFileSync(file, 'utf8'));
     } catch (err) {
       if (err.code !== 'ENOENT') {
         unreadableDay = dayOf();
         log('VALID-READ', '', err.message);
+        return { ...empty(dayOf()), unreadable: true };
       }
       return empty(dayOf());
     }
@@ -140,19 +139,19 @@ export function createValidTime({ file, cfg = {}, log = () => {} }) {
         if (cleanupError.code !== 'ENOENT') throw cleanupError;
       }
       log('VALID-WRITE', '', e.message);
+      throw e;
     }
   }
 
   function ensure() {
-    if (!st) {
-      st = load();
-    } else {
-      const today = dayOf();
-      if (st.day !== today) {
-        if (st.bucket) { closeBucket(st.bucket); st.bucket = null; }
-        st = { ...empty(today), prevDay: st.day, prevValidSec: st.settledSec + st.pendingSec };
-        save();
-      }
+    if (!st) st = load();
+    if (st.unreadable) unreadableDay = st.day;
+    const today = dayOf();
+    if (st.day !== today) {
+      if (st.bucket) { closeBucket(st.bucket); st.bucket = null; }
+      if (unreadableDay !== st.day) archive?.(st);
+      st = { ...empty(today), prevDay: st.day, prevValidSec: st.settledSec + st.pendingSec };
+      save();
     }
     return st;
   }
@@ -178,20 +177,26 @@ export function createValidTime({ file, cfg = {}, log = () => {} }) {
 
     const ok = enoughInputs && enoughActive;
     const validSec = ok ? Math.round(b.activeSec * weight) : 0;
+    const focusSec = ok && b.focusSec ? Math.round(b.focusSec * weight) : 0;
+    if (st.focusSec !== undefined) st.focusSec += focusSec;
     if (ok && suspect) st.suspectSec += b.activeSec - validSec;
 
     st.minutes.push({
       m: b.key, at: new Date(b.key * 60000).toISOString(),
       inputs: b.inputs, ticks: b.ticks, activeSec: Math.round(b.activeSec),
-      ok, validSec, suspect,
+      ok, validSec, focusSec, suspect,
     });
-    if (st.minutes.length > 240) st.minutes = st.minutes.slice(-240);
+    if (st.minutes.length > 240) {
+      const old = st.minutes.shift();
+      if (!st.priorHours) st.priorHours = Array(24).fill(0);
+      st.priorHours[new Date(old.at).getHours()] += old.validSec;
+    }
     st.pendingSec += validSec;
     log('VALID-MINUTE', '', `输入 ${b.inputs} 次 · 活跃 ${Math.round(b.activeSec)} 秒 · 有效 ${validSec} 秒${suspect ? ' · 降权' : ''}`);
   }
 
   // 每轮调用。dtSec 本轮秒数；hasInput 本轮是否有新输入；pageActive 页面是否可见活跃
-  function tick({ dtSec = 0, maxGapMs = 9000, hasInput = false, pageActive = true, learning = false } = {}) {
+  function tick({ dtSec = 0, maxGapMs = 9000, hasInput = false, pageActive = true, learning = false, inSession = false } = {}) {
     const s = ensure();
     const c = C();
     const now = Date.now();
@@ -242,12 +247,15 @@ export function createValidTime({ file, cfg = {}, log = () => {} }) {
     const key = Math.floor(now / 60000);
     if (!s.bucket || s.bucket.key !== key) {
       closeBucket(s.bucket);
-      s.bucket = { key, inputs: 0, activeSec: 0, ticks: 0 };
+      s.bucket = { key, focusSec: 0, inputs: 0, activeSec: 0, ticks: 0 };
     }
     s.bucket.ticks += 1;
     if (hasInput) s.bucket.inputs += 1;
     // 页面不可见时只有输入才算活跃，避免「开着页面挂机」
-    if (hasInput || (!c.requirePageActive || pageActive)) s.bucket.activeSec += dtSec;
+    if (hasInput || (!c.requirePageActive || pageActive)) {
+      s.bucket.activeSec += dtSec;
+      if (inSession && s.bucket.focusSec !== undefined) s.bucket.focusSec += dtSec;
+    }
 
     save();
     return {
@@ -307,10 +315,12 @@ export function createValidTime({ file, cfg = {}, log = () => {} }) {
     }
     item.ok = false;
     item.validSec = 0;
+    if (item.focusSec && s.focusSec !== undefined) s.focusSec -= item.focusSec;
     const unredeemed = Math.min(back, s.pendingSec);
     s.pendingSec -= unredeemed;
     s.settledSec -= back - unredeemed;
     save();
+    if (unreadableDay !== s.day) archive?.(s);
     return { ok: true, droppedSec: back };
   }
 
@@ -334,5 +344,10 @@ export function createValidTime({ file, cfg = {}, log = () => {} }) {
     return summary();
   }
 
-  return { tick, settle, summary, studySecToday, studySecAt, studyObservationAt, dropMinute, reload, state: () => ensure() };
+  function measurement() {
+    const state = ensure();
+    return C().enabled && unreadableDay !== state.day ? state : null;
+  }
+
+  return { tick, settle, summary, measurement, studySecToday, studySecAt, studyObservationAt, dropMinute, reload, state: () => ensure() };
 }

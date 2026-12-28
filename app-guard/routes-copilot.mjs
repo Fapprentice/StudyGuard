@@ -78,7 +78,7 @@ export async function handleCopilotRoutes(req, res, {
       let usedAi = false;
       try {
         const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-        const hasLocal = Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+        const hasLocal = typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
         const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
         if (hasLocal || canDispatch) {
           const attrListStr = attrs.map((a) => `${a.id}(${a.name})`).join(', ');
@@ -221,8 +221,13 @@ export async function handleCopilotRoutes(req, res, {
     }
 
     // 副脑高风险动作二次确认接口（仅接受本机页面显式确认，令牌一次性有效）
+  const isAllowedLocalHost = (rawHost) => {
+    const h = String(rawHost || '').trim().toLowerCase();
+    return h === `127.0.0.1:${port}` || h === `localhost:${port}` || h === `[::1]:${port}`;
+  };
+
     if (url === '/api/growth/copilot/confirm' && req.method === 'POST') {
-      if (!isLoopback || !originOk(req, port) || !req.headers.origin || !['127.0.0.1:' + port, 'localhost:' + port].includes(req.headers.host) ||
+      if (!isLoopback || !originOk(req, port) || !req.headers.origin || !isAllowedLocalHost(req.headers.host) ||
           !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
         return sendJson(res, 403, { ok: false, error: '只接受本机副脑确认操作' }, cors);
       }
@@ -268,16 +273,22 @@ export async function handleCopilotRoutes(req, res, {
       let cloud;
       let agentState;
       if ('cloudRevision' in body) {
-        if (!isLoopback || !req.headers.origin || !['127.0.0.1:'+port,'localhost:'+port].includes(req.headers.host) ||
+        if (!isLoopback || !req.headers.origin || !isAllowedLocalHost(req.headers.host) ||
             !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) return sendJson(res,403,{ok:false,error:'请从本机副脑操作'},cors);
+        if (!cloudChat || typeof cloudChat.status !== 'function') {
+          return sendJson(res, 503, { ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }, cors);
+        }
         cloud = cloudChat.status();
         if (!cloud.enabled || cloud.revision!==body.cloudRevision || cloud.mode==='local' || typeof body.message!=='string' || message.length>16000)
           return sendJson(res,400,{ok:false,error:'请核对当前模式及问题长度（最多 16000 字）'},cors);
       }
       if ('agentRevision' in body) {
-        if (!isLoopback || !req.headers.origin || !['127.0.0.1:'+port,'localhost:'+port].includes(req.headers.host) ||
+        if (!isLoopback || !req.headers.origin || !isAllowedLocalHost(req.headers.host) ||
             !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) return sendJson(res,403,{ok:false,error:'请从本机副脑操作'},cors);
-        agentState = cliAgents && typeof cliAgents.status === 'function' ? cliAgents.status() : null;
+        if (!cliAgents || typeof cliAgents.status !== 'function') {
+          return sendJson(res, 503, { ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }, cors);
+        }
+        agentState = cliAgents.status();
         if (!agentState?.ready || agentState.revision !== body.agentRevision || agentState.routeMode === 'local' || typeof body.message !== 'string' || message.length > 16000)
           return sendJson(res, 400, { ok: false, error: '请核对本机 Agent 状态及问题长度（最多 16000 字）' }, cors);
       }
@@ -381,6 +392,7 @@ export async function handleCopilotRoutes(req, res, {
       let agentName = '';
 
       const tryLocal = async (reason) => {
+        if (typeof chatText !== 'function') return false;
         try {
           const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
           const localEndpoint = mcfg?.local && mcfg.provider !== 'agent' && mcfg.protocol !== 'agent';
@@ -641,7 +653,7 @@ export async function handleCopilotRoutes(req, res, {
       let usedAi = false;
       try {
         const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-        const hasLocal = Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+        const hasLocal = typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
         const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
         if (hasLocal || canDispatch) {
           const askMsgs = [
@@ -682,7 +694,7 @@ export async function handleCopilotRoutes(req, res, {
       let feedback = '没有可用核验模型，未解锁额外奖励。';
       let offline = false;
       const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-      const hasLocal = Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+      const hasLocal = typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
       const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
       if (hasLocal || canDispatch) {
         try {

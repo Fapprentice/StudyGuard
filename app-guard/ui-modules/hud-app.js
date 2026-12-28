@@ -47,7 +47,6 @@ function render() {
   const sess = STATE.activeSession;
   const lastTitle = title.textContent;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const coh = STATE.attentionCoherence;
   const fl = STATE.flowChannel;
   const ch = STATE.chronobiology;
 
@@ -206,7 +205,7 @@ minutes.oninput = updateDuration;
 const prevTask = document.getElementById('prevTask');
 const nextTask = document.getElementById('nextTask');
 function selectTask(step) {
-  const tasks = STATE.quests.main;
+  const tasks = Array.isArray(STATE?.quests?.main) ? STATE.quests.main : [];
   const current = tasks.findIndex(task => task.id === choice.dataset.id);
   const task = tasks[current < 0 ? 0 : (current + step + tasks.length) % tasks.length];
   prevTask.hidden = nextTask.hidden = tasks.length < 2;
@@ -228,7 +227,8 @@ picker.querySelector('form').onsubmit = async event => {
   event.preventDefault();
   const durationMin = focusDuration(minutes.valueAsNumber);
   const id = choice.dataset.id;
-  if (STATE.activeSession || !STATE.quests.main.some(m => m.id === id)) {
+  const mains = Array.isArray(STATE?.quests?.main) ? STATE.quests.main : [];
+  if (STATE?.activeSession || !mains.some(m => m.id === id)) {
     selectTask(0);
     notice.textContent = '任务已变化，请重新选择';
     return;
@@ -380,29 +380,36 @@ subscribeOrbSignal((next) => {
 });
 renderOrb();
 load();
-setInterval(render, 1000);
-setInterval(load, 30000);
+const renderTimer = setInterval(() => { if (!document.hidden) render(); }, 1000);
+const loadTimer = setInterval(() => { if (!document.hidden) load(); }, 30000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    render();
+    load();
+  }
+});
 
 (function connectHudPulse() {
   if (typeof EventSource === 'undefined') return;
   let es = null;
   let retryMs = 2000;
   let timer = null;
-  function open() {
+  function closeStream() {
+    clearTimeout(timer);
+    timer = null;
     if (es) {
       try { es.close(); } catch (err) { console.warn('[hud] sse close failed:', err); }
       es = null;
     }
+  }
+  function open() {
+    closeStream();
     try {
       es = new EventSource('/api/growth/stream');
       es.onopen = () => { retryMs = 2000; };
       es.addEventListener('pulse', () => { retryMs = 2000; load(); });
       es.onerror = () => {
-        if (es) {
-          try { es.close(); } catch (err) { console.warn('[hud] sse close on error failed:', err); }
-          es = null;
-        }
-        clearTimeout(timer);
+        closeStream();
         timer = setTimeout(open, retryMs);
         retryMs = Math.min(30000, Math.round(retryMs * 1.8));
       };
@@ -411,4 +418,9 @@ setInterval(load, 30000);
     }
   }
   open();
+  window.addEventListener('pagehide', () => {
+    clearInterval(renderTimer);
+    clearInterval(loadTimer);
+    closeStream();
+  }, { once: true });
 })();

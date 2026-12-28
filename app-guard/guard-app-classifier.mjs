@@ -44,6 +44,7 @@ export function evaluateStudyContext({
     activeSession
     && typeof activeSession === 'object'
     && activeSession.questId
+    && !activeSession.pausedAt
     && !activeSession.decisionTimerOnly
     && Date.parse(activeSession.endAt) > nowMs,
   );

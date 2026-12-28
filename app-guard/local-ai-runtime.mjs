@@ -399,6 +399,7 @@ export function createLocalAiRuntime({
 
   return {
     getConfig,
+    probeEndpoint,
     saveRuntimeConfig,
     getStatus,
     start,

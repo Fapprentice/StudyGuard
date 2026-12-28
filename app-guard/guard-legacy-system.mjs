@@ -1,0 +1,594 @@
+// 旧版系统成长、随机开箱、经验加成卡与规则/人格播报封装
+// 从 guard.mjs 抽离以降低中心粘合复杂度，保持外部 Agent 与 CLI 工具兼容。
+
+import { randomInt } from 'node:crypto';
+import { statSync } from 'node:fs';
+import {
+  DEFAULT_SYS, addExp, rollLoot, pushMsg, pruneSeen, evalAchievements,
+  summaryOf as sysSummaryOf, levelFromExp, titleOf, TITLES, expNeed,
+  boostState, useItem as sysUseItem, settleBoost, BOOST_MINUTES, ITEM_META,
+} from './system.mjs';
+import { decide as brainDecide, DEFAULT_BRAIN, PERSONAS } from './brain.mjs';
+
+const TAUNTS = [
+  { t: '今天的时间在流走', b: '额度是有限的，注意力也是。' },
+  { t: '系统在看着', b: '你不需要向任何人解释，除了明天早上的自己。' },
+  { t: '偷懒是可以的', b: '但它会以分钟的形式，从明天扣回来。' },
+  { t: '提醒一下', b: '学习页面不计额度，娱乐页面双倍。别把两者搞混。' },
+  { t: '记录清零不等人', b: '今天还没结束时，一切都还来得及。' },
+  { t: '一个建议', b: '把最难的那件事放在最前面，剩下的都会变简单。' },
+  { t: '叮', b: '这句话没有别的意思，只是让你知道系统还在。' },
+  { t: '连击说明', b: '连续留下学习记录会延长连击，断一天就归零。' },
+];
+
+export function createLegacySystem(deps) {
+  if (!deps || typeof deps !== 'object') {
+    throw new TypeError('createLegacySystem requires a dependencies object');
+  }
+  const requiredFns = [
+    'sysLoad', 'sysSave', 'getCfg', 'getSys', 'setSys', 'mergeSys',
+    'getCharge', 'getPage', 'writeFileAtomic', 'todayStr',
+    'readState', 'writeState', 'readStudy', 'readTasks',
+    'exchangeRatioNow', 'penaltyRatioNow', 'quotaAudit', 'log',
+  ];
+  for (const name of requiredFns) {
+    if (typeof deps[name] !== 'function') {
+      throw new TypeError(`createLegacySystem requires function dependency: ${name}`);
+    }
+  }
+  if (typeof deps.cfgPath !== 'string' || !deps.cfgPath.trim()) {
+    throw new TypeError('createLegacySystem requires a non-empty cfgPath');
+  }
+  if (!deps.quota2 || typeof deps.quota2.summary !== 'function' || typeof deps.quota2.addEarned !== 'function') {
+    throw new TypeError('createLegacySystem requires a valid quota2 dependency');
+  }
+  const {
+    sysLoad,
+    sysSave,
+    getCfg,
+    cfgPath,
+    onCfgSaved,
+    getSys,
+    setSys,
+    mergeSys,
+    getCharge,
+    getPage,
+    quota2,
+    writeFileAtomic,
+    todayStr,
+    readState,
+    writeState,
+    readStudy,
+    readTasks,
+    exchangeRatioNow,
+    penaltyRatioNow,
+    quotaAudit,
+    log,
+  } = deps;
+
+  let notifyAt = 0;
+  let brainAt = 0;
+  let brainBusy = false;
+  let lastCandSig = '';
+  let lastSpokeAt = 0;
+  let brainHourStamp = -1;
+  let brainHourCount = 0;
+
+  function sysSettleBoost(s) {
+    const done = settleBoost(s);
+    if (!done) return null;
+    const extra = Math.max(0, done.gained - done.base);
+    pushMsg(s, {
+      kind: 'boost', tone: extra > 0 ? 'good' : 'info', dedupe: '',
+      title: '双倍经验结束',
+      body: extra > 0
+        ? `这 ${BOOST_MINUTES} 分钟一共拿到 ${done.gained} 点经验，其中 ${extra} 点是加成多给的。`
+        : `这 ${BOOST_MINUTES} 分钟没学到东西，加成卡白用了 —— 下次挑个真有时间的时候再点。`,
+    });
+    log('BOOST-END', '', `本次获得 ${done.gained} 点经验，加成贡献 ${extra} 点`);
+    return done;
+  }
+
+  function sysGain(s, exp, why = '') {
+    sysSettleBoost(s);
+    let ask = Math.max(0, Math.round(Number(exp) || 0));
+    const b = boostState(s);
+    if (b.active && ask > 0) ask = Math.round(ask * b.mult);
+
+    const r = addExp(s, ask, todayStr(), getSys());
+    if (b.active && r.gained > 0 && s.boost) {
+      s.boost.gained = (Number(s.boost.gained) || 0) + r.gained;
+      s.boost.base = (Number(s.boost.base) || 0) + Math.round(r.gained / b.mult);
+    }
+
+    if (r.levelUp) {
+      const t = titleOf(r.level);
+      pushMsg(s, {
+        kind: 'level', tone: 'good',
+        title: `等级 ${r.from} → ${r.level} · ${t.name}`,
+        body: t.nextName
+          ? `还差 ${t.nextMin - r.level} 级到「${t.nextName}」。${why}`
+          : `${why}已经是最高称号。`,
+      });
+      log('LEVEL-UP', '', `等级 ${r.from} → ${r.level}（${t.name}）${why ? '｜' + why : ''}`);
+    }
+    const fresh = [];
+    for (const a of evalAchievements(s)) {
+      fresh.push(a);
+      pushMsg(s, { kind: 'achv', tone: 'good', title: '成就解锁 · ' + a.name, body: a.desc });
+    }
+    return { ...r, achievements: fresh.map((a) => ({ id: a.id, name: a.name, icon: a.icon, desc: a.desc })) };
+  }
+
+  function sysOpenBox(s, st, reason = '') {
+    const loot = rollLoot(getSys());
+    s.counters.boxesOpened = (s.counters.boxesOpened || 0) + 1;
+    let applied = '';
+    if (loot.kind === 'minute') {
+      st.taskMin = (st.taskMin || 0) + loot.value;
+      writeState(st);
+      applied = `额度 +${loot.value} 分钟`;
+    } else if (loot.kind === 'item') {
+      s.items[loot.item] = (s.items[loot.item] || 0) + (loot.n || 1);
+      applied = '已放进背包';
+    } else {
+      applied = '什么都没抽到';
+    }
+    pushMsg(s, {
+      kind: 'box', tone: loot.kind === 'none' ? 'info' : 'good',
+      title: `开箱 · ${loot.name}`,
+      body: `触发条件：${reason || '完成任务'}。结果：${applied}。`,
+    });
+    log('BOX', '', `${loot.name}｜${applied}`);
+    return { ...loot, applied };
+  }
+
+  function useSystemItem(key = '') {
+    const s = sysLoad();
+    const k = String(key || '');
+    const r = sysUseItem(s, k, Date.now(), {
+      addStudyMin: (min) => {
+        const pr = penaltyRatioNow();
+        const ex = exchangeRatioNow();
+        const ratio = pr.active ? pr.dropTo : ex.ratio;
+        const got = Math.max(0, Math.round((Number(min) || 0) * ratio));
+        if (got > 0) { quota2.addEarned(got); quotaAudit('earn_item', got, '道具：时间存单', { item: k }); }
+        return got;
+      },
+      addEarned: (min) => {
+        const got = Math.max(0, Math.round(Number(min) || 0));
+        if (got > 0) { quota2.addEarned(got); quotaAudit('earn_item', got, '道具：额度卡', { item: k }); }
+        return got;
+      },
+      openBox: () => sysOpenBox(s, readState(), '抽奖券'),
+    });
+    if (r.ok) {
+      const meta = ITEM_META[k];
+      pushMsg(s, {
+        kind: 'item', tone: 'good', dedupe: '',
+        title: meta ? `${meta.name}已使用` : '道具已使用',
+        body: r.msg,
+      });
+      log('ITEM-USE', k, r.msg);
+    }
+    sysSave(s);
+    return { ...sysSnapshot(), ok: r.ok, msg: r.msg };
+  }
+
+  function buildCandidates(ctx) {
+    const { h, study, remainMin, totalMin, entMin, gameMin = 0, today, N, tDone, tTotal } = ctx;
+    const out = [];
+    const add = (o) => out.push(o);
+    const charge = getCharge();
+
+    if (h >= Number(N.morningHour ?? 10) && study.minutes === 0) {
+      add({
+        key: 'not_start',
+        fact: `现在 ${h} 点，今天还没有学习记录，本月额度还剩 ${Math.round(remainMin)} 分钟`,
+        dedupe: 'morning:' + today,
+        fallback: {
+          title: '今天还没有任何记录',
+          body: `${h} 点了，今天还没有学习记录。本月额度还剩 ${Math.round(remainMin)} 分钟。`,
+          tone: 'warn',
+        },
+      });
+    }
+    if (h >= Number(N.noonHour ?? 14) && study.minutes === 0) {
+      add({
+        key: 'half_day_gone',
+        fact: `已经 ${h} 点，学习仍是 0 分钟，今天过了一大半`,
+        dedupe: 'noon:' + today,
+        fallback: {
+          title: '半天已经过去了',
+          body: `${h} 点，今天还没有学习记录。如果计划今天学习，现在开始也来得及。`,
+          tone: 'bad',
+        },
+      });
+    }
+    if (h >= Number(N.eveningHour ?? 20) && tTotal > 0 && tDone < tTotal) {
+      add({
+        key: 'task_miss',
+        fact: `任务 ${tDone}/${tTotal}，还有 ${tTotal - tDone} 条没动，现在 ${h} 点，未完成的部分明天会变成扣减`,
+        dedupe: 'evening:' + today,
+        fallback: {
+          title: `任务还差 ${tTotal - tDone} 条`,
+          body: `${tDone}/${tTotal} 完成。未完成的部分，明天会以惩罚的形式回来。`,
+          tone: 'warn',
+        },
+      });
+    }
+    if (h >= Number(N.lateHour ?? 22) && study.minutes === 0) {
+      add({
+        key: 'day_miss',
+        fact: `现在 ${h} 点，今天还没有学习记录，连击 ${study.streak || 0} 天`,
+        dedupe: 'late:' + today,
+        fallback: {
+          title: '今天还没有学习记录',
+          body: `今天还来得及留下一段学习记录。当前连击 ${study.streak || 0} 天。`,
+          tone: 'info',
+        },
+      });
+    }
+
+    const warnMin = Number(N.entertainWarnMin ?? 25);
+    const repMin = Math.max(5, Number(N.entertainRepeatMin ?? 30));
+    if (entMin >= warnMin) {
+      const bucket = Math.floor(entMin / repMin);
+      add({
+        key: 'entertain',
+        fact: `娱乐页面停留 ${entMin} 分钟，这部分是双倍计费，本月额度只剩 ${Math.round(remainMin)} 分钟`,
+        dedupe: `ent:${today}:${bucket}`,
+        fallback: {
+          title: `娱乐页面 ${entMin} 分钟`,
+          body: entMin >= warnMin * 2
+            ? `已经 ${entMin} 分钟了，这些是双倍计费的。本月额度只剩 ${Math.round(remainMin)} 分钟。`
+            : `在娱乐类页面停留 ${entMin} 分钟。学习页面不计费，换个标签页就行。`,
+          tone: entMin >= warnMin * 2 ? 'bad' : 'warn',
+        },
+      });
+    }
+
+    const gameWarn = Math.max(10, Number(charge.gameWarnMin ?? 30));
+    if (gameMin >= gameWarn) {
+      const gbucket = Math.floor(gameMin / gameWarn);
+      add({
+        key: 'game_time',
+        fact: `今天在游戏里待了 ${gameMin} 分钟，这部分是双倍计费（相当于 ${gameMin * 2} 分钟额度），本月额度只剩 ${Math.round(remainMin)} 分钟`,
+        dedupe: `game:${today}:${gbucket}`,
+        fallback: {
+          title: `游戏 ${gameMin} 分钟 · 双倍计费`,
+          body: gameMin >= gameWarn * 2
+            ? `已经 ${gameMin} 分钟，折合 ${gameMin * 2} 分钟额度。本月剩 ${Math.round(remainMin)} 分钟，再打下去额度会继续减少。`
+            : `游戏按 1 分钟扣 2 分钟额度，今天已经 ${gameMin} 分钟。本月剩 ${Math.round(remainMin)} 分钟额度。`,
+          tone: gameMin >= gameWarn * 2 ? 'bad' : 'warn',
+        },
+      });
+    }
+
+    const warnPct = Number(N.quotaWarnPct ?? 15);
+    if (totalMin > 0 && remainMin > 0 && (remainMin / totalMin) * 100 <= warnPct) {
+      add({
+        key: 'quota_low',
+        fact: `本月额度只剩 ${Math.round(remainMin)} 分钟，共 ${Math.round(totalMin)} 分钟，用完会直接关掉非白名单程序`,
+        dedupe: 'qlow:' + today,
+        fallback: {
+          title: '本月额度快用完了',
+          body: `本月只剩 ${Math.round(remainMin)} 分钟（共 ${Math.round(totalMin)}）。用完会直接关掉非白名单程序。`,
+          tone: 'warn',
+        },
+      });
+    }
+
+    if ((study.streak || 0) >= 3 && h >= 21 && study.minutes === 0) {
+      add({
+        key: 'streak_risk',
+        fact: `连击 ${study.streak} 天，今天还没有学习记录，现在是 ${h} 点`,
+        dedupe: 'streak:' + today,
+        fallback: {
+          title: `连击 ${study.streak} 天还没有更新`,
+          body: '如果今天还计划学习，留下有效记录即可延续连击。',
+          tone: 'warn',
+        },
+      });
+    }
+
+    return out;
+  }
+
+  function buildView(ctx) {
+    const { study, remainMin, totalMin, usedMin, entMin, gameMin = 0, tDone, tTotal, s } = ctx;
+    const nowD = new Date();
+    const hhmm = String(nowD.getHours()).padStart(2, '0') + ':' + String(nowD.getMinutes()).padStart(2, '0');
+    const lv = levelFromExp(s.exp || 0);
+    const ttl = titleOf(lv.level);
+    const ss = study.sessions || [];
+    const last = ss[ss.length - 1];
+    const tail = (s.inbox || [])[(s.inbox || []).length - 1];
+
+    return {
+      clock: hhmm,
+      weekday: nowD.getDay(),
+      studyMin: study.minutes,
+      taskDone: tDone,
+      taskTotal: tTotal,
+      usedMin: Math.round(usedMin ?? (totalMin - remainMin)),
+      totalMin,
+      remainMin,
+      entertainMin: entMin,
+      gameMin,
+      level: lv.level,
+      title: ttl.name,
+      exp: lv.into != null ? lv.into : lv.total,
+      need: lv.need,
+      streak: study.streak || 0,
+      sinceLearnMin: last ? Math.round((Date.now() - new Date(last.at).getTime()) / 60000) : -1,
+      sinceSayMin: tail ? Math.round((Date.now() - new Date(tail.at).getTime()) / 60000) : -1,
+      recent: (s.inbox || []).slice(-3).map((x) => x.title).reverse(),
+    };
+  }
+
+  async function notifierTick(force = false, wait = false) {
+    const SYS = getSys();
+    if (SYS.enabled === false) return [];
+    const N = SYS.notify || {};
+    if (N.enabled === false) return [];
+
+    const now = Date.now();
+    if (!force && now - notifyAt < 20000) return [];
+    notifyAt = now;
+
+    const nowD = new Date();
+    const h = nowD.getHours();
+    const qs = Number(N.quietStart ?? 23);
+    const qe = Number(N.quietEnd ?? 7);
+    const quiet = qs > qe ? (h >= qs || h < qe) : (h >= qs && h < qe);
+    if (quiet && !force) return [];
+
+    const today = todayStr();
+    let s = sysLoad();
+    sysSettleBoost(s);
+    const st = readState();
+    const study = readStudy();
+    const t = readTasks();
+    const quota = quota2.summary();
+    const totalMin = quota.totalMin;
+    const remainMin = quota.remainMin;
+    const sameDay = t.date === today;
+    const tDone = sameDay ? t.done : 0;
+    const tTotal = sameDay ? t.total : 0;
+    const entMin = Math.round((st.entertainSec || 0) / 60);
+    const gameMin = Math.round((st.gameSec || 0) / 60);
+    const before = s.seq;
+
+    const ctx = { h, study, t, usedMin: quota.usedMin, remainMin, totalMin, entMin, gameMin, today, N, tDone, tTotal, s };
+    const all = buildCandidates(ctx);
+    const fresh = all.filter((c) => !s.seen[c.dedupe]);
+    const B = SYS.brain || DEFAULT_BRAIN;
+
+    let committed = false;
+    const deliverCandidate = (_candidate, message) => {
+      if (force) return pushMsg(s, message);
+      if (committed) return null;
+      const latest = sysLoad();
+      const next = pushMsg(latest, message);
+      if (!next) return null;
+      sysSettleBoost(latest);
+      pruneSeen(latest);
+      if (sysSave(latest) !== true) return null;
+      committed = true;
+      s = latest;
+      return next;
+    };
+
+    const emitFallback = (pool) => {
+      const list = (pool || fresh).slice(0, 1);
+      let last = null;
+      for (const c of list) {
+        const m = deliverCandidate(c, {
+          kind: 'sys',
+          tone: c.fallback.tone,
+          title: c.fallback.title,
+          body: c.fallback.body,
+          dedupe: c.dedupe,
+        });
+        if (m) last = m;
+      }
+      if (last) lastSpokeAt = Date.now();
+      return last;
+    };
+
+    if (B.enabled === false) {
+      emitFallback(fresh);
+      if (force) { pruneSeen(s); sysSave(s); }
+      return s.inbox.filter((x) => Number(x.id) > before);
+    }
+
+    const idleMs = (Number(B.idleHours) || 4) * 3600e3;
+    const idleDue = lastSpokeAt > 0 && now - lastSpokeAt > idleMs && (study.minutes > 0 || tTotal > 0);
+    let pool = fresh;
+    if (!pool.length && (force || idleDue)) {
+      if (all.length) {
+        pool = all.slice(0, 4).map((c) => ({
+          ...c,
+          dedupe: c.dedupe + ':again',
+          fact: c.fact + '（这件事今天已经提过，这次换个角度说，别再重复原话）',
+        }));
+      } else {
+        const pick = TAUNTS[randomInt(0, TAUNTS.length)];
+        pool = [{
+          key: 'idle',
+          fact: `此刻确实没有特别的事。可以把这个意思换个说法：${pick.t} —— ${pick.b}`,
+          dedupe: '',
+          fallback: { title: pick.t, body: pick.b, tone: 'sys' },
+        }];
+      }
+    }
+
+    if (!pool.length && !force && !idleDue) return [];
+
+    const sig = pool.map((c) => c.key).join(',');
+    const candChanged = !!sig && sig !== lastCandSig;
+    lastCandSig = sig;
+
+    const gapMs = Math.max(30, Number(B.minGapSec ?? 300)) * 1000;
+    const hourKey = Math.floor(now / 3600e3);
+    if (hourKey !== brainHourStamp) {
+      brainHourStamp = hourKey;
+      brainHourCount = 0;
+    }
+    const quotaOk = brainHourCount < Math.max(1, Number(B.maxPerHour) || 6);
+    const canAsk = !brainBusy && quotaOk && (force || candChanged || now - brainAt >= gapMs);
+    if (!canAsk) return [];
+
+    const job = (async () => {
+      brainBusy = true;
+      brainAt = Date.now();
+      try {
+        const view = buildView(ctx);
+        const r = await brainDecide({ view, cands: pool, pageCfg: getPage(), brain: B, force });
+        if (!r.ok) {
+          log('BRAIN-FALLBACK', '', (r.err || '模型不可用') + '，改用固定文案');
+          emitFallback(pool);
+          return;
+        }
+        if (!r.item) {
+          log('BRAIN-SILENT', '', `模型选择不说（${r.ms}ms）`);
+          return;
+        }
+        brainHourCount += 1;
+        const picked = pool.find((c) => c.key === (r.item.pick || '')) || pool[0];
+        const m = deliverCandidate(picked, {
+          kind: 'sys',
+          tone: r.item.tone || 'info',
+          title: r.item.title,
+          body: r.item.body,
+          dedupe: picked && picked.dedupe ? picked.dedupe : '',
+        });
+        if (m) {
+          lastSpokeAt = Date.now();
+          log('BRAIN-SAY', '', `${r.persona || B.persona}｜${r.ms}ms｜${r.model || ''}${r.retried ? '｜重写一次' : ''}`);
+        } else {
+          log('BRAIN-DUP', '', '同一件事已经说过');
+        }
+      } catch (e) {
+        log('BRAIN-ERR', '', String((e && e.message) || e));
+        emitFallback(pool);
+      } finally {
+        brainBusy = false;
+        if (force) { pruneSeen(s); sysSave(s); }
+      }
+    })();
+
+    const result = job.then(() => s.inbox.filter((x) => Number(x.id) > before));
+    if (wait) return await result;
+    result.catch((err) => log('BRAIN-ASYNC-ERR', '', (err && err.message) || String(err)));
+    return [];
+  }
+
+  function sysSnapshot() {
+    const SYS = getSys();
+    const s = sysLoad();
+    sysSettleBoost(s);
+    sysSave(s);
+    const base = sysSummaryOf(s, SYS);
+    const curve = [];
+    const top = Math.max(30, base.level + 3);
+    let acc = 0;
+    for (let lv = 1; lv <= top; lv++) {
+      const need = expNeed(lv);
+      curve.push({ level: lv, need, from: acc, title: titleOf(lv).name });
+      acc += need;
+    }
+    return {
+      ok: true,
+      enabled: SYS.enabled !== false,
+      ...base,
+      persona: (SYS.brain || DEFAULT_BRAIN).persona,
+      personaName: (PERSONAS[(SYS.brain || DEFAULT_BRAIN).persona] || PERSONAS.cold).name,
+      brainOn: (SYS.brain || DEFAULT_BRAIN).enabled !== false,
+      curve,
+      nextLevelNeed: base.need,
+      titles: TITLES,
+      rules: {
+        critChance: Number(SYS.crit?.chance) || 0,
+        critMult: Number(SYS.crit?.mult) || 2,
+        boxEvery: Number(SYS.boxEvery) || 0,
+        perStudyMin: Number(SYS.exp?.perStudyMin) || 0,
+        perTaskDone: Number(SYS.exp?.perTaskDone) || 0,
+        perDayMet: Number(SYS.exp?.perDayMet) || 0,
+        notify: { ...(SYS.notify || {}) },
+        brain: { ...(SYS.brain || DEFAULT_BRAIN) },
+      },
+    };
+  }
+
+  function setSysConfig(body = {}) {
+    const cfg = getCfg();
+    const cur = cfg.system || {};
+    const next = JSON.parse(JSON.stringify(cur));
+    const clamp = (v, lo, hi, dflt) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : dflt;
+    };
+    if (body.enabled !== undefined) next.enabled = !!body.enabled;
+    if (body.boxEvery !== undefined) next.boxEvery = Math.round(clamp(body.boxEvery, 0, 20, 3));
+    if (body.crit && body.crit.chance !== undefined) {
+      next.crit = { ...(next.crit || {}), chance: clamp(body.crit.chance, 0, 1, 0.15) };
+    }
+    if (body.notify) {
+      const n = { ...(next.notify || {}) };
+      const def = DEFAULT_SYS.notify;
+      for (const k of ['enabled', 'taunt']) {
+        if (body.notify[k] !== undefined) n[k] = !!body.notify[k];
+      }
+      for (const k of ['morningHour', 'noonHour', 'eveningHour', 'lateHour', 'quietStart', 'quietEnd']) {
+        if (body.notify[k] !== undefined) n[k] = Math.round(clamp(body.notify[k], 0, 23, def[k]));
+      }
+      for (const k of ['entertainWarnMin', 'entertainRepeatMin', 'quotaWarnPct', 'tauntEveryMin']) {
+        if (body.notify[k] !== undefined) n[k] = Math.round(clamp(body.notify[k], 1, 600, def[k]));
+      }
+      next.notify = n;
+    }
+    if (body.brain) {
+      const bb = body.brain;
+      const b = { ...(cur.brain || {}) };
+      if (bb.enabled !== undefined) b.enabled = !!bb.enabled;
+      if (bb.persona && PERSONAS[bb.persona]) b.persona = bb.persona;
+      for (const k of ['provider', 'protocol', 'baseUrl', 'model']) {
+        if (bb[k] !== undefined) b[k] = String(bb[k] || '').trim();
+      }
+      if (bb.clearKey) b.apiKey = '';
+      else if (bb.apiKey) b.apiKey = String(bb.apiKey);
+      for (const [k, lo, hi, d] of [
+        ['timeoutMs', 3000, 60000, 20000],
+        ['maxTokens', 60, 600, 200],
+        ['minGapSec', 30, 3600, 300],
+        ['idleHours', 1, 24, 4],
+        ['maxPerHour', 1, 30, 6],
+      ]) {
+        if (bb[k] !== undefined) b[k] = Math.round(clamp(bb[k], lo, hi, d));
+      }
+      if (bb.temperature !== undefined) b.temperature = clamp(bb.temperature, 0, 1.5, 0.85);
+      next.brain = b;
+    }
+    cfg.system = next;
+    writeFileAtomic(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+    if (typeof onCfgSaved === 'function') {
+      try { onCfgSaved(statSync(cfgPath).mtimeMs); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+    }
+    setSys(mergeSys(cfg.system));
+    log('SYS-CFG', '', `成长 ${next.enabled === false ? '关' : '开'}｜开箱每 ${next.boxEvery ?? 3} 条｜播报 ${next.notify?.enabled === false ? '关' : '开'}`);
+    return sysSnapshot();
+  }
+
+  return {
+    buildView,
+    useSystemItem,
+    sysSettleBoost,
+    sysGain,
+    sysOpenBox,
+    notifierTick,
+    sysSnapshot,
+    setSysConfig,
+  };
+}
