@@ -2057,6 +2057,23 @@ test('Codex round-5 cross-module regressions: brain baseUrls isolation, CLI fall
     assert.deepEqual(brainResolved.bases, ['https://new-brain.example.com/v1']);
     assert.equal(brainResolved.apiKey, 'sk-new-brain');
 
+    // Switching provider from openai -> deepseek with new key must clear old baseUrl and use deepseek preset
+    const switchedProvider = resolveT2(modelCfgOf(pageCfg, {
+      provider: 'deepseek',
+      apiKey: 'sk-new-deepseek',
+    }));
+    assert.equal(switchedProvider.provider, 'deepseek');
+    assert.deepEqual(switchedProvider.bases, ['https://api.deepseek.com/v1']);
+    assert.equal(switchedProvider.apiKey, 'sk-new-deepseek');
+
+    // Changing only path case (/v1 -> /V1) must still clear inherited baseUrls
+    const casePathChanged = resolveT2(modelCfgOf(pageCfg, {
+      baseUrl: 'https://old.example.com/V1',
+      apiKey: 'sk-case-path',
+    }));
+    assert.deepEqual(casePathChanged.bases, ['https://old.example.com/V1']);
+    assert.equal(casePathChanged.apiKey, 'sk-case-path');
+
     // 2) local-cli-agents stops fallback to 2nd CLI when plugin disabled while 1st CLI is pending
     const cliFile = path.join(dir, 'cli-agents.json');
     const cliCalls = [];
@@ -2176,25 +2193,36 @@ test('Codex round-5 cross-module regressions: brain baseUrls isolation, CLI fall
       log: () => {},
     });
 
-    // Dec 31: credits Dec pool (100 -> 112), writes Dec 31 taskMin=12, fails at final sysSave
-    assert.throws(() => legYm.sysOpenBox(JSON.parse(readFileSync(sysYmPath, 'utf8')), JSON.parse(readFileSync(stYmPath, 'utf8')), 'dec31'), /dec31 final sysSave boom/);
+    // Dec 31: boxStep=3 credits Dec pool (100 -> 112), writes Dec 31 taskMin=12, fails at final sysSave
+    assert.throws(() => legYm.sysOpenBox(JSON.parse(readFileSync(sysYmPath, 'utf8')), JSON.parse(readFileSync(stYmPath, 'utf8')), 'dec31', { boxStep: 3 }), /dec31 final sysSave boom/);
     assert.equal(qYm.summary().remainMin, 112);
     assert.equal(JSON.parse(readFileSync(stYmPath, 'utf8')).taskMin, 12);
 
-    // Advance across Dec 31 -> Jan 1 (month rollover + day rollover)
+    // Advance across Dec 31 -> Jan 1 (month rollover + day rollover, today done=0)
     fakeNow = new Date(2027, 0, 1, 0, 0, 10);
     writeFileSync(stYmPath, JSON.stringify({ date: '2027-01-01', taskMin: 0, appliedBoxEvents: [] }), 'utf8');
     assert.equal(qYm.summary().monthKey, '2027-01');
     assert.equal(qYm.summary().remainMin, 100);
 
-    // Recover pendingBox on Jan 1: must NOT credit Jan pool again and must NOT inflate Jan 1 taskMin
-    const recBox = legYm.sysOpenBox(JSON.parse(readFileSync(sysYmPath, 'utf8')), JSON.parse(readFileSync(stYmPath, 'utf8')), 'jan1');
+    // Recover yesterday's pendingBox (boxStep=3) on Jan 1 with done=0: must NOT credit Jan pool, must NOT inflate Jan 1 taskMin, AND must NOT set today's lastBoxDone=3!
+    const sysBeforeJan1 = JSON.parse(readFileSync(sysYmPath, 'utf8'));
+    sysBeforeJan1.lastBoxDate = '2026-12-31';
+    sysBeforeJan1.lastBoxDone = 0;
+    const recBox = legYm.sysOpenBox(sysBeforeJan1, JSON.parse(readFileSync(stYmPath, 'utf8')), 'jan1');
     assert.equal(recBox.kind, 'minute');
     assert.equal(qYm.summary().remainMin, 100, 'Jan 1 recovery must NOT double-credit Dec 31 box into Jan pool');
     assert.equal(JSON.parse(readFileSync(stYmPath, 'utf8')).taskMin, 0, 'Jan 1 recovery must NOT inflate Jan 1 daily taskMin');
     const sysAfter = JSON.parse(readFileSync(sysYmPath, 'utf8'));
     assert.equal(sysAfter.counters.boxesOpened, 1);
+    assert.equal(sysAfter.lastBoxDone, 0, 'recovering yesterday boxStep=3 on Jan 1 must NOT consume today box quota');
+    assert.equal(sysAfter.lastBoxDate, '2027-01-01');
     assert.equal(sysAfter.pendingBox, undefined);
+
+    // Later on Jan 1, completing 3 tasks still earns Jan 1's first box!
+    const jan1Box = legYm.sysOpenBox(JSON.parse(readFileSync(sysYmPath, 'utf8')), JSON.parse(readFileSync(stYmPath, 'utf8')), 'jan1-3tasks', { boxStep: 3 });
+    assert.equal(jan1Box.kind, 'minute');
+    assert.equal(qYm.summary().remainMin, 112);
+    assert.equal(JSON.parse(readFileSync(sysYmPath, 'utf8')).lastBoxDone, 3);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

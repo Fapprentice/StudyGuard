@@ -176,8 +176,14 @@ export function createLegacySystem(deps) {
       applied = '什么都没抽到';
     }
     s.counters.boxesOpened = Math.max(s.counters.boxesOpened || 0, pending.seq);
-    if (pending.boxStep > 0) {
+    const today = todayStr();
+    if (pending.boxStep > 0 && pendingCreatedDate === today) {
+      if (s.lastBoxDate && s.lastBoxDate !== today) s.lastBoxDone = 0;
+      s.lastBoxDate = today;
       s.lastBoxDone = (s.lastBoxDone || 0) + pending.boxStep;
+    } else if (s.lastBoxDate && s.lastBoxDate !== today) {
+      s.lastBoxDate = today;
+      s.lastBoxDone = 0;
     }
     if (pending.consumeItem) {
       s.items[pending.consumeItem] = Math.max(0, Number((s.items || {})[pending.consumeItem] || 0) - 1);

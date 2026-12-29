@@ -1575,15 +1575,17 @@ function syncTasks(body = {}, opts = {}) {
     if (delta > 0 || hasPendingBox) {
       sysBusy = true;
       try {
-        if (prev.date !== today && !hasPendingBox) s.lastBoxDone = 0;   // 跨天清零开箱计数
         const boxes = [];
         if (hasPendingBox) {
           boxes.push(sysOpenBox(s, readState(), s.pendingBox.reason || `完成 ${done} 条任务`));
         }
+        if (prev.date !== today || (s.lastBoxDate && s.lastBoxDate !== today)) {
+          s.lastBoxDone = 0;   // 跨天清零当日开箱进度（不因恢复昨日 pendingBox 而污染今日进度）
+          s.lastBoxDate = today;
+        }
 
         let up = { gained: 0, level: s.level || 1, levelUp: false, achievements: [] };
         if (delta > 0) {
-          if (prev.date !== today && hasPendingBox) s.lastBoxDone = 0;
           s.counters.tasksDone = (s.counters.tasksDone || 0) + delta;
           if (critCount > 0) s.counters.crits = (s.counters.crits || 0) + critCount;
 

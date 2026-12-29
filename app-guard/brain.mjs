@@ -219,18 +219,21 @@ export function modelCfgOf(pageCfg, b = {}) {
     timeoutMs: Math.max(2000, Number(override.timeoutMs) || 15000),
     temperature: Number.isFinite(Number(override.temperature)) ? Number(override.temperature) : 0.85,
   };
-  const baseProvider = String(base.provider || '').trim().toLowerCase();
-  const baseUrl = String(base.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+  const effectiveBaseProvider = String(base.provider || (base.kind === 'openai' ? 'custom' : 'deepseek')).trim().toLowerCase();
+  const baseUrl = String(base.baseUrl || '').trim().replace(/\/+$/, '');
   const nextProvider = String(override.provider || '').trim().toLowerCase();
-  const nextBaseUrl = String(override.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+  const nextBaseUrl = String(override.baseUrl || '').trim().replace(/\/+$/, '');
+  const providerChanged = Boolean(nextProvider && nextProvider !== effectiveBaseProvider);
   const endpointChanged = Boolean(
     (nextBaseUrl && nextBaseUrl !== baseUrl)
-    || (nextProvider && baseProvider && nextProvider !== baseProvider)
+    || providerChanged
     || (Array.isArray(override.baseUrls) && override.baseUrls.length > 0),
   );
   if (override.provider) t2.provider = override.provider;
   if (override.protocol) t2.protocol = override.protocol;
+  else if (providerChanged) delete t2.protocol;
   if (override.baseUrl) t2.baseUrl = override.baseUrl;
+  else if (providerChanged) delete t2.baseUrl;
   if (Array.isArray(override.baseUrls)) t2.baseUrls = override.baseUrls;
   else if (endpointChanged) delete t2.baseUrls;
   if (override.model) t2.model = override.model;

@@ -339,6 +339,7 @@ export function createPageEngine(deps) {
     }
     if (body.provider && body.provider !== previousProvider && body.protocol === undefined) t2.protocol = '';
     const providerChanged = body.provider !== undefined && body.provider !== previousProvider;
+    if (providerChanged && body.baseUrl === undefined) t2.baseUrl = '';
     const baseUrlChanged = body.baseUrl !== undefined && String(prevT2.baseUrl || '').trim().replace(/\/+$/, '') !== String(t2.baseUrl || '').trim().replace(/\/+$/, '');
     if ((providerChanged || baseUrlChanged) && body.baseUrls === undefined) {
       delete t2.baseUrls;
@@ -387,6 +388,7 @@ export function createPageEngine(deps) {
     const providerChanged = patch.provider !== undefined && patch.provider !== savedT2.provider;
     const baseUrlChanged = patch.baseUrl !== undefined && String(savedT2.baseUrl || '').trim().replace(/\/+$/, '') !== String(patch.baseUrl || '').trim().replace(/\/+$/, '');
     const mergedT2 = Object.assign({}, savedT2, patch);
+    if (providerChanged && patch.baseUrl === undefined) delete mergedT2.baseUrl;
     if ((providerChanged || baseUrlChanged) && patch.baseUrls === undefined) {
       delete mergedT2.baseUrls;
     }
