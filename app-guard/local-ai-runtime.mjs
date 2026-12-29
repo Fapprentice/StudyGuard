@@ -275,11 +275,17 @@ export function createLocalAiRuntime({
     };
   }
 
+  const terminatedChildren = new WeakSet();
+
   function terminateChild(child, targetPid) {
     if (managedChild === child) {
       managedChild = null;
       managedPid = null;
       managedStartedAt = '';
+    }
+    if (child && typeof child === 'object') {
+      if (terminatedChildren.has(child)) return;
+      terminatedChildren.add(child);
     }
     if (platform === 'win32' && targetPid) {
       const killer = spawnFn('taskkill', ['/PID', String(targetPid), '/T', '/F'], {
@@ -421,20 +427,7 @@ export function createLocalAiRuntime({
 
     const targetPid = managedPid;
     const child = managedChild;
-    managedChild = null;
-    managedPid = null;
-    managedStartedAt = '';
-
-    if (platform === 'win32' && targetPid) {
-      const killer = spawnFn('taskkill', ['/PID', String(targetPid), '/T', '/F'], {
-        shell: false,
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-      if (killer && typeof killer.unref === 'function') killer.unref();
-    } else if (child && typeof child.kill === 'function') {
-      child.kill('SIGTERM');
-    }
+    terminateChild(child, targetPid);
 
     if (managedOnly) {
       return { ok: true, stopped: true, pid: targetPid, managedOnly: true };

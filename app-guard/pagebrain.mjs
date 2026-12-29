@@ -210,7 +210,7 @@ export function resolveT2(cfg = DEFAULT_PAGE_CFG) {
   const protocol = t2.protocol || (t2.kind === 'openai' ? 'openai' : preset.protocol);
   const baseUrl = String(t2.baseUrl || preset.baseUrl || '').replace(/\/+$/, '');
   const model = String(t2.model || (preset.models && preset.models[0]) || '');
-  const apiKey = t2.disableEnvKey ? '' : expandKey(t2.apiKey || '', preset.keyEnv || '');
+  const apiKey = expandKey(t2.apiKey || '', t2.disableEnvKey ? '' : (preset.keyEnv || ''));
 
   // 兼容老配置：t2.baseUrls 是同一协议的多个备选端点（本机 11434 常被保留端口占掉）
   let bases = [baseUrl].filter(Boolean);

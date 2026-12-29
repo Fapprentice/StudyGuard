@@ -235,9 +235,11 @@ export function modelCfgOf(pageCfg, b = {}) {
   if (override.model) t2.model = override.model;
   if (override.apiKey) {
     t2.apiKey = override.apiKey;
+    delete t2.disableEnvKey;
   } else if (endpointChanged) {
-    // 覆盖了模型服务商或端点地址且未显式提供密钥时，严禁从基础 page.t2 继承旧服务密钥
+    // 覆盖了模型服务商或端点地址且未显式提供密钥时，严禁从基础 page.t2 继承旧服务密钥或隐式读取环境变量
     t2.apiKey = '';
+    t2.disableEnvKey = true;
   }
   return { t2 };
 }

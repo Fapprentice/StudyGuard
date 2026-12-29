@@ -145,6 +145,9 @@ export function createAgentJobQueue(deps) {
     const key = String((payload && payload.key) || '').slice(0, 120);
     const dup = j.items.find((x) => x.kind === kind && x.key === key && x.status === 'pending');
     if (dup) return dup.id;
+    if (!Number.isSafeInteger(j.seq) || j.seq >= Number.MAX_SAFE_INTEGER) {
+      throw new RangeError('Agent 任务队列 seq 已达安全整数上限');
+    }
     j.seq += 1;
     const item = {
       id: 'j' + j.seq,

@@ -303,8 +303,8 @@ export function useItem(s, key, now = Date.now(), hooks = {}) {
   }
 
   if (key === 'reroll') {
-    s.items[key] = have - 1;
     const box = typeof hooks.openBox === 'function' ? hooks.openBox() : null;
+    if (!box || !box._consumedItem) s.items[key] = have - 1;
     return { ok: true, msg: box ? `再抽一次：${box.name}` : '抽奖券已用掉', box };
   }
 

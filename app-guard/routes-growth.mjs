@@ -652,7 +652,7 @@ export async function handleGrowthRoutes(req, res, {
           ];
           const chronicleOpts = { maxTokens: 320, temperature: 0.6, timeoutMs: Math.max(25000, Number(mcfg?.timeoutMs) || 25000), priority: 'interactive' };
           const out = canDispatch
-            ? await aiDispatch.dispatch(chronicleMsgs, { scope: 'modules', localCfg: mcfg, localOpts: chronicleOpts, useChatText: true })
+            ? await aiDispatch.dispatch(chronicleMsgs, { scope: 'modules', localCfg: mcfg, localOpts: chronicleOpts, useChatText: true, isActive: aiActive })
             : await chatText(mcfg, chronicleMsgs, chronicleOpts);
           const clean = String((out && out.text) || '').trim();
           if (clean.length >= 10) {
@@ -738,7 +738,7 @@ export async function handleGrowthRoutes(req, res, {
             },
           };
           const out = canDispatch
-            ? await aiDispatch.dispatch(reviewMsgs, { scope: 'modules', deep: true, localCfg: mcfg, localOpts: reviewOpts, useChatText: true })
+            ? await aiDispatch.dispatch(reviewMsgs, { scope: 'modules', deep: true, localCfg: mcfg, localOpts: reviewOpts, useChatText: true, isActive: aiActive })
             : await chatText(mcfg, reviewMsgs, reviewOpts);
           const raw = String((out && out.text) || '').trim();
           const m = raw.match(/\{[\s\S]*\}/);

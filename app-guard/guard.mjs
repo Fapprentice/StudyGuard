@@ -148,6 +148,7 @@ const AI_DISPATCH = createAiDispatcher({
   postLocal: postOpenAiChat,
   chatLocal: chatText,
   isForbidden: (text) => (typeof MEMORY_STORE !== 'undefined' && MEMORY_STORE ? MEMORY_STORE.isTopicForbidden(text) : false),
+  isAiEnabled: () => (typeof PLUGIN_KERNEL !== 'undefined' && PLUGIN_KERNEL ? PLUGIN_KERNEL.isEnabled('ai-engine') : true),
   log: (...a) => log(...a),
 });
 
@@ -1568,58 +1569,67 @@ function syncTasks(body = {}, opts = {}) {
 
   // ---- 系统：任务经验 / 暴击播报 / 开箱 ----
   let sysResult = null;
-  if (SYS.enabled !== false && delta > 0 && !sysBusy) {
-    sysBusy = true;
-    try {
-      const s = sysLoad();
-      if (prev.date !== today) s.lastBoxDone = 0;   // 跨天清零开箱计数
+  if (SYS.enabled !== false && !sysBusy) {
+    const s = sysLoad();
+    const hasPendingBox = Boolean(s.pendingBox && typeof s.pendingBox === 'object');
+    if (delta > 0 || hasPendingBox) {
+      sysBusy = true;
+      try {
+        if (prev.date !== today && !hasPendingBox) s.lastBoxDone = 0;   // 跨天清零开箱计数
+        const boxes = [];
+        if (hasPendingBox) {
+          boxes.push(sysOpenBox(s, readState(), s.pendingBox.reason || `完成 ${done} 条任务`));
+        }
 
-      s.counters.tasksDone = (s.counters.tasksDone || 0) + delta;
-      if (critCount > 0) s.counters.crits = (s.counters.crits || 0) + critCount;
+        let up = { gained: 0, level: s.level || 1, levelUp: false, achievements: [] };
+        if (delta > 0) {
+          if (prev.date !== today && hasPendingBox) s.lastBoxDone = 0;
+          s.counters.tasksDone = (s.counters.tasksDone || 0) + delta;
+          if (critCount > 0) s.counters.crits = (s.counters.crits || 0) + critCount;
 
-      const expAdd = delta * (Number(SYS.exp.perTaskDone) || 0);
-      const up = sysGain(s, expAdd, `完成 ${delta} 条任务`);
+          const expAdd = delta * (Number(SYS.exp.perTaskDone) || 0);
+          up = sysGain(s, expAdd, `完成 ${delta} 条任务`);
 
-      if (critCount > 0) {
-        pushMsg(s, {
-          kind: 'crit', tone: 'good', dedupe: '',
-          title: `暴击 ×${Math.max(1, Number(SYS.crit?.mult) || 2)}`,
-          body: `${critCount} 条任务触发暴击，额度翻倍。`,
-        });
+          if (critCount > 0) {
+            pushMsg(s, {
+              kind: 'crit', tone: 'good', dedupe: '',
+              title: `暴击 ×${Math.max(1, Number(SYS.crit?.mult) || 2)}`,
+              body: `${critCount} 条任务触发暴击，额度翻倍。`,
+            });
+          }
+
+          // 道具奖励直接进背包
+          for (const g of itemsGained) {
+            if (!g.key) continue;
+            s.items[g.key] = (s.items[g.key] || 0) + 1;
+          }
+          if (itemsGained.length) {
+            pushMsg(s, {
+              kind: 'loot', tone: 'good', dedupe: '',
+              title: '任务奖励 · 道具',
+              body: itemsGained.map((g) => g.name).join('、') + '，已放进背包。',
+            });
+          }
+        }
+
+        // 每完成 N 条开一次箱（补发：一次勾很多条也只按次数开；lastBoxDone 与 pendingBox 原子同提）
+        const every = Math.max(0, Number(SYS.boxEvery) || 0);
+        let guard = 0;
+        while (every > 0 && done - (s.lastBoxDone || 0) >= every && guard < 3) {
+          const got = sysOpenBox(s, readState(), `完成 ${done} 条任务`, { boxStep: every });
+          boxes.push(got);
+          guard += 1;
+        }
+
+        sysSave(s);
+        sysResult = {
+          exp: up.gained, level: up.level, levelUp: !!up.levelUp,
+          achievements: up.achievements || [],
+          crit: critCount > 0, critCount, boxes,
+        };
+      } finally {
+        sysBusy = false;
       }
-
-      // 道具奖励直接进背包
-      for (const g of itemsGained) {
-        if (!g.key) continue;
-        s.items[g.key] = (s.items[g.key] || 0) + 1;
-      }
-      if (itemsGained.length) {
-        pushMsg(s, {
-          kind: 'loot', tone: 'good', dedupe: '',
-          title: '任务奖励 · 道具',
-          body: itemsGained.map((g) => g.name).join('、') + '，已放进背包。',
-        });
-      }
-
-      // 每完成 N 条开一次箱（补发：一次勾很多条也只按次数开）
-      const every = Math.max(0, Number(SYS.boxEvery) || 0);
-      const boxes = [];
-      let guard = 0;
-      while (every > 0 && done - (s.lastBoxDone || 0) >= every && guard < 3) {
-        const got = sysOpenBox(s, readState(), `完成 ${done} 条任务`);
-        boxes.push(got);
-        s.lastBoxDone = (s.lastBoxDone || 0) + every;
-        guard += 1;
-      }
-
-      sysSave(s);
-      sysResult = {
-        exp: up.gained, level: up.level, levelUp: !!up.levelUp,
-        achievements: up.achievements || [],
-        crit: critCount > 0, critCount, boxes,
-      };
-    } finally {
-      sysBusy = false;
     }
   }
 
@@ -1861,6 +1871,8 @@ function readState() {
     studyRealSec: Number(s.studyRealSec) || 0,
     // 昨天抽到的「次日多 1 条任务」惩罚
     extraTask: Number(s.extraTask) || 0,
+    // 已入账的遗留宝箱事件 ID（防止 sysSave 失败重试重复累加 taskMin）
+    appliedBoxEvents: Array.isArray(s.appliedBoxEvents) ? s.appliedBoxEvents.filter((x) => typeof x === 'string').slice(-20) : [],
   };
 }
 

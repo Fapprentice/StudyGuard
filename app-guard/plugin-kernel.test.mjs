@@ -19,6 +19,9 @@ import { createAgentJobQueue, validateAgentTaskItems } from './guard-agent-jobs.
 import { createAutopilotLoop } from './guard-autopilot-loop.mjs';
 import { createPageEngine, maskKey } from './guard-page-engine.mjs';
 import { resolveT2 } from './pagebrain.mjs';
+import { modelCfgOf } from './brain.mjs';
+import { createAiDispatcher } from './ai-router.mjs';
+import { prepareOrExecuteAction } from './copilot-actions.mjs';
 import vm from 'node:vm';
 import { BACKUP_WHITELIST } from './backup-diagnostics.mjs';
 import { handleSystemRoutes, buildModuleHealthList } from './routes-system.mjs';
@@ -1489,20 +1492,23 @@ test('Codex round-3 boundary counterexamples: provider/env key isolation, child-
     probeResolvers.shift()(); // resolve start1's 1st probe -> spawns PID 1, enters 2nd probe
     await new Promise((r) => setTimeout(r, 10));
     active1 = false; // disable epoch for start1 while its 2nd probe is still pending
-    // Restart runtime as PID 2
+    await rt.stop(null, { managedOnly: true }); // stop kills PID 1 once
+    // Truly start PID 2 BEFORE start1's 2nd probe resolves!
     let active2 = true;
     const start2 = rt.start({ baseUrl: 'http://127.0.0.1:11434/v1', local: true }, null, { isActive: () => active2 });
     await new Promise((r) => setTimeout(r, 10));
-    probeResolvers.shift()(); // resolve start1's 2nd probe -> must kill ONLY PID 1!
-    await assert.rejects(() => start1, (err) => err && err.code === 'PLUGIN_DISABLED');
+    const start1SecondProbe = probeResolvers.shift();
+    const start2FirstProbe = probeResolvers.shift();
+    start2FirstProbe(); // spawns PID 2 while start1's 2nd probe is STILL pending!
     await new Promise((r) => setTimeout(r, 10));
-    probeResolvers.shift()(); // resolve start2's 1st probe -> spawns PID 2
+    start1SecondProbe(); // start1 wakes up, sees active1=false -> must NOT kill PID 2 and must NOT double-kill PID 1!
+    await assert.rejects(() => start1, (err) => err && err.code === 'PLUGIN_DISABLED');
     await new Promise((r) => setTimeout(r, 10));
     probeResolvers.shift()(); // resolve start2's 2nd probe -> succeeds
     const res2 = await start2;
     assert.equal(res2.ok, true);
     assert.equal(res2.pid, 2);
-    assert.deepEqual(killedPids, [1], 'stale start1 must terminate ONLY PID 1 and never PID 2');
+    assert.deepEqual(killedPids, [1], 'PID 1 killed exactly once and PID 2 never touched');
 
     // 3) routes-copilot /api/growth/feynman/ask skips dispatch if ai-engine disabled while awaiting readBody
     let dispatchCalls = 0;
@@ -1816,6 +1822,213 @@ test('Codex round-3 boundary counterexamples: provider/env key isolation, child-
     confirmAction();
     assert.equal(srStarts, 1, 'SR-only mode must start SpeechRecognition once without deadlocking on busy=true');
     assert.equal(auroraEl.dataset.voice, 'listening');
+  } finally {
+    if (prevOpenAiEnv === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAiEnv;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Codex round-4 cross-module regressions: brain explicit key override, hybrid mid-flight cloud fallback block, 100-cycle dev_pause survival, reroll/readState recovery & MAX_SAFE_INTEGER seq', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-codex-r4-'));
+  const prevOpenAiEnv = process.env.OPENAI_API_KEY;
+  try {
+    // 1) Explicit brain.apiKey overrides inherited disableEnvKey from page.t2; empty key still blocks env fallback
+    process.env.OPENAI_API_KEY = 'sk-env-forbidden';
+    const pageCfgWithDisable = {
+      t2: { provider: 'openai', baseUrl: 'https://a.example.com/v1', model: 'gpt-4o-mini', apiKey: '', disableEnvKey: true },
+    };
+    const resolvedWithBrainKey = resolveT2(modelCfgOf(pageCfgWithDisable, { apiKey: 'sk-brain-explicit' }));
+    assert.equal(resolvedWithBrainKey.hasKey, true);
+    assert.equal(resolvedWithBrainKey.apiKey, 'sk-brain-explicit');
+    const resolvedWithoutKey = resolveT2(modelCfgOf(pageCfgWithDisable, {}));
+    assert.equal(resolvedWithoutKey.hasKey, false);
+    assert.equal(resolvedWithoutKey.apiKey, '');
+
+    // 2) Hybrid mode local inference waits -> plugin disabled mid-flight -> local returns empty -> cloud infer MUST NOT run
+    let cloudInferCalls = 0;
+    let releaseLocalChat;
+    let aiEnabledNow = true;
+    const realDispatch = createAiDispatcher({
+      getLocalCfg: () => ({ local: true, baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5' }),
+      cloudChat: {
+        status: () => ({ enabled: true, mode: 'hybrid', scopes: ['modules'], model: 'gpt-4o', apiKey: 'sk-x' }),
+        withinBudget: () => true,
+        infer: async () => {
+          cloudInferCalls += 1;
+          return 'cloud-should-not-run';
+        },
+      },
+      chatLocal: () => new Promise((resolve) => { releaseLocalChat = resolve; }),
+      postLocal: async () => '',
+      isAiEnabled: () => aiEnabledNow,
+    });
+    const rHybridAsk = mockRes();
+    const hybridAskP = handleCopilotRoutes({ method: 'POST', url: '/api/growth/feynman/ask', headers: {} }, rHybridAsk, {
+      cloudChat: null,
+      cliAgents: null,
+      isLoopback: true,
+      aiDispatch: realDispatch,
+      isAiPluginActive: () => aiEnabledNow,
+      url: '/api/growth/feynman/ask',
+      port: 39100,
+      cors: {},
+      originOk: () => true,
+      readBody: async () => ({ title: '混合推理测试', note: '验证禁用后零云端回退' }),
+      PAGE: {},
+      cfg: {},
+      resolveT2: () => ({ local: true, baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5' }),
+      modelCfgOf: () => ({}),
+      chatText: null,
+      log: () => {},
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    aiEnabledNow = false;
+    releaseLocalChat({ text: '' });
+    await hybridAskP;
+    assert.equal(rHybridAsk.out.status, 200);
+    assert.equal(JSON.parse(rHybridAsk.out.body).usedAi, false);
+    assert.equal(cloudInferCalls, 0, 'hybrid fallback must NOT call cloud infer after plugin disable');
+
+    // 3) guard-agent-jobs rejects MAX_SAFE_INTEGER seq before increment
+    const jDir = path.join(dir, 'jobs-max');
+    mkdirSync(jDir, { recursive: true });
+    writeFileSync(path.join(jDir, 'jobs.json'), JSON.stringify({ seq: Number.MAX_SAFE_INTEGER, items: [] }), 'utf8');
+    const jobsMax = createAgentJobQueue({
+      dataDir: jDir,
+      readJson: (p) => JSON.parse(readFileSync(p, 'utf8')),
+      writeFileAtomic: (p, data) => writeFileSync(p, data, 'utf8'),
+      todayStr: () => '2026-12-29',
+      dateOffset: () => '2026-12-30',
+      getTaskCfg: () => ({}),
+      getTaskDefault: () => ({}),
+      readDailyPlan: () => ({}),
+      writeDailyPlan: () => {},
+      expireDailyRandomTask: () => {},
+      normalizedTaskText: (s) => s,
+      readTasks: () => ({ date: '2026-12-29', items: [] }),
+      hasLegacyTaskPlan: () => false,
+      dailyTaskForRole: () => null,
+      dailyPlanStatus: () => 'idle',
+      publishDailyTasks: () => ({ ok: true }),
+      sysLoad: () => ({ inbox: [], seen: {}, seq: 0 }),
+      sysSave: () => {},
+      pushMsg,
+      log: () => {},
+    });
+    assert.throws(() => jobsMax.submitJob('text', { key: 'overflow', prompt: 'p' }), RangeError);
+
+    // 4) quota2: dev_pause survives 100 short-rest cycles; shared ledger rejects overlapping non-dev pause; copilot start_rest checks ok
+    const qDir = path.join(dir, 'quota-100');
+    mkdirSync(qDir, { recursive: true });
+    const q100 = createQuota2({ file: path.join(qDir, 'monthly.json') });
+    assert.equal(q100.startPause({ durationMin: 0, scope: 'consume', reason: 'dev_pause' }).ok, true);
+    for (let i = 0; i < 100; i++) {
+      const s = q100.startPause({ durationMin: 5, scope: 'consume', reason: `short_rest:cycle-${i}` });
+      assert.equal(s.ok, true);
+      const e = q100.endPause({ id: s.pause.id, scope: 'consume', excludeReason: 'dev_pause' });
+      assert.equal(e.ok, true);
+    }
+    assert.equal(q100.activePauses().some((p) => p.reason === 'dev_pause'), true, 'dev_pause must survive 100 closed short rests');
+    assert.equal(q100.startPause({ durationMin: 5, scope: 'consume', reason: 'manual_pause' }).ok, true);
+    const dupPause = q100.startPause({ durationMin: 5, scope: 'consume', reason: 'copilot_rest:overlap' });
+    assert.equal(dupPause.ok, false);
+    assert.equal(dupPause.error, 'pause_already_active');
+    const copAudits = [];
+    const copOverlap = prepareOrExecuteAction(
+      { type: 'start_rest', args: { minutes: 10, reason: '重叠测试' } },
+      {
+        QUOTA2: q100,
+        GROWTH: {},
+        quotaAudit: (...a) => copAudits.push(a),
+        emitSystemPulse: () => {},
+        confirmed: true,
+      },
+    );
+    assert.equal(copOverlap.ok, false);
+    assert.equal(copAudits.length, 0);
+
+    // 5) Real disk state round-trip (preserving appliedBoxEvents) + reroll ticket preserved on writeState/sysSave failures
+    const boxDir = path.join(dir, 'box-real');
+    mkdirSync(boxDir, { recursive: true });
+    const qBox = createQuota2({ file: path.join(boxDir, 'monthly.json') });
+    const beforeMin = qBox.summary().remainMin;
+    const stateFile = path.join(boxDir, 'state.json');
+    const sysFile = path.join(boxDir, 'system.json');
+    writeFileSync(stateFile, JSON.stringify({ date: '2026-12-29', taskMin: 0 }), 'utf8');
+    writeFileSync(sysFile, JSON.stringify({
+      exp: 0,
+      level: 1,
+      achieved: {},
+      counters: { boxesOpened: 0 },
+      items: { reroll: 1 },
+      inbox: [],
+      seen: {},
+      seq: 0,
+    }), 'utf8');
+    const readRealState = () => {
+      const s = JSON.parse(readFileSync(stateFile, 'utf8'));
+      return {
+        date: s.date,
+        taskMin: Number(s.taskMin) || 0,
+        appliedBoxEvents: Array.isArray(s.appliedBoxEvents) ? s.appliedBoxEvents.filter((x) => typeof x === 'string').slice(-20) : [],
+      };
+    };
+    let failStateOnce = true;
+    let failFinalSysOnce = true;
+    const legReal = createLegacySystem({
+      sysLoad: () => JSON.parse(readFileSync(sysFile, 'utf8')),
+      sysSave: (next) => {
+        if (failFinalSysOnce && !next.pendingBox) {
+          failFinalSysOnce = false;
+          throw new Error('sysSave boom');
+        }
+        writeFileSync(sysFile, JSON.stringify(next, null, 2), 'utf8');
+      },
+      getCfg: () => ({ system: {} }),
+      cfgPath: path.join(boxDir, 'cfg.json'),
+      onCfgSaved: () => {},
+      getSys: () => ({ loot: [{ key: 'min12', w: 100, kind: 'minute', value: 12, name: '幸运时间' }] }),
+      setSys: () => {},
+      mergeSys: (x) => x,
+      getCharge: () => ({}),
+      getPage: () => ({}),
+      quota2: qBox,
+      writeFileAtomic: () => {},
+      todayStr: () => '2026-12-29',
+      readState: readRealState,
+      writeState: (next) => {
+        if (failStateOnce) {
+          failStateOnce = false;
+          throw new Error('state boom');
+        }
+        writeFileSync(stateFile, JSON.stringify(next, null, 2), 'utf8');
+      },
+      readStudy: () => ({}),
+      readTasks: () => ({ items: [] }),
+      exchangeRatioNow: () => ({ ratio: 2 }),
+      penaltyRatioNow: () => ({ active: false }),
+      quotaAudit: () => {},
+      isAiEnabled: () => false,
+      log: () => {},
+    });
+    // Attempt 1: quota2 credited, writeState fails -> reroll ticket is STILL 1 on disk!
+    assert.throws(() => legReal.useSystemItem('reroll'), /state boom/);
+    assert.equal(JSON.parse(readFileSync(sysFile, 'utf8')).items.reroll, 1);
+    assert.equal(qBox.summary().remainMin, beforeMin + 12);
+    // Attempt 2: writeState persists taskMin=12 + appliedBoxEvents, final sysSave fails -> reroll STILL 1
+    assert.throws(() => legReal.useSystemItem('reroll'), /sysSave boom/);
+    assert.equal(JSON.parse(readFileSync(sysFile, 'utf8')).items.reroll, 1);
+    assert.equal(readRealState().taskMin, 12);
+    // Attempt 3: succeeds without doubling taskMin (stays 12, NOT 24) and consumes reroll ticket once
+    const used = legReal.useSystemItem('reroll');
+    assert.equal(used.ok, true);
+    assert.equal(readRealState().taskMin, 12, 'taskMin must stay 12 across real state round-trip retry');
+    assert.equal(qBox.summary().remainMin, beforeMin + 12);
+    const finalSys = JSON.parse(readFileSync(sysFile, 'utf8'));
+    assert.equal(finalSys.items.reroll, 0);
+    assert.equal(finalSys.counters.boxesOpened, 1);
+    assert.equal(finalSys.pendingBox, undefined);
   } finally {
     if (prevOpenAiEnv === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = prevOpenAiEnv;

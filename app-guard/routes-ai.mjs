@@ -32,8 +32,8 @@ export async function handleAiRoutes(req, res, {
     msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。',
   }, cors);
   const hasModel = (mcfg) => Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
-  const canUseAi = (mcfg) => hasModel(mcfg) || Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
-  const fetchOpts = (deep = false) => (aiDispatch ? { fetchPost: aiDispatch.createFetchPost({ scope: 'modules', deep }) } : undefined);
+  const canUseAi = (mcfg) => hasModel(mcfg) || Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg, isActive: aiActive }));
+  const fetchOpts = (deep = false) => (aiDispatch ? { fetchPost: aiDispatch.createFetchPost({ scope: 'modules', deep, isActive: aiActive }) } : undefined);
 
   // 1) 多模态识图入库 Obsidian
   if (url === '/api/ai/vision-note' && req.method === 'POST') {

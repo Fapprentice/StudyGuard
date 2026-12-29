@@ -138,7 +138,7 @@ export async function handleCopilotRoutes(req, res, {
             },
           };
           const out = canDispatch
-            ? await aiDispatch.dispatch(decomposeMessages, { scope: 'modules', deep: goal.length >= 80, localCfg: mcfg, localOpts: decomposeOpts, useChatText: true, textForPolicy: goal })
+            ? await aiDispatch.dispatch(decomposeMessages, { scope: 'modules', deep: goal.length >= 80, localCfg: mcfg, localOpts: decomposeOpts, useChatText: true, textForPolicy: goal, isActive: aiActive })
             : await chatText(mcfg, decomposeMessages, decomposeOpts);
           const raw = String((out && out.text) || '').trim();
           const objMatch = raw.match(/\{[\s\S]*\}/);
@@ -572,7 +572,7 @@ export async function handleCopilotRoutes(req, res, {
           }
         } else {
           await tryLocal((cloudWithinBudget || agentWithinBudget) ? 'local_primary' : 'budget_local');
-          if (!usedAi && (cloudWithinBudget || agentWithinBudget)) {
+          if (!usedAi && aiActive() && (cloudWithinBudget || agentWithinBudget)) {
             try {
               if (cloudWithinBudget) await tryCloud('hybrid_fallback');
               else await tryCliAgent('hybrid_agent_fallback');
@@ -769,7 +769,7 @@ export async function handleCopilotRoutes(req, res, {
           ];
           const askOpts = { maxTokens: 260, temperature: 0.5, timeoutMs: Math.max(20000, Number(mcfg?.timeoutMs) || 20000), priority: 'interactive', disableReasoning: true };
           const out = canDispatch
-            ? await aiDispatch.dispatch(askMsgs, { scope: 'modules', localCfg: mcfg, localOpts: askOpts, useChatText: true })
+            ? await aiDispatch.dispatch(askMsgs, { scope: 'modules', localCfg: mcfg, localOpts: askOpts, useChatText: true, isActive: aiActive })
             : await chatText(mcfg, askMsgs, askOpts);
           const clean = String((out && out.text) || '').trim().replace(/^["「]|["」]$/g, '');
           if (clean.length >= 6 && clean.length <= 80) {
@@ -829,7 +829,7 @@ export async function handleCopilotRoutes(req, res, {
             },
           };
           const out = canDispatch
-            ? await aiDispatch.dispatch(verifyMsgs, { scope: 'modules', localCfg: mcfg, localOpts: verifyOpts, useChatText: true })
+            ? await aiDispatch.dispatch(verifyMsgs, { scope: 'modules', localCfg: mcfg, localOpts: verifyOpts, useChatText: true, isActive: aiActive })
             : await chatText(mcfg, verifyMsgs, verifyOpts);
           const raw = String((out && out.text) || '').trim();
           const m = raw.match(/\{[\s\S]*\}/);

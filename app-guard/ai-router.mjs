@@ -277,10 +277,25 @@ export function createAiDispatcher({
   postLocal,
   chatLocal = null,
   isForbidden = () => false,
+  isAiEnabled = null,
   log = () => {},
 } = {}) {
   if (typeof postLocal !== 'function' && typeof chatLocal !== 'function') {
     throw new TypeError('createAiDispatcher requires postLocal or chatLocal');
+  }
+
+  function checkActive(isActive) {
+    if (typeof isAiEnabled === 'function' && !isAiEnabled()) return false;
+    if (typeof isActive === 'function' && !isActive()) return false;
+    return true;
+  }
+
+  function assertActive(isActive) {
+    if (!checkActive(isActive)) {
+      const err = new Error('能力插件「多引擎 AI 与本地模型」当前已关闭');
+      err.code = 'PLUGIN_DISABLED';
+      throw err;
+    }
   }
 
   function cliCanRoute(cliState, scope) {
@@ -305,7 +320,8 @@ export function createAiDispatcher({
     return { text: String((out && out.text) || '').trim(), model: (out && out.model) || localCfg.model };
   }
 
-  function isAvailable({ scope = 'modules', localCfg = null } = {}) {
+  function isAvailable({ scope = 'modules', localCfg = null, isActive = null } = {}) {
+    if (!checkActive(isActive)) return false;
     const local = localCfg || (typeof getLocalCfg === 'function' ? getLocalCfg() : null);
     if (isLocalCfgReady(local)) return true;
     const state = cloudChat && typeof cloudChat.status === 'function' ? cloudChat.status() : null;
@@ -321,10 +337,12 @@ export function createAiDispatcher({
     localOpts = {},
     useChatText = false,
     textForPolicy = '',
+    isActive = null,
   } = {}) {
     if (!Array.isArray(messages) || messages.length === 0) {
       throw new TypeError('messages must be a non-empty array');
     }
+    assertActive(isActive);
     const local = localCfg || (typeof getLocalCfg === 'function' ? getLocalCfg() : null);
     const localReady = isLocalCfgReady(local);
     const cloudState = cloudChat && typeof cloudChat.status === 'function' ? cloudChat.status() : null;
@@ -337,16 +355,19 @@ export function createAiDispatcher({
     const wantDeep = Boolean(deep || needsDepth(policyText));
 
     const callCloud = async (routeReason) => {
+      assertActive(isActive);
       const text = await cloudChat.infer(cloudState, messages);
       return { text, source: '云端', model: cloudState.model, local: false, routeReason };
     };
 
     const callCli = async (routeReason) => {
+      assertActive(isActive);
       const out = await cliAgents.infer(cliState, messages);
       return { text: out.reply, source: '本机Agent', agentId: out.agentId, agentName: out.agentName, model: out.agentName, local: false, routeReason };
     };
 
     const callLocal = async (routeReason) => {
+      assertActive(isActive);
       const out = await runLocal(local, messages, localOpts, useChatText);
       return { text: out.text, source: '本地', model: out.model, local: Boolean(local.local), routeReason };
     };
@@ -378,9 +399,13 @@ export function createAiDispatcher({
           try {
             return await callCloud('depth_cloud');
           } catch (err) {
+            if (err && err.code === 'PLUGIN_DISABLED') throw err;
             log('AI-ROUTER', '', `cloud depth failed, trying fallback: ${err.message || err}`);
             if (cliAllowed) {
-              try { return await callCli('depth_agent'); } catch (cliErr) { log('AI-ROUTER', '', `cli depth failed: ${cliErr.message || cliErr}`); }
+              try { return await callCli('depth_agent'); } catch (cliErr) {
+                if (cliErr && cliErr.code === 'PLUGIN_DISABLED') throw cliErr;
+                log('AI-ROUTER', '', `cli depth failed: ${cliErr.message || cliErr}`);
+              }
             }
             if (localReady) return callLocal('cloud_fallback_local');
             throw err;
@@ -390,6 +415,7 @@ export function createAiDispatcher({
           try {
             return await callCli('depth_agent');
           } catch (err) {
+            if (err && err.code === 'PLUGIN_DISABLED') throw err;
             log('AI-ROUTER', '', `cli depth failed, fallback local: ${err.message || err}`);
             if (localReady) return callLocal('agent_fallback_local');
             throw err;
@@ -401,14 +427,17 @@ export function createAiDispatcher({
           const res = await callLocal((withinBudget || cliAllowed) ? 'local_primary' : 'budget_local');
           if (res.text) return res;
         } catch (err) {
+          if (err && err.code === 'PLUGIN_DISABLED') throw err;
           log('AI-ROUTER', '', `local failed, trying remote fallback: ${err.message || err}`);
           if (!withinBudget && !cliAllowed) throw err;
         }
       }
+      assertActive(isActive);
       if (cloudAllowed && withinBudget) {
         try {
           return await callCloud('hybrid_fallback');
         } catch (err) {
+          if (err && err.code === 'PLUGIN_DISABLED') throw err;
           log('AI-ROUTER', '', `cloud fallback failed: ${err.message || err}`);
           if (cliAllowed) return callCli('hybrid_agent_fallback');
           throw err;
@@ -427,9 +456,9 @@ export function createAiDispatcher({
     return callLocal('local_selected');
   }
 
-  function createFetchPost({ scope = 'modules', deep = false } = {}) {
+  function createFetchPost({ scope = 'modules', deep = false, isActive = null } = {}) {
     return async (mcfg, messages, opts = {}) => {
-      const res = await dispatch(messages, { scope, deep, localCfg: mcfg, localOpts: opts, useChatText: false });
+      const res = await dispatch(messages, { scope, deep, localCfg: mcfg, localOpts: opts, useChatText: false, isActive });
       return res.text;
     };
   }

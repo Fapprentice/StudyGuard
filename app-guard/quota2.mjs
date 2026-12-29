@@ -289,21 +289,46 @@ export function createQuota2({
     return list.some((it) => it.scope === 'all' || it.scope === scope);
   }
 
-  function startPause({ durationMin = 0, scope = 'consume', reason = '', now = nowFn() } = {}) {
+  function trimPauseHistory(list, nowMs = toMs(nowFn())) {
+    const open = [];
+    const closed = [];
+    for (const it of list || []) {
+      if (!it) continue;
+      const isOpen = it.endAt == null || toMs(it.endAt) > nowMs;
+      if (isOpen) open.push(it);
+      else closed.push(it);
+    }
+    const keepClosed = Math.max(0, MAX_PAUSE_HISTORY - open.length);
+    return [...closed.slice(-keepClosed), ...open];
+  }
+
+  function startPause({ durationMin = 0, scope = 'consume', reason = '', allowOverlap = false, now = nowFn() } = {}) {
     const q = p();
     const start = now instanceof Date ? now : new Date(now);
     const dur = Number(durationMin) || 0;
+    const targetScope = scope === 'all' ? 'all' : 'consume';
+    const reasonStr = String(reason || '');
+    if (!allowOverlap && reasonStr !== 'dev_pause') {
+      const overlapping = activePauses(start).some((it) => (
+        it
+        && it.reason !== 'dev_pause'
+        && (it.scope === 'all' || targetScope === 'all' || it.scope === targetScope)
+      ));
+      if (overlapping) {
+        return { ok: false, error: 'pause_already_active' };
+      }
+    }
     const endAt = dur > 0 ? new Date(start.getTime() + dur * 60_000).toISOString() : null;
     const item = {
       id: 'pause_' + randomUUID().replace(/-/g, '').slice(0, 12),
       startAt: start.toISOString(),
       endAt,
-      scope: scope === 'all' ? 'all' : 'consume',
-      reason: String(reason || ''),
+      scope: targetScope,
+      reason: reasonStr,
       epoch: q.epoch,
     };
     const prevPauses = (q.pauseIntervals || []).map((it) => ({ ...it }));
-    q.pauseIntervals = [...(q.pauseIntervals || []), item].slice(-MAX_PAUSE_HISTORY);
+    q.pauseIntervals = trimPauseHistory([...(q.pauseIntervals || []), item], start.getTime());
     const wr = write();
     if (!wr.ok) {
       q.pauseIntervals = prevPauses;
@@ -365,7 +390,7 @@ export function createQuota2({
         existing.endAt = orig.endAt ?? null;
         restored += 1;
       } else {
-        q.pauseIntervals = [...(q.pauseIntervals || []), { ...orig }].slice(-MAX_PAUSE_HISTORY);
+        q.pauseIntervals = trimPauseHistory([...(q.pauseIntervals || []), { ...orig }]);
         restored += 1;
       }
     }

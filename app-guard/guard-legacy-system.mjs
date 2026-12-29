@@ -124,7 +124,7 @@ export function createLegacySystem(deps) {
     return { ...r, achievements: fresh.map((a) => ({ id: a.id, name: a.name, icon: a.icon, desc: a.desc })) };
   }
 
-  function sysOpenBox(s, st, reason = '') {
+  function sysOpenBox(s, st, reason = '', opts = {}) {
     let pending = s.pendingBox && typeof s.pendingBox === 'object' ? s.pendingBox : null;
     if (!pending) {
       const loot = rollLoot(getSys());
@@ -135,6 +135,8 @@ export function createLegacySystem(deps) {
         loot,
         reason: reason || '完成任务',
         creditedValue: loot.kind === 'minute' ? Number(loot.value) || 0 : 0,
+        boxStep: Number(opts.boxStep) || 0,
+        consumeItem: opts.consumeItem ? String(opts.consumeItem) : '',
       };
       s.pendingBox = pending;
       sysSave(s);
@@ -168,6 +170,12 @@ export function createLegacySystem(deps) {
       applied = '什么都没抽到';
     }
     s.counters.boxesOpened = Math.max(s.counters.boxesOpened || 0, pending.seq);
+    if (pending.boxStep > 0) {
+      s.lastBoxDone = (s.lastBoxDone || 0) + pending.boxStep;
+    }
+    if (pending.consumeItem) {
+      s.items[pending.consumeItem] = Math.max(0, Number((s.items || {})[pending.consumeItem] || 0) - 1);
+    }
     pushMsg(s, {
       kind: 'box',
       tone: loot.kind === 'none' ? 'info' : 'good',
@@ -181,12 +189,15 @@ export function createLegacySystem(deps) {
       quotaAudit('earn_box', creditedValue, `开箱奖励：${loot.name}`, { eventId: pending.eventId });
     }
     log('BOX', '', `${loot.name}｜${applied}`);
-    return { ...loot, value: creditedValue, applied };
+    return { ...loot, value: creditedValue, applied, _consumedItem: Boolean(pending.consumeItem) };
   }
 
   function useSystemItem(key = '') {
     const s = sysLoad();
     const k = String(key || '');
+    if (k === 'reroll' && s.pendingBox && s.pendingBox.consumeItem !== 'reroll') {
+      sysOpenBox(s, readState(), s.pendingBox.reason || '未完成开箱恢复');
+    }
     const r = sysUseItem(s, k, Date.now(), {
       addStudyMin: (min) => {
         const pr = penaltyRatioNow();
@@ -201,7 +212,7 @@ export function createLegacySystem(deps) {
         if (got > 0) { quota2.addEarned(got); quotaAudit('earn_item', got, '道具：额度卡', { item: k }); }
         return got;
       },
-      openBox: () => sysOpenBox(s, readState(), '抽奖券'),
+      openBox: () => sysOpenBox(s, readState(), '抽奖券', { consumeItem: 'reroll' }),
     });
     if (r.ok) {
       const meta = ITEM_META[k];

@@ -571,8 +571,16 @@ export function prepareOrExecuteAction(action, {
     if (!QUOTA2 || typeof QUOTA2.startPause !== 'function') return { ok: false, error: '时间钱包未就绪' };
     const minutes = Math.max(1, Math.min(60, Math.round(Number(args.minutes) || 10)));
     const reason = String(args.reason || '副脑安排休息').trim().slice(0, 60);
-    QUOTA2.startPause({ durationMin: minutes, scope: 'consume', reason: `copilot_rest:${reason}` });
-    quotaAudit('copilot_rest', 0, `副脑开启休息 ${minutes} 分钟：${reason}`, { minutes, reason });
+    const pauseRes = QUOTA2.startPause({ durationMin: minutes, scope: 'consume', reason: `copilot_rest:${reason}` });
+    if (!pauseRes || pauseRes.ok !== true) {
+      return {
+        ok: false,
+        error: pauseRes && pauseRes.error === 'pause_already_active'
+          ? '当前已有生效中的休整或放行暂停，请先结束当前暂停'
+          : ((pauseRes && pauseRes.error) || '开启休息暂停落盘失败'),
+      };
+    }
+    quotaAudit('copilot_rest', 0, `副脑开启休息 ${minutes} 分钟：${reason}`, { minutes, reason, pauseId: pauseRes.pause?.id || '' });
     publishQuota();
     const actionTaken = { type: 'start_rest', label: `已开启 ${minutes} 分钟休息暂停（暂停期间不扣娱乐额度）` };
     emitSystemPulse('copilot_action', actionTaken.label, { fromCopilot: true });
