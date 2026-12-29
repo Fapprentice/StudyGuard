@@ -230,3 +230,40 @@ test('no bound across an ambiguous baseline or gap even when the observed counte
   tick(12, true);
   assert.equal(observe(), null);
 });
+
+test('failed credit keeps pending minutes across restart and retry', t => {
+  const { vt, file } = fixture(t);
+  for (let i = 0; i < 15; i++) {
+    vt.tick({dtSec:4, learning:true, hasInput:true});
+    t.mock.timers.tick(4000);
+  }
+  assert.equal(vt.settle({forceClose:true, credit: () => false}), 0);
+  const restarted = createValidTime({ file });
+  assert.equal(restarted.summary().pendingSec, 60);
+  assert.equal(restarted.summary().settledSec, 0);
+  let firstId;
+  assert.throws(() => restarted.settle({ credit(sec, id) {
+    firstId = id;
+    throw new Error('interrupted after credit');
+  } }), /interrupted/);
+  const replay = createValidTime({ file });
+  assert.throws(() => replay.settle(), /invalid pending study credit/);
+  assert.equal(replay.settle({credit: (sec, id) => sec === 60 && id === firstId}), 60);
+  assert.equal(replay.settle(), 0);
+});
+
+test('continuous focus uses closed valid buckets and breaks on gaps, idle or resume', t => {
+  const {vt,start} = fixture(t);
+  const tick = () => vt.tick({dtSec:4,learning:true,inSession:true,hasInput:true});
+  assert.throws(()=>vt.continuousFocusSec(NaN), /focus start/);
+  assert.equal(vt.continuousFocusSec(start),null);
+  for (let i=0;i<31;i++) { tick(); t.mock.timers.tick(4000); }
+  assert.equal(vt.continuousFocusSec(start),120);
+  assert.equal(vt.continuousFocusSec(start+60_000),60);
+  t.mock.timers.tick(20_000);
+  assert.equal(vt.continuousFocusSec(start),null);
+  tick();
+  assert.equal(vt.continuousFocusSec(start),0);
+  vt.tick({dtSec:4,learning:false});
+  assert.equal(vt.continuousFocusSec(start),null);
+});

@@ -264,10 +264,15 @@
     const auroraViews = document.getElementById('auroraViews');
     const deskEl = key => document.getElementById('desk' + key);
     window.deskHome = () => {
+      const fromSubview = !document.body.classList.contains('at-desk');
+      const fromRect = fromSubview ? document.getElementById('deskAskOrb')?.getBoundingClientRect() : null;
+      const askBefore = fromSubview ? document.getElementById('deskAsk')?.getBoundingClientRect() : null;
       document.body.classList.add('at-desk');
       if (auroraViews) auroraViews.hidden = true;
       markDeskTab(0);
+      window.dispatchEvent(new Event('sg:desk'));
       window.scrollTo(0, 0);
+      if (fromSubview && fromRect) window.animateOrbMorph?.('expand', fromRect, askBefore);
       deskEl('Today').focus({ preventScroll: true });
     };
     // Project animated latitude curves of a rippling sphere.
@@ -313,7 +318,8 @@
     function collectReward(origin) {
       if (reduceMotion.matches || document.hidden) return;
       const core = desk.querySelector('.desk-core');
-      const target = core.offsetWidth ? core : document.getElementById('coinsBox');
+      const askOrb = document.getElementById('deskAskOrb');
+      const target = core.offsetWidth ? core : (askOrb && askOrb.offsetWidth ? askOrb : document.getElementById('coinsBox'));
       if (!target.offsetWidth) return;
       const end = target.getBoundingClientRect();
       const start = origin?.getBoundingClientRect();
@@ -349,18 +355,172 @@
       ctx.translate(400,400);
       const miniCanvas = document.getElementById('deskMiniOrb');
       const miniCtx = miniCanvas && typeof miniCanvas.getContext === 'function' ? miniCanvas.getContext('2d') : null;
+      const askOrbBtn = document.getElementById('deskAskOrb');
+      if (askOrbBtn) askOrbBtn.onclick = () => deskEl('Input').focus();
+      const askOrbCanvas = document.getElementById('deskAskOrbCanvas');
+      const askOrbCtx = askOrbCanvas && typeof askOrbCanvas.getContext === 'function' ? askOrbCanvas.getContext('2d') : null;
       const answerEl = document.getElementById('deskAnswer');
-      let visible = false, answerVisible = Boolean(answerEl && !answerEl.hidden), frame = 0, last = 0, phase = 0, pointer = 0, tilt = 0;
+      let visible = false, answerVisible = Boolean(answerEl && !answerEl.hidden), askOrbVisible = !document.body.classList.contains('at-desk'), frame = 0, last = 0, phase = 0, pointer = 0, tilt = 0;
       let orbExpiryTimer = null, orbLeaseTimer = null;
       let currentOrbState = 'idle';
-      function paintStaticOrb(state) {
-        const orbApi = window.StudyGuardOrb;
-        const hue = orbApi ? orbApi.orbProfile(state).hue : 0;
-        drawFilaments(ctx, phase, tilt, hue);
+      let flightCtx = null, flightCanvas = null, cancelOrbMorph = null;
+      function mirrorSubOrbs() {
         if (miniCtx && answerVisible) {
           miniCtx.clearRect(0, 0, miniCanvas.width, miniCanvas.height);
           miniCtx.drawImage(canvas, 0, 0, miniCanvas.width, miniCanvas.height);
         }
+        if (askOrbCtx && askOrbVisible) {
+          askOrbCtx.clearRect(0, 0, askOrbCanvas.width, askOrbCanvas.height);
+          askOrbCtx.drawImage(canvas, 0, 0, askOrbCanvas.width, askOrbCanvas.height);
+        }
+        if (flightCtx && flightCanvas) {
+          flightCtx.clearRect(0, 0, flightCanvas.width, flightCanvas.height);
+          flightCtx.drawImage(canvas, 0, 0, flightCanvas.width, flightCanvas.height);
+        }
+      }
+      function animateOrbMorph(mode, fromRect, askBefore) {
+        if (typeof cancelOrbMorph === 'function') {
+          cancelOrbMorph();
+          cancelOrbMorph = null;
+        }
+        if (reduceMotion.matches || document.hidden || !fromRect || fromRect.width < 4 || typeof Element.prototype.animate !== 'function') return;
+        const toEl = mode === 'dock' ? askOrbBtn : core;
+        if (!toEl) return;
+        const toRect = toEl.getBoundingClientRect();
+        if (toRect.width < 4 || toRect.height < 4) return;
+
+        // Smoothly glide #deskAsk bar itself from previous rect to new rect (FLIP)
+        const askEl = document.getElementById('deskAsk');
+        let askAnim = null;
+        if (askEl && askBefore && askBefore.width > 0) {
+          const askAfter = askEl.getBoundingClientRect();
+          const adx = (askBefore.left + askBefore.width / 2) - (askAfter.left + askAfter.width / 2);
+          const ady = (askBefore.top + askBefore.height / 2) - (askAfter.top + askAfter.height / 2);
+          const asx = askBefore.width / Math.max(1, askAfter.width);
+          if (Math.abs(adx) > 1 || Math.abs(ady) > 1 || Math.abs(asx - 1) > 0.01) {
+            const baseTx = mode === 'dock' ? 'translateX(-50%) ' : '';
+            askAnim = askEl.animate([
+              { transform: `${baseTx}translate(${adx.toFixed(1)}px, ${ady.toFixed(1)}px) scaleX(${asx.toFixed(4)})` },
+              { transform: `${baseTx}translate(0px, 0px) scaleX(1)` },
+            ], { duration: 480, easing: 'cubic-bezier(.22, 1, .36, 1)' });
+          }
+        }
+
+        const enterClass = mode === 'dock' ? 'sg-entering-sub' : 'sg-entering-home';
+        document.body.classList.remove('sg-entering-sub', 'sg-entering-home');
+        document.body.classList.add(enterClass);
+
+        const baseW = Math.max(fromRect.width, toRect.width);
+        const baseH = Math.max(fromRect.height, toRect.height);
+        const fx = fromRect.left + fromRect.width / 2;
+        const fy = fromRect.top + fromRect.height / 2;
+        const tx = toRect.left + toRect.width / 2;
+        const ty = toRect.top + toRect.height / 2;
+        const sx0 = fromRect.width / baseW;
+        const sy0 = fromRect.height / baseH;
+        const sx1 = toRect.width / baseW;
+        const sy1 = toRect.height / baseH;
+        const cx = (fx + tx) * 0.5 + (mode === 'dock' ? -56 : 56);
+        const cy = (fy + ty) * 0.5 - 42;
+
+        const el = document.createElement('div');
+        el.id = 'sgOrbFlight';
+        el.setAttribute('aria-hidden', 'true');
+        el.style.width = `${baseW.toFixed(1)}px`;
+        el.style.height = `${baseH.toFixed(1)}px`;
+
+        const img = document.createElement('img');
+        img.src = '/assets/aurora.png';
+        img.alt = '';
+        const fc = document.createElement('canvas');
+        fc.width = 256;
+        fc.height = 256;
+        el.appendChild(img);
+        el.appendChild(fc);
+
+        flightCanvas = fc;
+        flightCtx = fc.getContext('2d');
+        if (flightCtx) flightCtx.drawImage(canvas, 0, 0, fc.width, fc.height);
+
+        toEl.classList.add('orb-flight-hidden');
+        document.body.appendChild(el);
+
+        // Continuous ease-in-out quintic + perceptual exponential scale interpolation (zero per-step stutter!)
+        const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+        const frames = [];
+        const steps = 48;
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const e = easeInOut(t);
+          const u = 1 - e;
+          const x = u * u * fx + 2 * u * e * cx + e * e * tx;
+          const y = u * u * fy + 2 * u * e * cy + e * e * ty;
+          // Exponential interpolation keeps perceptual shrink/expand speed constant across 12x size ratio
+          const sx = sx0 * Math.pow(sx1 / sx0, e);
+          const sy = sy0 * Math.pow(sy1 / sy0, e);
+          frames.push({
+            transform: `translate(${(x - baseW / 2).toFixed(2)}px, ${(y - baseH / 2).toFixed(2)}px) scale(${sx.toFixed(5)}, ${sy.toFixed(5)})`,
+          });
+        }
+
+        const dur = mode === 'dock' ? 680 : 640;
+        const anim = el.animate(frames, {
+          duration: dur,
+          easing: 'linear',
+          fill: 'forwards',
+        });
+
+        let cleanTimer = null;
+        let ring = null;
+        const cleanup = (immediate) => {
+          clearTimeout(cleanTimer);
+          toEl.classList.remove('orb-flight-hidden');
+          document.body.classList.remove('sg-entering-sub', 'sg-entering-home');
+          flightCtx = null;
+          flightCanvas = null;
+          if (immediate) {
+            anim.cancel();
+            if (askAnim) askAnim.cancel();
+            el.remove();
+            if (ring) ring.remove();
+            return;
+          }
+          if (mode === 'dock') {
+            toEl.animate([
+              { transform: 'scale(1)' },
+              { transform: 'scale(0.88)', offset: 0.35 },
+              { transform: 'scale(1.06)', offset: 0.72 },
+              { transform: 'scale(1)' },
+            ], { duration: 300, easing: 'cubic-bezier(.22, 1, .36, 1)' });
+            const endRect = toEl.getBoundingClientRect();
+            ring = document.createElement('div');
+            ring.className = 'sg-orb-dock-ring';
+            ring.setAttribute('aria-hidden', 'true');
+            ring.style.width = `${endRect.width.toFixed(1)}px`;
+            ring.style.height = `${endRect.height.toFixed(1)}px`;
+            document.body.appendChild(ring);
+            ring.animate([
+              { transform: `translate(${endRect.left.toFixed(1)}px, ${endRect.top.toFixed(1)}px) scale(0.92)`, opacity: 0.75 },
+              { transform: `translate(${endRect.left.toFixed(1)}px, ${endRect.top.toFixed(1)}px) scale(1.9)`, opacity: 0 },
+            ], { duration: 340, easing: 'ease-out', fill: 'forwards' });
+          }
+          el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: 'ease-out', fill: 'forwards' });
+          cleanTimer = setTimeout(() => {
+            el.remove();
+            if (ring) ring.remove();
+            if (cancelOrbMorph === abort) cancelOrbMorph = null;
+          }, 360);
+        };
+        const abort = () => cleanup(true);
+        cancelOrbMorph = abort;
+        anim.onfinish = () => cleanup(false);
+      }
+      window.animateOrbMorph = animateOrbMorph;
+      function paintStaticOrb(state) {
+        const orbApi = window.StudyGuardOrb;
+        const hue = orbApi ? orbApi.orbProfile(state).hue : 0;
+        drawFilaments(ctx, phase, tilt, hue);
+        mirrorSubOrbs();
       }
       function syncOrbState(forcePublish = false) {
         const orbApi = window.StudyGuardOrb;
@@ -419,23 +579,21 @@
           last = now;
           tilt += (pointer-tilt)*.12;
           drawFilaments(ctx, phase, tilt, profile.hue);
-          if (miniCtx && answerVisible) {
-            miniCtx.clearRect(0, 0, miniCanvas.width, miniCanvas.height);
-            miniCtx.drawImage(canvas, 0, 0, miniCanvas.width, miniCanvas.height);
-          }
+          mirrorSubOrbs();
         }
         frame = requestAnimationFrame(animate);
       }
       function syncAnimation() {
         cancelAnimationFrame(frame);
         answerVisible = Boolean(answerEl && !answerEl.hidden);
+        askOrbVisible = !document.body.classList.contains('at-desk');
         const state = syncOrbState();
-        const play = (visible || answerVisible) && !motionPaused();
+        const play = (visible || answerVisible || askOrbVisible) && !motionPaused();
         core.classList.toggle('live', play);
         if (play) {
           last = performance.now();
           frame = requestAnimationFrame(animate);
-        } else if (answerVisible) {
+        } else if (answerVisible || askOrbVisible) {
           paintStaticOrb(state);
         }
       }
@@ -443,6 +601,7 @@
         visible = entry.isIntersecting;
         syncAnimation();
       }).observe(core);
+      new window.MutationObserver(() => syncAnimation()).observe(document.body, { attributes: true, attributeFilter: ['class'] });
       if (answerEl) {
         new window.MutationObserver(() => syncAnimation()).observe(answerEl, { attributes: true, attributeFilter: ['hidden'] });
       }
@@ -459,7 +618,6 @@
       desk.dispatchEvent(new Event('desk-tasks'));
       window.switchView('today');
     };
-    deskEl('More').onclick = window.showTasks;
     deskEl('Settings').onclick = event => {
       if (event.target.closest('button')) deskEl('Settings').hidePopover();
     };
@@ -827,7 +985,7 @@
       const input = deskEl('Input');
       if (input.readOnly || (!input.value.trim() && !copilotImageDataUrl) || copilotPending) return;
       showDeskReply(true);
-      deskReply(activeRemoteSelection() ? (agentSelection && !cloudSelection ? '等待本机 Agent 回复…' : '等待云端回复…') : '正在思考…');
+      deskReply(cameraAttachment ? '正在本机分析画面…' : activeRemoteSelection() ? (agentSelection && !cloudSelection ? '等待本机 Agent 回复…' : '等待云端回复…') : '正在思考…');
       sendCopilot(input.value, true, cloudSelection, agentSelection);
       input.value = '';
     };
@@ -878,11 +1036,18 @@
           (i%3 ? '' : `<text x="${x}" y="140">${esc(days[i].label)}</text>`) + marker(i,x,32);
       }).join('');
       const weekPoints = points.map(([x,y]) => [24 + (x-12)*2.875, y]);
+      const weekArea = `${weekPoints[0][0]},126 ${weekPoints.join(' ')} ${weekPoints.at(-1)[0]},126`;
       document.getElementById('weekTrend').innerHTML =
-        '<polyline fill="none" stroke="currentColor" stroke-width="2" points="' + weekPoints.join(' ') + '"/>' +
+        `<defs><linearGradient id="sgWeekArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity=".26"/><stop offset="100%" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>` +
+        '<line x1="20" y1="42" x2="584" y2="42" stroke="var(--hairline)" stroke-dasharray="3 5"/>' +
+        '<line x1="20" y1="84" x2="584" y2="84" stroke="var(--hairline)" stroke-dasharray="3 5"/>' +
+        '<line x1="20" y1="126" x2="584" y2="126" stroke="var(--hairline-strong)"/>' +
+        '<polygon fill="url(#sgWeekArea)" points="' + weekArea + '"/>' +
+        '<polyline fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" points="' + weekPoints.join(' ') + '"/>' +
         weekPoints.map(([x,y], i) => `<circle fill="currentColor" stroke="var(--surface)" stroke-width="3" cx="${x}" cy="${y}" r="6"/>
           <text x="${x}" y="${y-14}">${days[i].count}</text><text x="${x}" y="151">${esc(days[i].label)}</text>` + marker(i,x,80)).join('');
       deskEl('Total').textContent = days.reduce((sum,d) => sum+d.count,0) + ' 条 · ' + STATE.insights.activeDays7 + ' 天';
+      if (STATE.insights.autoRecords7) deskEl('Total').textContent += ' · 自动 ' + STATE.insights.autoRecords7 + ' 条';
       document.getElementById('weekTotal').textContent = deskEl('Total').textContent;
     }
     let chosenMain;
@@ -890,14 +1055,16 @@
       const hour = new Date().getHours();
       const greeting = hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好';
       const sunEl = deskEl('Sun');
-      if (sunEl) sunEl.dataset.period = hour < 6 || hour >= 18 ? 'night' : 'day';
+      if (sunEl) sunEl.dataset.period = document.body.classList.contains('dark-theme') ? 'night' : 'day';
       deskEl('Hello').textContent = greeting + (STATE.profile?.hostName ? '，' + STATE.profile.hostName : '');
       const mains = STATE.quests.main;
       const next = STATE.nextBestAction;
-      const selected = mains.find(m => m.id === chosenMain);
+      const agenda = STATE.quests.agenda;
+      const selected = !agenda && mains.find(m => m.id === chosenMain);
+      const planned = mains.find(m => m.id === STATE.quests.nextTaskId);
       if (!selected || runningSession) chosenMain = undefined;
       const task = runningSession ? mains.find(m => m.id === runningSession.questId)
-        : selected || (next?.action === 'start_main' && mains.find(m => m.id === next.targetId)) || mains[0];
+        : selected || planned || (next?.action === 'start_main' && mains.find(m => m.id === next.targetId)) || mains[0];
       const title = runningSession?.title || task?.title || '添加第一条主线';
       if (deskEl('Title').textContent !== title) {
         motion(deskEl('Title'),[{translate:'0 9px',opacity:.1},{translate:'0 0',opacity:1}]);
@@ -909,11 +1076,19 @@
       const upcoming = mains.length > 1 ? mains[(mains.indexOf(task)+1) % mains.length] : null;
       deskEl('Next').textContent = upcoming?.title || '今日安排';
       deskEl('Next').title = upcoming && !runningSession ? '切换主线 · ' + upcoming.title : '查看今日任务';
-      deskEl('Next').onclick = upcoming && !runningSession ? () => {
+      deskEl('Next').onclick = upcoming && !runningSession ? async () => {
+        if (agenda) {
+          const result = await api('/api/growth/partner', {method:'POST', body:JSON.stringify({
+            action:'choose', day:agenda.day, revision:agenda.revision, taskId:upcoming.id,
+          })});
+          if (!result.ok) showToast(result.error);
+          return refresh();
+        }
         chosenMain = upcoming.id;
         renderDesk();
       } : window.showTasks;
-      deskEl('Advice').textContent = deskEl('Advice').title = task?.nextStep || (runningSession ? '专注进行中，按自己的节奏继续。' : '从今天最重要的一件事开始。');
+      deskEl('Advice').textContent = deskEl('Advice').title = (!runningSession && agenda?.conflict ? '页面与计划不符，已暂停自动开始。' :
+        !runningSession && agenda?.rest ? '当前为保护时段' : '') || task?.nextStep || (runningSession ? '专注进行中，按自己的节奏继续。' : '从今天最重要的一件事开始。');
       const auto = STATE.autopilot;
       renderPilot();
       if (runningSession && !desk.classList.contains('focusing')) {
@@ -955,6 +1130,8 @@
       if (!Object.hasOwn(VIEW_TITLES, name)) throw new RangeError('未知工作区视图');
       markDeskTab(Object.keys(VIEW_TITLES).indexOf(name) + 1);
       const fromDesk = document.body.classList.contains('at-desk');
+      const fromRect = fromDesk ? desk.querySelector('.desk-core')?.getBoundingClientRect() : null;
+      const askBefore = fromDesk ? document.getElementById('deskAsk')?.getBoundingClientRect() : null;
       if (name === 'growth') window.growthPage(section === undefined ? 'overview' : section);
       const focusedView = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.view') : null;
       const changed = document.querySelector('.view.active')?.id !== `view-${name}`;
@@ -962,6 +1139,7 @@
       if (auroraViews) auroraViews.hidden = false;
       if (changed || fromDesk || section) window.scrollTo(0, 0);
       document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
+      if (fromDesk && fromRect) window.animateOrbMorph?.('dock', fromRect, askBefore);
       const heading = document.getElementById('viewHeading');
       if (heading) {
         heading.textContent = VIEW_TITLES[name];
@@ -1058,24 +1236,25 @@
       };
       const rings = [0.33, 0.66, 1].map((r) => {
         const d = attrs.map((_, i) => pt(i, r).map((v) => v.toFixed(1)).join(',')).join(' ');
-        return `<polygon points="${d}" fill="none" stroke="rgba(24,24,27,0.12)" stroke-width="1" stroke-dasharray="${r < 1 ? '3 3' : ''}"/>`;
+        return `<polygon points="${d}" fill="none" stroke="var(--hairline-strong)" stroke-width="1" stroke-dasharray="${r < 1 ? '3 3' : ''}"/>`;
       }).join('');
       const axes = attrs.map((_, i) => {
         const [x, y] = pt(i, 1);
-        return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(24,24,27,0.1)" stroke-width="1"/>`;
+        return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--hairline-strong)" stroke-width="1" opacity=".75"/>`;
       }).join('');
       const dataPts = attrs.map((a, i) => {
         const score = ((a.level || 1) + (a.pct || 0) / 100) / maxLv;
         return pt(i, Math.max(0.2, Math.min(1, score)));
       });
       const poly = dataPts.map((p) => p.map((v) => v.toFixed(1)).join(',')).join(' ');
-      const dots = dataPts.map(([x, y]) => `<circle class="sg-radar-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="var(--gold)" stroke="var(--surface)" stroke-width="1.4"/>`).join('');
+      const dots = dataPts.map(([x, y]) => `<circle class="sg-radar-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4" fill="var(--gold)" stroke="var(--surface)" stroke-width="1.6"/>`).join('');
       const labels = attrs.map((a, i) => {
-        const [x, y] = pt(i, 1.24);
-        return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="500" fill="var(--ink-2)">${esc(a.name)}</text>`;
+        const [x, y] = pt(i, 1.25);
+        return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--ink-2)">${esc(a.name)}</text>`;
       }).join('');
       const chartLabel = `属性星图：${attrs.map((a) => `${a.name} Lv.${a.level || 1}，本级进度 ${a.pct || 0}%`).join('；')}`;
-      wrap.innerHTML = `<svg role="img" aria-label="${esc(chartLabel)}" focusable="false" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${rings}${axes}<polygon class="sg-radar-poly" points="${poly}" fill="var(--gold-soft)" stroke="var(--gold)" stroke-width="1.7"/>${dots}${labels}</svg>`;
+      const radarDefs = '<defs><linearGradient id="sgRadarFill" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#5a78ff" stop-opacity=".36"/><stop offset="100%" stop-color="#a855f7" stop-opacity=".22"/></linearGradient></defs>';
+      wrap.innerHTML = `<svg role="img" aria-label="${esc(chartLabel)}" focusable="false" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${radarDefs}${rings}${axes}<polygon class="sg-radar-poly" points="${poly}" fill="url(#sgRadarFill)" stroke="var(--gold)" stroke-width="2" stroke-linejoin="round"/>${dots}${labels}</svg>`;
     }
 
     // Web Audio 专注声场引擎：关 -> 棕噪专注（书房雨声） -> 40Hz 伽马双耳节拍（Gamma Acoustic Entrainment）
@@ -1275,6 +1454,19 @@
           cohEl.style.display = 'none';
         }
       }
+      const renderKpiRing = (elId, score) => {
+        const el = document.getElementById(elId);
+        if (!el) return;
+        const pct = Math.max(0, Math.min(100, Number(score) || 0));
+        const r = 17, circ = 2 * Math.PI * r;
+        const offset = circ * (1 - pct / 100);
+        const color = pct >= 70 ? 'var(--ok)' : pct >= 40 ? 'var(--gold)' : 'var(--warn)';
+        el.innerHTML = `<svg class="kpi-ring" viewBox="0 0 44 44">
+          <circle class="ring-track" cx="22" cy="22" r="${r}"/>
+          <circle class="ring-arc" cx="22" cy="22" r="${r}" stroke="${color}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/>
+          <text x="22" y="25.5">${Math.round(pct)}</text>
+        </svg>`;
+      };
       const rd = STATE.readiness;
       if (rd) {
         const kr = document.getElementById('kpiReadiness');
@@ -1282,10 +1474,12 @@
           kr.textContent = `${rd.score}/100`;
           kr.title = `规则估算，更新于 ${rd.computedAt ? fmtTime(rd.computedAt) : '未知时间'}`;
         }
+        renderKpiRing('kpiReadinessViz', rd.score);
       }
       if (STATE.telemetry) {
         const ko = document.getElementById('kpiOrder');
         if (ko) ko.textContent = `${STATE.telemetry.orderIndex}/100`;
+        renderKpiRing('kpiOrderViz', STATE.telemetry.orderIndex);
       }
       if (fl) {
         const kf = document.getElementById('kpiFlow');
@@ -1304,19 +1498,15 @@
       if (shopCoinPill) shopCoinPill.textContent = `◈ ${coinsVal} 币`;
       // 30 秒唯一极速下一步激励卡片（债务清零 / 2分钟速充 / 成长币可兑 / 实时充电）
       renderQuickLoopCard(STATE);
-      const shopCapHint = document.getElementById('shopCapHint');
-      if (shopCapHint) {
-        const cap = STATE.budgetSoftCapMin || 180;
-        shopCapHint.textContent = `真实推进、无感结算与 Git 提交都会累积成长币；娱乐余量满 ${cap} 分后，超出分钟按 1:2 自动转为成长币，避免通胀。`;
-      }
       const rulesDetail = document.getElementById('rewardRulesDetail');
       const rewardRules = STATE.rewardRules;
       if (rulesDetail && rewardRules) {
+        const cap = STATE.budgetSoftCapMin || 180;
         rulesDetail.innerHTML = `
-          <div>已验证成果：预算 ×${rewardRules.verifiedBudgetMultiplier}、经验 ×1；掌握证据：预算 ×${rewardRules.masteryBudgetMultiplier}、经验 ×${rewardRules.masteryExpMultiplier}。</div>
-          <div>口头自报：预算 ×${rewardRules.selfReport.budgetMultiplier}、经验 ×${rewardRules.selfReport.expMultiplier}；巅峰窗口 ×${rewardRules.optimalWindowExpMultiplier}；非口头自报成果当前共鸣 ×${rewardRules.flowExpMultiplier}。</div>
-          <div>满足条件（掌握证据，或验证成果处于巅峰窗口）时暴击概率 ${Math.round(rewardRules.critical.chance * 100)}%，经验 ×${rewardRules.critical.expMultiplier}、额外 ${rewardRules.critical.bonusCoins} 币；余额超过 ${rewardRules.budgetSoftCapMin} 分后，每溢出 1 分转 ${rewardRules.overflowCoinsPerMinute} 币。</div>
-          <div>状态准备度是规则估算，不是生理测量；生理数据见设备面板的设备来源与测量时间。</div>`;
+          <div class="rule-chip"><b>×${rewardRules.verifiedBudgetMultiplier} / ×1</b><span>已验证成果（预算 / 经验）</span></div>
+          <div class="rule-chip hi"><b>×${rewardRules.masteryBudgetMultiplier} / ×${rewardRules.masteryExpMultiplier}</b><span>费曼掌握证据加成</span></div>
+          <div class="rule-chip"><b>+${Math.round(rewardRules.critical.chance * 100)}% · ×${rewardRules.critical.expMultiplier}</b><span>巅峰窗口暴击 · +${rewardRules.critical.bonusCoins} 币</span></div>
+          <div class="rule-chip"><b>满 ${cap} 分转币</b><span>溢出每分转 ${rewardRules.overflowCoinsPerMinute} 币</span></div>`;
       }
       const shopListEl = document.getElementById('shopList');
       if (shopListEl) {
@@ -1421,14 +1611,14 @@
           hqEl.style.display = 'flex';
           hqEl.style.justifyContent = 'space-between';
           hqEl.style.alignItems = 'center';
-          hqEl.style.gap = '10px';
+          hqEl.style.gap = '14px';
           hqEl.innerHTML = `
             <div>
               <div style="font-size:11px; font-weight:600; color:var(--warn);">✦ ${esc(hq.badge || '隐藏任务')}</div>
-              <div style="font-size:13px; font-weight:600; color:var(--ink); margin-top:2px;">${esc(hq.title)}</div>
-              <div class="muted" style="font-size:11.5px; margin-top:2px;">${esc(hq.desc || '')}</div>
+              <div style="font-size:13.5px; font-weight:600; color:var(--ink); margin-top:3px;">${esc(hq.title)}</div>
+              <div class="muted" style="font-size:12px; margin-top:3px;">${esc(hq.desc || '')}</div>
             </div>
-            <button class="primary" style="white-space:nowrap; padding:6px 12px; font-size:12px;" data-click="acceptHiddenQuestUi">接取任务</button>
+            <button type="button" class="primary" data-click="acceptHiddenQuestUi">接取任务</button>
           `;
         } else {
           hqEl.style.display = 'none';
@@ -1440,7 +1630,7 @@
         if (ch.ultradianAlert) {
           cp.style.display = 'inline-flex';
           cp.className = 'pill warn';
-          cp.textContent = `超日节律 · 已连续 ${ch.continuousFocusMin} 分，建议休 10 分`;
+          cp.textContent = `本轮连续有效专注 ${ch.continuousFocusMin} 分，建议休 10 分`;
           cp.title = ch.advice || '';
         } else if (ch.isGoldenNow) {
           cp.style.display = 'inline-flex';
@@ -1594,6 +1784,9 @@
         rcSec.style.display = 'none';
       }
 
+      const agenda = STATE.quests.agenda;
+      document.getElementById('projectHint').textContent = agenda?.start ? agenda.start+' – '+agenda.end+' · '+(STATE.quests.main.find(t => t.id === STATE.quests.nextTaskId)?.title || '') :
+        agenda ? (agenda.basis === 'choice' ? '已指定今日主线 · 查看安排 →' : '安排今天 · 查看依据 →') : '关联主线，安排今天 →';
       // Main Quests
       const expandedReceipts = new Set(Array.from(document.querySelectorAll('#mainList details[open]'), el => el.dataset.quest));
       const attrMap = Object.fromEntries((p.attributes || []).map((a) => [a.id, a]));
@@ -1683,15 +1876,27 @@
 
       // Radar & Attributes
       renderAttrRadar(p.attributes || []);
+      const attrIconOf = (attr) => {
+        const key = `${attr.id || ''} ${attr.name || ''}`;
+        if (/focus|专注/.test(key)) return '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>';
+        if (/skill|专业|技能|代码|工程/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>';
+        if (/energy|精力|作息|体能|健康/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>';
+        if (/think|output|思考|输出|写作|表达/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>';
+        return '<svg viewBox="0 0 24 24"><path d="M12 3l2.6 5.4 6 .8-4.3 4.2 1 6-5.3-2.8-5.3 2.8 1-6-4.3-4.2 6-.8z"/></svg>';
+      };
       const oldExp = new Map([...document.querySelectorAll('#attrList [data-exp]')].map(el=>[el.dataset.exp,el.dataset.numVal]));
       document.getElementById('attrList').innerHTML = (p.attributes || []).map((a) => `
         <div class="attr-row">
           <div class="attr-head">
-            <span><strong>${esc(a.name)}</strong> <span class="kbd" style="margin-left:4px;">Lv.${a.level}</span>${a.dreyfusStage ? `<span class="muted" style="font-size:11px; margin-left:6px;">${esc(a.dreyfusStage.name)}</span>` : ''}${a.rusty ? `<span class="pill warn" style="margin-left:6px; padding:1px 6px; font-size:10.5px;">需温习 · ${a.daysSincePractice}天</span>` : ''}</span>
-            <span style="display:flex; align-items:center; gap:6px;">
+            <span class="attr-label-wrap">
+              <span class="attr-ico" aria-hidden="true">${attrIconOf(a)}</span>
+              <strong>${esc(a.name)}</strong>
+              <span class="attr-lv-chip">Lv.${a.level}</span>${a.dreyfusStage ? `<span class="muted" style="font-size:11px;">${esc(a.dreyfusStage.name)}</span>` : ''}${a.rusty ? `<span class="pill warn" style="padding:1px 6px; font-size:10.5px;">需温习 · ${a.daysSincePractice}天</span>` : ''}
+            </span>
+            <span style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
               <span class="muted" data-exp="${esc(a.id)}" style="font-family:var(--mono);">${a.into}/${a.need}</span>
-              <button class="icon-btn" style="padding:2px 7px; font-size:11px;" aria-label="重命名成长属性：${esc(a.name)}" data-click="renameAttr" data-a0="${esc(a.id)}">改名</button>
-              ${(p.attributes || []).length > 1 ? `<button class="icon-btn danger" style="padding:2px 7px; font-size:11px;" aria-label="删除成长属性：${esc(a.name)}" data-click="removeAttr" data-a0="${esc(a.id)}">×</button>` : ''}
+              <button type="button" class="icon-btn" style="padding:2px 8px; font-size:11px;" aria-label="重命名成长属性：${esc(a.name)}" data-click="renameAttr" data-a0="${esc(a.id)}">改名</button>
+              ${(p.attributes || []).length > 1 ? `<button type="button" class="icon-btn danger" aria-label="删除成长属性：${esc(a.name)}" data-click="removeAttr" data-a0="${esc(a.id)}">×</button>` : ''}
             </span>
           </div>
           <div class="bar"><i style="width:${a.pct || 0}%"></i></div>
@@ -1704,12 +1909,35 @@
       });
 
       // Milestones
+      const milestoneIconOf = (m) => {
+        const key = `${m.id || ''} ${m.name || ''}`;
+        if (/觉醒/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M12 2l2.2 6.2L20.5 10l-6.3 1.8L12 18l-2.2-6.2L3.5 10l6.3-1.8z"/><circle cx="19" cy="5" r="1.2" fill="currentColor" stroke="none"/></svg>';
+        if (/破冰/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 10-12h-7l1-8z"/></svg>';
+        if (/费曼/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M4 11a7 7 0 0 1 14 0c0 3.2-2.2 5.4-5 6.4V20l-3-2H9a7 7 0 0 1-5-7z"/><path d="M9 10h6M9 13h4"/></svg>';
+        if (/温故|回忆/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>';
+        if (/诚实/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>';
+        if (/三日/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M12 3c2.5 3 5 5.6 5 9.2a5 5 0 0 1-10 0C7 8.6 9.5 6 12 3z"/><path d="M12 10c1 1.4 2 2.6 2 4.2a2 2 0 0 1-4 0c0-1.6 1-2.8 2-4.2z"/></svg>';
+        if (/七日/.test(key)) return '<svg viewBox="0 0 24 24"><circle cx="6" cy="15" r="1.6"/><circle cx="10" cy="9" r="1.6"/><circle cx="15" cy="13" r="1.6"/><circle cx="19" cy="7" r="1.8"/><path d="M7.3 13.7L9 10.4M11.4 10.1l2.3 1.8M16.1 11.7L18 8.5"/></svg>';
+        if (/十份|沉淀/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M12 3l9 4.5-9 4.5-9-4.5z"/><path d="M3 12l9 4.5 9-4.5"/><path d="M3 16.5L12 21l9-4.5"/></svg>';
+        if (/初窥|门径/.test(key)) return '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.8 8.2l-2.3 5.3-5.3 2.3 2.3-5.3z"/></svg>';
+        if (/独当一面/.test(key)) return '<svg viewBox="0 0 24 24"><path d="M4 18l2-10 6 4 6-4 2 10z"/><path d="M4 20h16"/></svg>';
+        return '<svg viewBox="0 0 24 24"><circle cx="12" cy="10" r="6"/><path d="M9 15.5L8 21l4-2 4 2-1-5.5"/></svg>';
+      };
       const ms = STATE.milestones || [];
-      document.getElementById('milestoneCount').textContent = `${ms.filter((x) => x.unlocked).length}/${ms.length}`;
+      const unlockedMs = ms.filter((x) => x.unlocked).length;
+      document.getElementById('milestoneCount').textContent = `${unlockedMs}/${ms.length}`;
+      const msBar = document.getElementById('milestoneBar');
+      if (msBar) msBar.style.width = `${ms.length ? Math.round((unlockedMs / ms.length) * 100) : 0}%`;
       document.getElementById('milestoneGrid').innerHTML = ms.map((m) => `
         <div class="m-badge ${m.unlocked ? 'on' : ''}">
-          <div><strong>${esc(m.name)}</strong></div>
-          <div class="muted" style="font-size:11px; margin-top:2px;">${esc(m.desc)}</div>
+          <span class="m-badge-ico" aria-hidden="true">${milestoneIconOf(m)}</span>
+          <div class="m-badge-copy">
+            <div class="m-badge-top">
+              <strong>${esc(m.name)}</strong>
+              <span class="m-badge-state">${m.unlocked ? '已达成' : '待解锁'}</span>
+            </div>
+            <div class="muted" style="font-size:11px; margin-top:3px;">${esc(m.desc)}</div>
+          </div>
         </div>
       `).join('');
 
@@ -1767,9 +1995,9 @@
             }).join('')}
           </div>
         </div>`;
-      }).join('') || '<div class="muted">暂无进行中的阶段试炼，点右上角「立下试炼」挑战中长期硬骨头。</div>';
+      }).join('') || `<div class="empty-state"><span class="empty-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 8v8M8 12h8"/></svg></span><span>暂无进行中的阶段试炼</span></div>`;
 
-      // Chronicle Timeline (宣纸纵轴时间线)
+      // Chronicle Timeline (结构化里程碑时间轴卡片)
       const chrs = STATE.chronicle || [];
       document.getElementById('chronicleList').innerHTML = chrs.length
         ? `<div class="chronicle-timeline">${chrs.map((c) => {
@@ -1777,15 +2005,20 @@
             return `
             <div class="chronicle-item ${isMile ? 'milestone' : ''}">
               <span class="chronicle-dot" aria-hidden="true"></span>
-              <span class="ts">${esc(c.date)}</span>
-              <strong>${esc(c.title)}</strong>
-              ${c.detail ? `<div class="muted">${esc(c.detail)}</div>` : ''}
+              <div class="chronicle-card">
+                <div class="chronicle-card-head">
+                  <span class="chronicle-date-chip">${esc(c.date)}</span>
+                  <strong>${esc(c.title)}</strong>
+                  ${isMile ? '<span class="pill ok">里程碑</span>' : ''}
+                </div>
+                ${c.detail ? `<div class="muted chronicle-detail">${esc(c.detail)}</div>` : ''}
+              </div>
             </div>`;
           }).join('')}</div>`
-        : '<div class="muted">完成属性突破或通关阶段试炼后，这里将铭刻你的成长编年史。</div>';
+        : `<div class="empty-state"><span class="empty-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span>暂无成长编年史记录</span></div>`;
 
-      // Artifacts
-      document.getElementById('artifactList').innerHTML = (STATE.recentArtifacts || []).slice(0, 5).map((a) => {
+      // Artifacts (full-width 2-column compact card grid)
+      document.getElementById('artifactList').innerHTML = (STATE.recentArtifacts || []).slice(0, 6).map((a) => {
         const isRevoked = a.status === 'revoked';
         const isDismissed = a.status === 'dismissed';
         const tierClass = isDismissed || isRevoked || a.trustTier === 'self_report'
@@ -1797,22 +2030,24 @@
           : '';
         return `
         <div class="feed-item" style="${isRevoked || isDismissed ? 'opacity:.5;' : ''}">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-            <div>
+          <div class="feed-top">
+            <div class="feed-title-line">
               <span class="ts">${fmtTime(a.ts)}</span>
               <strong>${esc(a.questTitle)}</strong>
-              <span class="pill ${tierClass}" style="margin-left:4px;">${esc(tierLabel)}</span>${sealHtml}
             </div>
             ${(!isRevoked && a.status === 'verified')
-              ? `<button class="icon-btn danger" style="font-size:11px; padding:2px 7px;" aria-label="撤回成果：${esc(a.questTitle)}" data-click="revokeArt" data-a0="${esc(a.id)}">撤回</button>`
+              ? `<button type="button" class="icon-btn danger feed-revoke" aria-label="撤回成果：${esc(a.questTitle)}" data-click="revokeArt" data-a0="${esc(a.id)}">撤回</button>`
               : ''}
           </div>
-          ${!isDismissed ? `<div class="muted">${esc(a.note || '')}${!isRevoked && a.rewardMin ? ` · +${a.rewardMin}分 / +${a.rewardExp} EXP` : ''}</div>` : ''}
+          <div class="feed-badges">
+            <span class="pill ${tierClass}">${esc(tierLabel)}</span>${sealHtml}
+          </div>
+          ${!isDismissed ? `<div class="muted feed-note">${esc(a.note || '')}${!isRevoked && a.rewardMin ? ` · +${a.rewardMin}分 / +${a.rewardExp} EXP` : ''}</div>` : ''}
           ${a.status === 'pending_review'
-            ? `<div class="row"><button aria-label="确认结算成果：${esc(a.questTitle)}" data-click="resolveArt" data-a0="${esc(a.id)}" data-b1="true">确认结算</button><button class="ghost" aria-label="退回成果：${esc(a.questTitle)}" data-click="resolveArt" data-a0="${esc(a.id)}" data-b1="false">退回</button></div>`
+            ? `<div class="row"><button type="button" aria-label="确认结算成果：${esc(a.questTitle)}" data-click="resolveArt" data-a0="${esc(a.id)}" data-b1="true">确认结算</button><button type="button" class="ghost" aria-label="退回成果：${esc(a.questTitle)}" data-click="resolveArt" data-a0="${esc(a.id)}" data-b1="false">退回</button></div>`
             : ''}
         </div>`;
-      }).join('') || '<div class="muted">完成一次推进后，你的成果会留在这里。</div>';
+      }).join('') || `<div class="empty-state"><span class="empty-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><span>暂无近期成果留档</span></div>`;
 
       // If-Then Protocols (Implementation Intentions)
       const todayKey = (STATE.quests && STATE.quests.date) || '';
@@ -2014,7 +2249,7 @@
       } else if (res.trustTier === 'self_report') {
         showToast('口头勾选已记录（无实测/成果，娱乐预算 +0 分）', 5000);
       } else if (res.receipt) {
-        showToast(`进展回执｜投入：${res.receipt.input.summary}；产出：${res.receipt.output.summary}；掌握：${res.receipt.mastery.summary} · 自由时间到账 ${res.creditedMin} 分钟`, 6000);
+        showToast(`进展回执｜投入：${res.receipt.input.summary}；产出：${res.receipt.output.summary}；掌握：${res.receipt.mastery.summary} · 自由时间到账 ${res.creditedMin} 分钟，当前可用 ${res.quota.remainMin} 分钟`, 6000);
       } else if (res && res.ok) {
         const coinTxt = res.rewardCoins ? ` · +${res.rewardCoins} 成长币` : '';
         const ovTxt = res.overflowMin > 0 ? `（${res.overflowMin}分满额已转币）` : '';
@@ -2086,10 +2321,10 @@
         box.style.display = 'flex';
         tagEl.textContent = '🌱 新周期重启';
         titleEl.textContent = debt.missDays >= 2
-          ? `历史断档 ${debt.missDays} 天已翻篇，一键清零旧惩罚`
+          ? `已断档 ${debt.missDays} 天，今天重新开始`
           : '今日从 0 负罪感重新起步';
-        descEl.textContent = '清零历史断档连坐扣分与兑换降权，并赠送起步自由额度至 15 分钟，今天轻装上阵。';
-        priBtn.textContent = '一键清零并领 +15 分';
+        descEl.textContent = '重置断档天数和兑换降权，可用额度不足 15 分钟时补足至 15 分钟。历史账单保留。';
+        priBtn.textContent = st.quota.remainSec < 900 ? '重新开始并补足至 15 分' : '重新开始';
         priBtn.onclick = () => window.triggerFreshStartUi();
         return;
       }
@@ -2176,7 +2411,7 @@
       if (res && res.ok) {
         await refresh();
         if (res.alreadyDone) showToast('今天已经开启过新周期啦');
-        else showCeremony('FRESH START', '新周期已开启', `历史断档惩罚已清零${res.creditedMin > 0 ? ` · +${res.creditedMin} 分自由额度已到账` : ''}`);
+        else showCeremony('FRESH START', '新周期已开启', `到账 ${res.creditedMin} 分 · 当前可用 ${res.quota.remainMin} 分`);
       } else {
         showToast((res && res.error) || '新周期重置失败');
       }
@@ -2612,22 +2847,35 @@
         return;
       }
       const q = r.quota;
+      const minutes = sec => Number((sec / 60).toFixed(2));
       document.getElementById('ledgerMeta').textContent =
-        `${q.monthKey || '--'} · epoch ${q.epoch || 1} · 基础 ${q.baseMin || 0} + 兑换 ${q.earnedMin || 0} + 加时 ${q.bonusMin || 0} + 补偿 ${q.adjustmentMin || 0} − 已用 ${q.usedMin || 0} ＝ 剩余 ${q.remainMin ?? '--'} 分`;
+        `${q.monthKey} · 可用 ${minutes(q.remainSec)} 分 · 基础 ${q.baseMin} + 结转 ${q.carryMin} + 兑换 ${q.earnedMin} + 加时 ${q.bonusMin} + 补偿 ${q.adjustmentMin} − 惩罚 ${q.penaltyMin} 分 · 加权用量 ${minutes(q.usedSec)} 分 · 超额免追扣 ${minutes(q.overrunSec)} 分`;
+      const details = r.charges.sort((a,b) => b.hour - a.hour).map(c =>
+        `<div class="feed-item"><span class="ts">${c.hour} 时</span>
+          <strong>${esc(c.app)} · ${c.kind === 'page' ? '娱乐网页' : '娱乐应用规则'}</strong>
+          <span>${minutes(c.durationMs / 1000)} 分 × ${c.mult} · 实扣 ${c.debitedSec} 秒 · 超额 ${c.usedSec - c.debitedSec} 秒</span></div>`
+      ).join('');
       const typeMap = {
         earn: '学习/任务兑换', bonus: '加时', penalty: '惩罚',
-        consume_pc: 'PC 消费', adjustment: '补偿更正',
+        consume_pc: 'PC 消费', consume_mobile: '手机消费', adjustment: '补偿更正',
         pause_start: '开始暂停', pause_end: '结束暂停', reset_pool: '重置账本',
         stale_epoch_ignored: '拦截旧代次事件',
       };
-      document.getElementById('ledgerEvents').innerHTML = (r && r.events || []).map((e) => `
+      const events = r.events.map((e) => {
+        const debit = ['consume_pc','consume_mobile','penalty'].includes(e.type);
+        const delta = debit ? -e.deltaSec : e.deltaSec;
+        return `
         <div class="feed-item">
           <span class="ts">${fmtTime(e.ts)}</span>
           <strong>${esc(typeMap[e.type] || e.type || '事件')}</strong>
-          ${e.deltaSec != null ? `<span class="pill" style="margin-left:4px;">${e.deltaSec >= 0 ? '+' : ''}${Math.round(e.deltaSec / 60 * 10) / 10} 分</span>` : ''}
-          <span class="muted" style="margin-left:6px;">epoch ${e.epoch || '-'} ${e.source ? '· ' + esc(e.source) : ''}</span>
-        </div>
-      `).join('') || '<div class="muted">暂无事件流水</div>';
+          ${e.deltaSec != null ? `<span class="pill" style="margin-left:4px;">${delta >= 0 ? '+' : ''}${minutes(delta)} 分</span>` : ''}
+          <span class="muted">${esc(e.source || '')} ${e.beforeSec != null ? '可用 ' + minutes(e.beforeSec) + ' → ' + minutes(e.remainSec) + ' 分' : e.remainSec != null ? '余额 ' + minutes(e.remainSec) + ' 分' : ''}</span>
+        </div>`;
+      }).join('');
+      document.getElementById('ledgerEvents').innerHTML =
+        `<strong>今日电脑计费</strong> · 未识别网页 ${r.unknownPageSec === null ? '暂无采样' : minutes(r.unknownPageSec) + ' 分（不扣费）'}
+        ${details || '<div class="muted">暂无计费明细</div>'}
+        <strong>最近账本事件</strong>${events || '<div class="muted">暂无事件流水</div>'}`;
       document.getElementById('ledgerDlg').showModal();
     };
     document.getElementById('budgetBox').onclick = window.openLedgerModal;
@@ -2740,7 +2988,15 @@
     // AI Decomposer
     document.getElementById('aiDecomposeBtn').onclick = () => {
       const v = (STATE && STATE.vitalState) || {};
-      document.getElementById('aiVitalHint').textContent = `当前体征：${v.label || '未接入'}${v.reason ? '（' + v.reason + '）' : ''} · 系统将自动匹配合适时长。`;
+      const vhEl = document.getElementById('aiVitalHint');
+      if (vhEl) {
+        if (v.label && v.label !== '未接入') {
+          vhEl.textContent = `手表体征：${v.label}${v.reason ? ' · ' + v.reason : ''}`;
+          vhEl.style.display = 'inline-flex';
+        } else {
+          vhEl.style.display = 'none';
+        }
+      }
       document.getElementById('aiGoalInput').value = '';
       document.getElementById('aiSuggestList').innerHTML = '';
       document.getElementById('aiDecomposeDlg').showModal();
@@ -2821,7 +3077,9 @@
       await sendCopilot(msg, true, revision, aRev);
     };
     let copilotImageDataUrl = '';
-    function setCopilotImage(dataUrl) {
+    let cameraAttachment = false;
+    function setCopilotImage(dataUrl, fromCamera = false) {
+      cameraAttachment = fromCamera;
       copilotImageDataUrl = typeof dataUrl === 'string' && dataUrl.startsWith('data:image/') ? dataUrl : '';
       const preview = document.getElementById('deskImagePreview');
       const thumb = document.getElementById('deskImageThumb');
@@ -2911,8 +3169,8 @@
           showToast('请先开启视觉感知，再点击抓拍单帧给副脑');
           return;
         }
-        setCopilotImage(frame);
-        showToast('已抓拍当前单帧画面，输入问题或直接发送');
+        setCopilotImage(frame, true);
+        showToast('已抓拍单帧，仅在本机分析。输入问题或直接发送');
         deskEl('Input').focus({ preventScroll: true });
       };
     }
@@ -2946,7 +3204,15 @@
       }
       return { mode: 'local', label: '', shortLabel: '', hub: 'openLocalAiHub' };
     }
+    const aiDisabled = () => deskEl('Cloud')?.dataset.pluginHidden === '1';
+    window.addEventListener('sg:ai-disabled', () => {
+      cloudSettings = cliAgentSettings = null;
+      cloudSelection = agentSelection = '';
+      deskEl('Retry').dataset.cloudRevision = '';
+      deskEl('Retry').dataset.agentRevision = '';
+    });
     function syncSelections() {
+      if (aiDisabled()) return;
       const cliAgentActive = Boolean(cliAgentSettings?.ready && cliAgentSettings.routeMode === 'agent');
       const cliHybridActive = Boolean(cliAgentSettings?.ready && cliAgentSettings.routeMode === 'hybrid');
       agentSelection = (cliAgentActive || cliHybridActive) ? cliAgentSettings.revision : '';
@@ -2998,12 +3264,13 @@
       }
     };
     window.refreshCloudBadge = async () => {
-      if (deskEl('Cloud')?.dataset.pluginHidden === '1') return;
+      if (aiDisabled()) return;
       try {
         const [cl, ag] = await Promise.all([
           api('/api/ai/cloud-chat').catch(() => null),
           api('/api/ai/cli-agents').catch(() => null),
         ]);
+        if (aiDisabled()) return;
         if (cl && cl.ok !== false) cloudSettings = cl;
         if (ag && ag.ok !== false) cliAgentSettings = ag;
         syncSelections();
@@ -3194,7 +3461,7 @@
           setTimeout(() => {
             showDeskReply(true);
             deskReply('已抓拍单帧画面，正在进行视觉分析…');
-            void sendCopilot(q, true, cloudSelection, agentSelection, frame);
+            void sendCopilot(q, true, '', '', frame);
           }, 80);
         }
       } catch (err) {
@@ -3206,6 +3473,8 @@
       if (copilotPending) return;
       const field = deskEl('Input');
       const attachedImage = explicitImage || copilotImageDataUrl || '';
+      const camera = Boolean(explicitImage || cameraAttachment);
+      if (camera || aiDisabled()) cloudRevision = agentRevision = '';
       const rawText = String(presetMsg || '').trim();
       const msg = rawText || (attachedImage ? '请帮我分析这张图片的内容，并结合我的学习目标给出具体建议。' : '');
       if (!msg) return;
@@ -3226,14 +3495,18 @@
         if (remoteActive) paintMode('处理中', 'waiting');
         const payload = remoteActive
           ? { ...(cloudRevision ? { cloudRevision } : {}), ...(agentRevision ? { agentRevision } : {}), message: msg, ...(attachedImage ? { imageDataUrl: attachedImage } : {}) }
-          : { message: msg, localOnly: true, ...(attachedImage ? { imageDataUrl: attachedImage } : {}) };
+          : { message: msg, localOnly: true, ...(attachedImage ? { imageDataUrl: attachedImage } : {}), ...(camera ? { imageSource: 'camera' } : {}) };
         r = await api('/api/growth/chat', {
           method: 'POST', signal: requestController.signal, body: JSON.stringify(payload),
         });
         if (!r?.reply || r.ok === false) throw Error(r?.error || '未收到回复');
       } catch (error) {
         if (!field.value && rawText) field.value = rawText;
-        if (!copilotImageDataUrl && attachedImage && !explicitImage) setCopilotImage(attachedImage);
+        if (!copilotImageDataUrl && attachedImage && !explicitImage) setCopilotImage(attachedImage, camera);
+        if (camera) {
+          deskReply('摄像头画面仅限本机分析，未能完成。' + error.message);
+          return;
+        }
         if (remoteActive) {
           if (!requestController.signal.aborted) orbError();
           paintMode(requestController.signal.aborted ? '已停止' : '请求失败', requestController.signal.aborted ? 'unknown' : 'offline');
@@ -3252,7 +3525,7 @@
         return;
       } finally {
         deskEl('Stop').hidden = true;
-        deskEl('Retry').hidden = false;
+        deskEl('Retry').hidden = camera;
         setCopilotPending(false);
         if (typeof window.syncOrbState === 'function') window.syncOrbState();
         updateSend();
@@ -3378,11 +3651,13 @@
       await refresh();
     };
 
-    function applyThemeDom(dark) {
+    function applyThemeDom(dark, { deferNative = false } = {}) {
       document.body.classList.toggle('dark-theme', dark);
+      const sunEl = deskEl('Sun');
+      if (sunEl) sunEl.dataset.period = dark ? 'night' : 'day';
       // Leave the native theme on system until the user explicitly chooses a mode.
       const mode = localStorage.getItem('sg3_theme') ? (dark ? 'dark' : 'light') : 'system';
-      window.dispatchEvent(new CustomEvent('sg-theme', { detail: mode }));
+      if (!deferNative) window.dispatchEvent(new CustomEvent('sg-theme', { detail: mode }));
       const dt = document.getElementById('deskThemeToggle');
       if (dt) {
         dt.setAttribute('aria-checked', String(dark));
@@ -3390,14 +3665,263 @@
         dt.dataset.dark = dark ? 'true' : 'false';
       }
     }
+    let cancelCelestialFlight = null;
+    function playCelestialArcTransition(toNight, applyFn) {
+      if (typeof cancelCelestialFlight === 'function') {
+        cancelCelestialFlight();
+        cancelCelestialFlight = null;
+      }
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const sunEl = deskEl('Sun');
+      if (reduced || !sunEl || typeof Element.prototype.animate !== 'function') {
+        runViewTransition(applyFn);
+        return;
+      }
+      const sunRect = sunEl.getBoundingClientRect();
+      const onHome = document.body.classList.contains('at-desk') && sunRect.width > 4 && sunRect.height > 4;
+      const fallbackEl = document.getElementById('deskThemeToggle');
+      const baseRect = onHome ? sunRect : (fallbackEl ? fallbackEl.getBoundingClientRect() : { left: window.innerWidth * 0.5 - 22, top: 90, width: 44, height: 44 });
+      const ax = baseRect.left + baseRect.width / 2;
+      const ay = baseRect.top + baseRect.height / 2;
+      const size = Math.max(36, Math.min(64, onHome ? sunRect.width : 46));
+      const half = size / 2;
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+
+      const horizonY = Math.min(H - 64, ay + Math.min(220, H * 0.28));
+      const riseStart = {
+        x: onHome ? Math.max(-24, ax - Math.min(150, W * 0.14)) : Math.max(36, W * 0.14),
+        y: horizonY,
+      };
+      const riseCtrl = {
+        x: riseStart.x + (ax - riseStart.x) * 0.28,
+        y: onHome ? ay + (horizonY - ay) * 0.24 : Math.max(40, ay - Math.min(130, H * 0.16)),
+      };
+      const setEnd = {
+        x: onHome ? Math.min(W - 36, Math.max(ax + 340, W * 0.84)) : Math.min(W + 24, ax + 140),
+        y: horizonY,
+      };
+      const setCtrl = {
+        x: ax + (setEnd.x - ax) * 0.46,
+        y: onHome ? Math.max(42, ay - Math.min(132, H * 0.17)) : ay + (horizonY - ay) * 0.28,
+      };
+      const qpt = (p0, p1, p2, t) => {
+        const u = 1 - t;
+        return {
+          x: u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
+          y: u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y,
+        };
+      };
+
+      const stage = document.createElement('div');
+      stage.id = 'sgCelestialStage';
+      stage.setAttribute('aria-hidden', 'true');
+
+      const wash = document.createElement('div');
+      wash.className = 'sg-cel-wash';
+      wash.style.background = toNight
+        ? 'linear-gradient(180deg, rgba(64,58,148,.22) 0%, rgba(196,102,126,.22) 52%, rgba(255,152,88,.28) 100%)'
+        : 'linear-gradient(180deg, rgba(108,164,255,.2) 0%, rgba(255,188,138,.22) 56%, rgba(255,222,146,.28) 100%)';
+      stage.appendChild(wash);
+
+      const arcSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      arcSvg.setAttribute('class', 'sg-cel-arc');
+      arcSvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      const arcPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      arcPath.setAttribute('d', `M ${riseStart.x.toFixed(1)} ${riseStart.y.toFixed(1)} Q ${riseCtrl.x.toFixed(1)} ${riseCtrl.y.toFixed(1)} ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${setCtrl.x.toFixed(1)} ${setCtrl.y.toFixed(1)} ${setEnd.x.toFixed(1)} ${setEnd.y.toFixed(1)}`);
+      arcPath.setAttribute('fill', 'none');
+      arcPath.setAttribute('stroke', toNight ? 'rgba(182,208,255,.42)' : 'rgba(255,198,108,.48)');
+      arcPath.setAttribute('stroke-width', '1.4');
+      arcPath.setAttribute('stroke-dasharray', '4 6');
+      arcSvg.appendChild(arcPath);
+      stage.appendChild(arcSvg);
+
+      let starsEl = null;
+      if (toNight) {
+        starsEl = document.createElement('div');
+        starsEl.className = 'sg-cel-stars';
+        const coords = [[0.22, 0.14, 3.5], [0.36, 0.22, 2.8], [0.48, 0.11, 4], [0.62, 0.19, 3], [0.74, 0.28, 3.5], [0.55, 0.3, 2.5]];
+        for (const [rx, ry, sz] of coords) {
+          const s = document.createElement('span');
+          s.className = 'sg-cel-star';
+          s.style.left = `${(rx * 100).toFixed(1)}%`;
+          s.style.top = `${(ry * 100).toFixed(1)}%`;
+          s.style.width = `${sz}px`;
+          s.style.height = `${sz}px`;
+          starsEl.appendChild(s);
+        }
+        stage.appendChild(starsEl);
+      }
+
+      const makeBody = (selector) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'sg-cel-body';
+        wrap.style.width = `${size}px`;
+        wrap.style.height = `${size}px`;
+        const src = sunEl.querySelector(selector);
+        if (src) {
+          const clone = src.cloneNode(true);
+          clone.querySelectorAll('defs').forEach(d => d.remove());
+          wrap.appendChild(clone);
+        }
+        return wrap;
+      };
+      const settingEl = makeBody(toNight ? '.celestial-sun' : '.celestial-moon');
+      const risingEl = makeBody(toNight ? '.celestial-moon' : '.celestial-sun');
+      stage.appendChild(settingEl);
+      stage.appendChild(risingEl);
+
+      const pulse = document.createElement('div');
+      pulse.className = 'sg-cel-pulse';
+      pulse.style.width = `${size}px`;
+      pulse.style.height = `${size}px`;
+      pulse.style.borderColor = toNight ? 'rgba(176,204,255,.72)' : 'rgba(255,204,108,.78)';
+      pulse.style.boxShadow = toNight ? '0 0 22px rgba(154,188,255,.45)' : '0 0 22px rgba(255,186,82,.45)';
+      pulse.style.transform = `translate(${(ax - half).toFixed(1)}px, ${(ay - half).toFixed(1)}px) scale(0.9)`;
+      stage.appendChild(pulse);
+
+      if (onHome) sunEl.classList.add('celestial-in-flight');
+      document.documentElement.classList.add('celestial-switching');
+      document.body.appendChild(stage);
+
+      const totalDur = 2150;
+      const setDur = 1150;
+      const riseDelay = 1220;
+      const riseDur = totalDur - riseDelay;
+      const anchor = { x: ax, y: ay };
+      const setFrames = [];
+      const setSteps = 16;
+      for (let i = 0; i <= setSteps; i++) {
+        const t = i / setSteps;
+        const p = qpt(anchor, setCtrl, setEnd, t);
+        const sc = 1 + 0.18 * Math.sin(t * Math.PI) - 0.34 * t * t;
+        const op = t < 0.74 ? 1 : Math.max(0, 1 - (t - 0.74) / 0.26);
+        setFrames.push({
+          transform: `translate(${(p.x - half).toFixed(1)}px, ${(p.y - half).toFixed(1)}px) scale(${sc.toFixed(3)}) rotate(${(toNight ? t * 38 : -t * 24).toFixed(1)}deg)`,
+          opacity: op,
+        });
+      }
+
+      const riseFrames = [];
+      const riseSteps = 18;
+      for (let i = 0; i <= riseSteps; i++) {
+        const t = i / riseSteps;
+        const p = qpt(riseStart, riseCtrl, anchor, t);
+        const sc = 0.66 + 0.34 * t + 0.22 * Math.sin(t * Math.PI);
+        const op = t < 0.18 ? t / 0.18 : 1;
+        riseFrames.push({
+          transform: `translate(${(p.x - half).toFixed(1)}px, ${(p.y - half).toFixed(1)}px) scale(${sc.toFixed(3)}) rotate(${((1 - t) * (toNight ? -22 : 34)).toFixed(1)}deg)`,
+          opacity: op,
+        });
+      }
+
+      const anims = [];
+      anims.push(wash.animate([
+        { opacity: 0 },
+        { opacity: 0.9, offset: 0.46 },
+        { opacity: 0.55, offset: 0.72 },
+        { opacity: 0 },
+      ], { duration: totalDur, easing: 'cubic-bezier(.37, 0, .63, 1)', fill: 'forwards' }));
+
+      anims.push(arcSvg.animate([
+        { opacity: 0 },
+        { opacity: 0.68, offset: 0.42 },
+        { opacity: 0.48, offset: 0.78 },
+        { opacity: 0 },
+      ], { duration: totalDur, easing: 'ease-in-out', fill: 'forwards' }));
+
+      if (starsEl) {
+        anims.push(starsEl.animate([
+          { opacity: 0, transform: 'translateY(8px)' },
+          { opacity: 0, offset: 0.44 },
+          { opacity: 0.9, transform: 'translateY(0)', offset: 0.78 },
+          { opacity: 0, transform: 'translateY(-4px)' },
+        ], { duration: totalDur + 80, easing: 'ease-out', fill: 'forwards' }));
+      }
+
+      const setAnim = settingEl.animate(setFrames, {
+        duration: setDur,
+        easing: 'cubic-bezier(.42, 0, .58, 1)',
+        fill: 'forwards',
+      });
+      setAnim.onfinish = () => { settingEl.style.visibility = 'hidden'; };
+      anims.push(setAnim);
+
+      risingEl.style.opacity = '0';
+      risingEl.style.visibility = 'hidden';
+      const riseShowTimer = setTimeout(() => { risingEl.style.visibility = 'visible'; }, riseDelay);
+      const riseAnim = risingEl.animate(riseFrames, {
+        delay: riseDelay,
+        duration: riseDur,
+        easing: 'cubic-bezier(.22, 1, .36, 1)',
+        fill: 'forwards',
+      });
+      anims.push(riseAnim);
+
+      let themeApplied = false;
+      let skyPrev = null;
+      const runApply = () => {
+        if (themeApplied) return;
+        themeApplied = true;
+        if (desk) {
+          skyPrev = document.createElement('div');
+          skyPrev.className = 'sg-sky-prev';
+          skyPrev.setAttribute('aria-hidden', 'true');
+          skyPrev.style.background = window.getComputedStyle(desk).background;
+          desk.prepend(skyPrev);
+        }
+        applyFn(false);
+        if (skyPrev) {
+          anims.push(skyPrev.animate([
+            { opacity: 1 },
+            { opacity: 0 },
+          ], { duration: 1250, easing: 'cubic-bezier(.37, 0, .63, 1)', fill: 'forwards' }));
+        }
+      };
+      const swapTimer = setTimeout(runApply, 220);
+      let cleanupTimer = null;
+
+      const finish = (immediate) => {
+        clearTimeout(swapTimer);
+        clearTimeout(riseShowTimer);
+        clearTimeout(cleanupTimer);
+        runApply();
+        if (onHome) sunEl.classList.remove('celestial-in-flight');
+        if (immediate) {
+          document.documentElement.classList.remove('celestial-switching');
+          for (const a of anims) a.cancel();
+          if (skyPrev) skyPrev.remove();
+          stage.remove();
+          return;
+        }
+        pulse.animate([
+          { transform: `translate(${(ax - half).toFixed(1)}px, ${(ay - half).toFixed(1)}px) scale(0.95)`, opacity: 0.75 },
+          { transform: `translate(${(ax - half).toFixed(1)}px, ${(ay - half).toFixed(1)}px) scale(1.75)`, opacity: 0 },
+        ], { duration: 320, easing: 'ease-out', fill: 'forwards' });
+        risingEl.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: 'ease-out', fill: 'forwards' });
+        cleanupTimer = setTimeout(() => {
+          document.documentElement.classList.remove('celestial-switching');
+          if (skyPrev) skyPrev.remove();
+          stage.remove();
+          if (cancelCelestialFlight === abort) cancelCelestialFlight = null;
+        }, 340);
+      };
+
+      const abort = () => finish(true);
+      cancelCelestialFlight = abort;
+      riseAnim.onfinish = () => finish(false);
+    }
     window.toggleTheme = () => {
       const nextDark = !document.body.classList.contains('dark-theme');
-      runViewTransition(() => {
+      playCelestialArcTransition(nextDark, (deferNative) => {
         localStorage.setItem('sg3_theme', nextDark ? 'dark' : 'light');
-        applyThemeDom(nextDark);
+        applyThemeDom(nextDark, { deferNative: Boolean(deferNative) });
       });
       showToast(nextDark ? '已切换至深墨护眼夜间模式' : '已切换至晴空日间模式');
     };
+    if (window.navigator?.windowControlsOverlay?.visible) {
+      document.documentElement.dataset.desktopTitlebar = '1';
+    }
     const deskThemeToggleBtn = document.getElementById('deskThemeToggle');
     if (deskThemeToggleBtn) deskThemeToggleBtn.onclick = () => window.toggleTheme();
     const savedTheme = localStorage.getItem('sg3_theme');
@@ -3585,6 +4109,7 @@
           }
           es = new EventSource('/api/growth/stream');
           es.onopen = () => {
+            window.dispatchEvent(new Event('sg:reconnected'));
             const wasOffline = document.getElementById('connPill')?.classList.contains('on');
             document.getElementById('connPill')?.classList.remove('on');
             retryMs = 2000;

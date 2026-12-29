@@ -532,6 +532,7 @@ function initAuroraHub() {
       setVisible('deskAi', on);
       setVisible('deskCloud', on);
       setPluginSlots('ai-engine', on);
+      if (!on) window.dispatchEvent(new CustomEvent('sg:ai-disabled'));
     }
     if (typeof caps['watch-sync'] === 'boolean') {
       const on = caps['watch-sync'];
@@ -646,9 +647,10 @@ function initAuroraHub() {
           return;
         }
         const g = resp.grade || {};
+        if (resp.passed && !(resp.unlockedMin > 0)) throw new Error('核验通过，额度未到账，请重试');
         if (resp.passed) {
-          resBox.textContent = `✓ 通过（${g.score ?? '--'} 分）：${g.feedback || '解释清晰'} · 已解锁 +${resp.unlockedMin || 10} 分钟（今日剩余 ${resp.remainingToday} 次）`;
-          toast(`费曼通关！已解锁 +${resp.unlockedMin || 10} 分钟自由额度`);
+          resBox.textContent = `✓ 通过（${g.score ?? '--'} 分）：${g.feedback || '解释清晰'} · 已解锁 +${resp.unlockedMin} 分钟（今日剩余 ${resp.remainingToday} 次）`;
+          toast(`费曼通关！已解锁 +${resp.unlockedMin} 分钟自由额度`);
           window.refreshDashboardNow?.();
         } else {
           resBox.textContent = `尚未通过（${g.score ?? '--'} 分）：${g.feedback || '请补充更具体的核心要点后再试'}`;

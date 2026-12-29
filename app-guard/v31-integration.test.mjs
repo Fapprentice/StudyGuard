@@ -69,7 +69,13 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
     const HEALTH = createHealthMonitor();
     const vaultPath = path.join(dir, 'vault');
     mkdirSync(vaultPath, { recursive: true });
+    let failCredit = false;
+    const pulses = [];
     const QUOTA2 = createQuota2({
+      writeFileImpl(...args) {
+        if (failCredit) throw new Error('ENOSPC');
+        writeFileSync(...args);
+      },
       file: path.join(dir, 'monthly.json'),
       cfg: { quota2: { monthlyMinutes: 60 } },
     });
@@ -92,7 +98,7 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
       originOk: () => true,
       tokenOk: (req, token) => req.headers.authorization === `Bearer ${token}`,
       detectBestLanIp: () => '192.168.1.88',
-      emitSystemPulse: () => {},
+      emitSystemPulse: kind => pulses.push(kind),
       AGENT: { token: 'test-token-123', lanToken: 'lan-test-token-456' },
       SENSOR_BUS: { listDevices: () => ({ online: 0, total: 0, devices: [] }) },
       OBSIDIAN,
@@ -145,6 +151,21 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
     const cand = candRes.json();
     assert.equal(cand.ok, true);
 
+    const unlock = () => call('POST', '/api/ai/feynman/unlock', {
+      artifactId: cand.artifactId, answer: up.artifact.note,
+    });
+    const realRecall = GROWTH.completeRecall;
+    GROWTH.completeRecall = () => ({ ok: false, error: 'recall failed' });
+    assert.equal((await unlock()).status, 409);
+    GROWTH.completeRecall = realRecall;
+    failCredit = true;
+    const failed = await unlock();
+    assert.equal(failed.status, 503);
+    assert.equal(failed.json().unlockedMin, 0);
+    assert.equal(QUOTA2.feynmanCount(), 0);
+    assert.equal(QUOTA2.summary().earnedMin, 0);
+    assert.equal(pulses.includes('feynman_unlock'), false);
+    failCredit = false;
     const unlockRes = await call('POST', '/api/ai/feynman/unlock', {
       artifactId: cand.artifactId,
       answer: '三次握手是为了确认双方发送和接收能力正常，防止历史失效连接报文浪费服务器资源。',
@@ -188,11 +209,17 @@ test('v3.1 integration: templates, backup/restore, diagnostics, feynman unlock, 
       assert.equal(rPass.json().passed, true);
       assert.equal(rPass.json().unlockedMin, 10);
     }
+    for (let i = 0; i < 201; i++) QUOTA2.addBonusMin(1);
+    QUOTA2.reload();
+    assert.equal(QUOTA2.feynmanCount(), 4);
     const rLimit = await call('POST', '/api/ai/feynman/unlock', {
       artifactId: cand.artifactId,
       answer: '三次握手确认双方发送和接收能力正常，防止历史失效连接报文浪费服务器资源。',
     });
     assert.equal(rLimit.status, 429);
+    assert.equal(GROWTH.revokeArtifact(cand.artifactId).ok, true);
+    assert.equal((await unlock()).status, 404);
+    assert.equal(QUOTA2.summary().earnedMin, 40);
   } finally {
     if (OBSIDIAN) OBSIDIAN.stopWatcher();
     rmSync(dir, { recursive: true, force: true });

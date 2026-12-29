@@ -27,7 +27,6 @@ export const ACTION_PROMPT_GUIDE = [
   '- set_theme: {"mode":"dark|light|toggle"}（切换深浅护眼主题）',
   '- open_panel: {"panel":"devices|vision|wallet|autopilot|ai|cloud|agents|profile|health|weekly|hub|knowledge_map"}（打开指定控制面板）',
   '- sync_devices: {"target":"all|watch|obsidian"}（同步手表或知识库数据）',
-  '- capture_vision: {"question":"想看什么"}（显式请求截取单帧摄像头画面分析）',
   '- redeem_reward: {"title":"奖励商店项目名称"}（兑换现实奖励，需用户点确认）',
   '- delete_quest: {"title":"要删除的主线任务标题"}（需用户点确认）',
   '- reset_growth: {"keepIdentity":true}（重置全部成长数据从零开始，需用户点确认）',
@@ -284,7 +283,8 @@ export function extractAiAction(rawText) {
       return { text: cleanText, action: null };
     }
     const type = parsed.type.trim();
-    if (!SAFE_ACTIONS.has(type) && !CONFIRM_ACTIONS.has(type)) {
+    // 抓拍只接受用户的直接指令。
+    if (type === 'capture_vision' || (!SAFE_ACTIONS.has(type) && !CONFIRM_ACTIONS.has(type))) {
       return { text: cleanText, action: null };
     }
     const args = parsed.args && typeof parsed.args === 'object' && !Array.isArray(parsed.args) ? parsed.args : {};

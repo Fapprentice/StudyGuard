@@ -13,7 +13,12 @@ test('window theme rejects other frames and invalid modes and restores system mo
     source.indexOf('function createWindow(')) + 'syncWindowTheme', { nativeTheme });
   const webContents = new (req('node:events').EventEmitter)();
   const colors = [];
-  bind({ webContents, setBackgroundColor: color => colors.push(color) });
+  const overlays = [];
+  bind({
+    webContents,
+    setBackgroundColor: color => colors.push(color),
+    setTitleBarOverlay: cfg => overlays.push({ ...cfg }),
+  });
   webContents.mainFrame = {};
   webContents.emit('ipc-message', { senderFrame: {} }, 'sg-theme', 'dark');
   assert.equal(nativeTheme.themeSource, 'system');
@@ -22,6 +27,11 @@ test('window theme rejects other frames and invalid modes and restores system mo
     assert.equal(nativeTheme.themeSource, expected);
   }
   assert.deepEqual(colors, ['#0e0f12', '#f5f4ef', '#f5f4ef']);
+  assert.deepEqual(overlays, [
+    { color: '#00000000', symbolColor: '#eff4ff', height: 34 },
+    { color: '#00000000', symbolColor: '#171f36', height: 34 },
+    { color: '#00000000', symbolColor: '#171f36', height: 34 },
+  ]);
 });
 
 test('unpacked Chromium extension trusts only the synced directory or explicit override', () => {

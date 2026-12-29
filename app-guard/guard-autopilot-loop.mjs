@@ -128,12 +128,13 @@ export function createAutopilotLoop(deps) {
       if (!hash) return;
       const gr = growth.settleGitCommit({ hash, message: message || '代码提交', synergyMult, remainMin: (quota2.summary() || {}).remainMin });
       if (gr && gr.settled) {
+        let got = 0;
         if (gr.rewardMin > 0) {
-          const got = quota2.addEarned(gr.rewardMin, { eventId: gr.eventId, source: 'git_commit', meta: { hash } });
+          got = quota2.addEarned(gr.rewardMin, { eventId: gr.eventId, source: 'git_commit', meta: { hash } });
           if (got > 0) quotaAudit('earn_quest', got, `Git 提交自动结算：${message || hash.slice(0, 7)}`, { eventId: gr.eventId });
         }
         publishWatchQuota();
-        emitSystemPulse('git_commit', `✦ 检测到真实代码提交「${String(message || '').slice(0, 26)}」· +${gr.rewardExp} EXP / +${gr.rewardMin} 分 / +${gr.rewardCoins || 0} 币`, { priority: 'high' });
+        emitSystemPulse('git_commit', `✦ 检测到真实代码提交「${String(message || '').slice(0, 26)}」· +${gr.rewardExp} EXP / 到账 ${got} 分，可用 ${quota2.summary().remainMin} 分 / +${gr.rewardCoins || 0} 币`, { priority: 'high' });
       }
     });
   }
@@ -183,7 +184,7 @@ export function createAutopilotLoop(deps) {
             const dueAt = a && (a.nextRecallAt || a.nextReviewAt);
             return Boolean(a && a.status === 'verified' && dueAt && Date.parse(dueAt) <= nowMs);
           }).length;
-          const nextTask = deviceTask(afterQuests, null, autopilotOn ? studyPage : null, nowMs);
+          const nextTask = deviceTask({...afterQuests, nextTaskId:growth.partner?.next(afterQuests)?.selected?.task.id}, null, autopilotOn ? studyPage : null, nowMs);
           const nextSuggestion = suggestPostSessionAction({
             continuousFocusMin: Number((dash.chronobiology && dash.chronobiology.continuousFocusMin) || 0),
             ultradianAlert: !!(dash.chronobiology && dash.chronobiology.ultradianAlert),
@@ -202,6 +203,7 @@ export function createAutopilotLoop(deps) {
         }
       }
 
+      deps.scanDebate?.();
       if (autopilotOn && validSec > 0) {
         const ctxLabel = studyPage ? studyPage.title : '';
         const ctxUrl = studyPage ? studyPage.url : '';
@@ -222,7 +224,7 @@ export function createAutopilotLoop(deps) {
           publishWatchQuota();
           emitSystemPulse(
             'ambient_settle',
-            `✦ 无感结算第 ${autoRes.blockIndex} 轮（实测 ${autoRes.blockMin} 分）：+${autoRes.rewardExp} EXP · +${creditedMin} 分预算 · +${autoRes.rewardCoins || 0} 成长币`,
+            `✦ 无感结算第 ${autoRes.blockIndex} 轮（实测 ${autoRes.blockMin} 分）：+${autoRes.rewardExp} EXP · +${creditedMin} 分预算，可用 ${quota2.summary().remainMin} 分 · +${autoRes.rewardCoins || 0} 成长币`,
             { priority: 'high', rewardExp: autoRes.rewardExp, rewardMin: creditedMin, rewardCoins: autoRes.rewardCoins || 0 },
           );
         }
@@ -256,11 +258,12 @@ export function createAutopilotLoop(deps) {
         });
         if (autoD && autoD.completed && autoD.completed.length) {
           for (const item of autoD.completed) {
+            let got = 0;
             if (item.rewardMin > 0) {
-              const got = quota2.addEarned(item.rewardMin, { eventId: item.eventId, source: 'auto_daily', meta: { id: item.id } });
+              got = quota2.addEarned(item.rewardMin, { eventId: item.eventId, source: 'auto_daily', meta: { id: item.id } });
               if (got > 0) quotaAudit('earn_quest', got, `自动点亮日常：${item.title}`, { eventId: item.eventId });
             }
-            emitSystemPulse('auto_daily', `✓ 自动点亮日常「${item.title}」：+${item.rewardExp} EXP`);
+            emitSystemPulse('auto_daily', `✓ 自动点亮日常「${item.title}」：+${item.rewardExp} EXP · 到账 ${got} 分，可用 ${quota2.summary().remainMin} 分`);
           }
           publishWatchQuota();
         }
@@ -428,7 +431,7 @@ export function createAutopilotLoop(deps) {
         lastUltradianPulseAt = nowMs;
         emitSystemPulse(
           'ultradian_rest',
-          `⚡ 超日节律提醒：连续推进约 ${dash.chronobiology.continuousFocusMin} 分钟，建议离屏 10 分钟固化记忆`,
+          `⚡ 本轮连续有效专注 ${dash.chronobiology.continuousFocusMin} 分钟，建议离屏休息 10 分钟`,
           { priority: 'high' },
         );
       }

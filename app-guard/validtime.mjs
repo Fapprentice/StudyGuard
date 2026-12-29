@@ -11,6 +11,7 @@
 
 import { readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 export function dayOf(d = new Date()) {
   const dt = d instanceof Date ? d : new Date(d);
@@ -45,6 +46,7 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
 
   let st = null;
   let lastSampleAt = null;
+  let focusSince = null;
   let unreadableDay = null;
 
   // Process-local only. Minute validity is adjudicated as a whole; we cannot
@@ -160,7 +162,8 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
   function closeBucket(b) {
     if (!b) return;
     const c = C();
-    const enoughInputs = b.inputs >= Math.max(1, Number(c.minInputsPerMin) || 2);
+    const requiredInputs = Math.max(1, Number(c.minInputsPerMin) || 2);
+    const enoughInputs = b.inputs >= requiredInputs;
     const enoughActive = b.activeSec >= 30;
     let weight = 1;
     let suspect = false;
@@ -185,6 +188,7 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
       m: b.key, at: new Date(b.key * 60000).toISOString(),
       inputs: b.inputs, ticks: b.ticks, activeSec: Math.round(b.activeSec),
       ok, validSec, focusSec, suspect,
+      ...(focusSec && !suspect && b.project && b.project.inputs >= requiredInputs && b.project.activeMs >= 30000 && !b.mixed ? {project:b.project} : {}),
     });
     if (st.minutes.length > 240) {
       const old = st.minutes.shift();
@@ -196,14 +200,20 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
   }
 
   // 每轮调用。dtSec 本轮秒数；hasInput 本轮是否有新输入；pageActive 页面是否可见活跃
-  function tick({ dtSec = 0, maxGapMs = 9000, hasInput = false, pageActive = true, learning = false, inSession = false } = {}) {
+  function tick({ dtSec = 0, maxGapMs = 9000, hasInput = false, pageActive = true, learning = false, inSession = false, project = null } = {}) {
     const s = ensure();
     const c = C();
     const now = Date.now();
 
+    const priorSampleAt = lastSampleAt;
     sampleGapMs = Number.isFinite(maxGapMs) && maxGapMs > 0 ? Math.min(maxGapMs, 60_000) : 0;
     if (lastSampleAt === null || now < lastSampleAt || now - lastSampleAt > sampleGapMs
-      || dayOf(lastSampleAt) !== dayOf(now)) timeline.length = 0;
+      || dayOf(lastSampleAt) !== dayOf(now)) {
+      timeline.length = 0;
+      focusSince = null;
+    }
+    if (!inSession || !learning || !c.enabled || dtSec <= 0 || s.restUntil > now) focusSince = null;
+    else if (focusSince === null) focusSince = now - Math.round(dtSec * 1000);
     lastSampleAt = c.enabled && Number.isFinite(dtSec) && dtSec > 0 ? now : null;
     if (!c.enabled || !learning || dtSec <= 0) {
       // 离开学习上下文：连续会话清零（这样「离开一会儿」等于休息）
@@ -237,6 +247,7 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
     s.sessionSec += dtSec;
     if (s.sessionSec >= Math.max(5, Number(c.sessionMaxMin) || 45) * 60) {
       s.sessionSec = 0;
+      focusSince = null;
       s.restUntil = now + Math.max(1, Number(c.sessionRestMin) || 5) * 60000;
       s.restCount += 1;
       log('VALID-REST', '', `连续 ${c.sessionMaxMin} 分钟，强制休息 ${c.sessionRestMin} 分钟`);
@@ -255,6 +266,19 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
     if (hasInput || (!c.requirePageActive || pageActive)) {
       s.bucket.activeSec += dtSec;
       if (inSession && s.bucket.focusSec !== undefined) s.bucket.focusSec += dtSec;
+      if (project && inSession && priorSampleAt !== null && now > priorSampleAt && now - priorSampleAt <= sampleGapMs) {
+        const from = Math.max(priorSampleAt, now - Math.floor(dtSec * 1000), project.since, key * 60000);
+        if (from < now) {
+          const bucket = s.bucket;
+          if (!bucket.project) bucket.project = {...project, inputs:0, activeMs:0, ranges:[]};
+          if (bucket.project.sessionId !== project.sessionId || bucket.project.version !== project.version) bucket.mixed = true;
+          else {
+            if (hasInput) bucket.project.inputs++;
+            bucket.project.activeMs += now - from;
+            bucket.project.ranges.push([from, now]);
+          }
+        }
+      }
     }
 
     save();
@@ -268,7 +292,7 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
   }
 
   // 把 pending 结算掉（guard 拿到秒数后乘比例兑换）
-  function settle({ forceClose = false, wholeMinutes = false } = {}) {
+  function settle({ forceClose = false, wholeMinutes = false, credit } = {}) {
     const s = ensure();
     const currentKey = Math.floor(Date.now() / 60000);
     if (s.bucket && (forceClose || s.bucket.key < currentKey)) {
@@ -276,7 +300,27 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
       s.bucket = null;
     }
     if (!Number.isSafeInteger(s.pendingSec) || s.pendingSec < 0) throw new RangeError('invalid pendingSec');
-    const sec = wholeMinutes ? s.pendingSec - s.pendingSec % 60 : s.pendingSec;
+    let sec = wholeMinutes ? s.pendingSec - s.pendingSec % 60 : s.pendingSec;
+    // 先保存本批秒数和事件 ID，避免额度已写入、学习记录尚未写入时重启重复兑换。
+    if (s.creditBatch !== undefined) {
+      if (!s.creditBatch || typeof credit !== 'function' || !Number.isSafeInteger(s.creditBatch.sec)
+          || s.creditBatch.sec <= 0 || s.creditBatch.sec > sec || typeof s.creditBatch.id !== 'string' || !s.creditBatch.id) {
+        throw new TypeError('invalid pending study credit');
+      }
+      sec = s.creditBatch.sec;
+    }
+    if (sec && credit !== undefined) {
+      if (typeof credit !== 'function') throw new TypeError('credit must be a function');
+      if (!s.creditBatch) s.creditBatch = { sec, id: 'study:' + randomUUID() };
+      save();
+      const credited = credit(sec, s.creditBatch.id);
+      if (typeof credited !== 'boolean') throw new TypeError('credit must return a boolean');
+      delete s.creditBatch;
+      if (!credited) {
+        save();
+        return 0;
+      }
+    }
     s.pendingSec -= sec;
     s.settledSec += sec;
     save();
@@ -296,13 +340,14 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
       resting: s.restUntil > Date.now(),
       restLeftSec: s.restUntil > Date.now() ? Math.ceil((s.restUntil - Date.now()) / 1000) : 0,
       restCount: s.restCount || 0,
-      minutes: s.minutes.slice(-30),
+      minutes: s.minutes.slice(-30).map(m => { const copy = {...m}; delete copy.project; return copy; }),
     };
   }
 
   // 事后剔除：把某个分钟从有效里去掉，扣掉已结算的部分
   function dropMinute(m) {
     const s = ensure();
+    if (s.creditBatch) return { ok: false, msg: '请先完成待处理的学习兑换' };
     const key = Number(m);
     const idx = s.minutes.findIndex((x) => x.m === key);
     if (idx < 0) return { ok: false, msg: '找不到这一分钟' };
@@ -336,9 +381,28 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
     return validSec;
   }
 
+  // Only adjudicated, uninterrupted session minutes count. Exclude partial boundary buckets.
+  function continuousFocusSec(sinceMs) {
+    if (!Number.isSafeInteger(sinceMs)) throw new TypeError('invalid focus start');
+    if (focusSince === null || studySecToday(sampleGapMs) === null) return null;
+    const start = Math.ceil(Math.max(sinceMs, focusSince) / 60000);
+    let expected = Math.floor(Date.now() / 60000) - 1;
+    let sec = 0;
+    for (let i = st.minutes.length - 1; i >= 0 && expected >= start; i--, expected--) {
+      const m = st.minutes[i];
+      if (m.m !== expected || !m.ok || !m.focusSec) break;
+      if (!Number.isSafeInteger(m.focusSec) || m.focusSec < 0 || m.focusSec > m.validSec) {
+        throw new RangeError('invalid measured focus');
+      }
+      sec += m.focusSec;
+    }
+    return sec;
+  }
+
   function reload() {
     timeline.length = 0;
     lastSampleAt = null;
+    focusSince = null;
     unreadableDay = null;
     st = null;
     return summary();
@@ -349,5 +413,5 @@ export function createValidTime({ file, archive, cfg = {}, log = () => {} }) {
     return C().enabled && unreadableDay !== state.day ? state : null;
   }
 
-  return { tick, settle, summary, measurement, studySecToday, studySecAt, studyObservationAt, dropMinute, reload, state: () => ensure() };
+  return { tick, settle, summary, measurement, continuousFocusSec, studySecToday, studySecAt, studyObservationAt, dropMinute, reload, state: () => ensure() };
 }

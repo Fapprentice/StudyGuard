@@ -214,3 +214,97 @@ test('quota2 v3: month rollover archives previous month and increments epoch', (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('unreadable or corrupt quota is never reset or overwritten', t => {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'monthly.json');
+  const q = createQuota2({ file });
+  for (const text of ['{"used":5400,', 'null', '[]', '{}', '{"base":100,"monthKey":"2026-12","used":"bad"}']) {
+    writeFileSync(file, text);
+    assert.throws(() => q.summary(), /JSON|ledger/);
+    assert.throws(() => q.addEarned(10), /JSON|ledger/);
+    assert.equal(readFileSync(file, 'utf8'), text);
+  }
+  assert.throws(() => createQuota2({ file: dir }).summary(), /EISDIR|EPERM|EACCES/);
+});
+
+test('Feynman counter survives restart, event eviction and reset, then expires at local midnight', t => {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'monthly.json');
+  const date = new Date(2026, 10, 2, 23, 59);
+  const q = createQuota2({ file, nowFn: () => date });
+  const unlock = i => q.addEarned(10, { source: 'feynman_unlock', eventId: 'pass-' + i });
+  for (let i = 1; i <= 4; i++) assert.equal(unlock(i), 10);
+  for (let i = 0; i < 2001; i++) q.consumeSec(1, { eventId: 'used-' + i });
+  q.flush();
+  q.reload();
+  assert.equal(q.hasEventId('pass-1'), false);
+  assert.equal(unlock(5), 0);
+  q.resetPool();
+  assert.equal(unlock(5), 0);
+  date.setMinutes(60);
+  assert.equal(unlock(5), 10);
+  assert.equal(q.feynmanCount(), 1);
+});
+
+test('old ledgers migrate the entire retained day before the first new credit', t => {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'monthly.json');
+  const now = new Date(2026, 10, 2, 12);
+  const legacy = { monthKey: '2026-11', base: 100, earned: 40 };
+  writeFileSync(file, JSON.stringify(legacy));
+  const lines = Array.from({ length: 4 }, (_, i) => JSON.stringify({
+    ts: now.toISOString(), type: 'earn', source: 'feynman_unlock', eventId: 'old-' + i,
+  }));
+  writeFileSync(path.join(dir, 'ledger-events.jsonl'), [...lines, ...Array(2001).fill('{}')].join('\n'));
+  const q = createQuota2({ file, nowFn: () => now });
+  assert.equal(q.feynmanCount(), 4);
+  assert.equal(q.addEarned(10, { source: 'feynman_unlock', eventId: 'new' }), 0);
+  assert.equal(q.summary().earnedMin, 40);
+});
+
+test('overrun is historical, recurring credits remain spendable after migration, rollback, reset and rollover', t => {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const file = path.join(dir, 'monthly.json');
+  const now = new Date(2026,11,29,10);
+  const old = { monthKey:'2026-12', base:100, earned:618, penalty:270, used:277800, usedMobile:32092 };
+  writeFileSync(file, JSON.stringify({...old, overrunSec:-1}));
+  assert.throws(() => createQuota2({file,nowFn:()=>now}).summary(), /overrunSec/);
+  writeFileSync(file, JSON.stringify(old));
+  let fail = false;
+  const q = createQuota2({file, nowFn:()=>now, cfg:{quota2:{carryOver:true}}, writeFileImpl(...args) {
+    if (fail) throw Error('disk full');
+    writeFileSync(...args);
+  }});
+  assert.equal(q.summary().overrunSec, 4182 * 60);
+  assert.equal(q.summary().usedSec, old.used);
+  assert.equal(q.reload().overrunSec, 4182 * 60);
+  assert.equal(q.addEarned(15, {eventId:'fresh',source:'fresh_start'}), 15);
+  assert.equal(q.addEarned(15, {eventId:'fresh'}), 0);
+  assert.equal(q.listEvents().at(-1).beforeSec,0);
+  assert.equal(q.reload().remainSec,900);
+  const snapshot = q.summary();
+  fail = true;
+  assert.equal(q.applyEvent({type:'consume_mobile',deltaSec:1100,eventId:'m'}).ok,false);
+  assert.equal(q.summary().overrunSec,snapshot.overrunSec);
+  assert.equal(q.remainSec(),900);
+  fail = false;
+  q.consumeSec(1100,{mobile:true,persist:true,eventId:'m'});
+  assert.equal(q.reload().overrunSec, snapshot.overrunSec + 200);
+  assert.equal(q.remainSec(),0);
+  q.consumeSec(90);
+  q.addPenaltyMin(10);
+  q.addBonusMin(5);
+  assert.equal(q.reload().remainSec,300);
+  now.setMonth(12);
+  assert.equal(q.summary().carryMin,5);
+  assert.equal(q.summary().overrunSec,0);
+  q.consumeSec(8000);
+  assert.ok(q.summary().overrunSec > 0);
+  assert.equal(q.resetPool().overrunSec,0);
+  assert.equal(q.remainSec(),6000);
+});

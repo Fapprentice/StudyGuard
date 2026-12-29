@@ -14,29 +14,66 @@
       color: #f6f5f0;
       user-select: none;
     }
+    body {
+      display: flex; align-items: center; justify-content: flex-end;
+      padding: 6px;
+    }
     .hud {
       position: relative;
       overflow: hidden;
-      width: 100%; height: 100%;
-      background: linear-gradient(145deg, rgba(41, 57, 98, 0.97), rgba(14, 20, 42, 0.98));
-      border: 1px solid rgba(153, 179, 255, 0.52);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-      border-radius: 14px;
-      padding: 7px 12px 9px;
-      display: grid; align-items: center; grid-template-columns: 52px 1fr auto; gap: 4px 10px;
-      -webkit-app-region: drag;
-      transition: border-color .25s ease;
+      width: 68px; height: 68px;
+      background: transparent;
+      border: 1px solid transparent;
+      box-shadow: none;
+      border-radius: 50%;
+      padding: 7px;
+      display: flex; align-items: center; justify-content: flex-end; gap: 0;
+      -webkit-app-region: no-drag;
+      transition:
+        width .32s cubic-bezier(.22, 1, .36, 1),
+        height .32s cubic-bezier(.22, 1, .36, 1),
+        border-radius .32s cubic-bezier(.22, 1, .36, 1),
+        padding .32s cubic-bezier(.22, 1, .36, 1),
+        background .24s ease,
+        border-color .24s ease,
+        box-shadow .24s ease;
     }
-    .hud.shield, .hud.charging { border-color: rgba(74, 222, 128, 0.65); }
+    .hud.expanded {
+      width: 348px; height: 84px;
+      border-radius: 16px;
+      padding: 7px 10px 9px 13px;
+      gap: 10px;
+      background: linear-gradient(145deg, rgba(41, 57, 98, 0.96), rgba(14, 20, 42, 0.97));
+      border-color: rgba(153, 179, 255, 0.52);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      -webkit-app-region: drag;
+    }
+    .hud.expanded.shield, .hud.expanded.charging { border-color: rgba(74, 222, 128, 0.65); }
+    .hud-panel {
+      flex: 1 1 auto; min-width: 0;
+      display: grid; align-items: center;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 5px 8px;
+      opacity: 0; max-width: 0; overflow: hidden;
+      pointer-events: none;
+      transform: translateX(12px);
+      transition: opacity .22s ease, transform .28s cubic-bezier(.22, 1, .36, 1), max-width .32s cubic-bezier(.22, 1, .36, 1);
+    }
+    .hud.expanded .hud-panel {
+      opacity: 1; max-width: 280px; overflow: visible;
+      pointer-events: auto; transform: none;
+    }
     .hud-dot {
       display: inline-block; width: 6px; height: 6px; border-radius: 50%;
       background: #a5baff; margin-right: 5px; vertical-align: middle;
     }
     .hud.shield .hud-dot, .hud.charging .hud-dot { background: #4ade80; box-shadow: 0 0 6px rgba(74, 222, 128, 0.7); }
     .charge-track {
-      position: absolute; left: 10px; right: 10px; bottom: 3px; height: 2.5px;
+      position: absolute; left: 12px; right: 74px; bottom: 3px; height: 2.5px;
       background: rgba(246, 245, 240, 0.1); border-radius: 99px; overflow: hidden;
+      opacity: 0; pointer-events: none; transition: opacity .22s ease;
     }
+    .hud.expanded .charge-track { opacity: 1; }
     .charge-fill {
       height: 100%; width: 0%;
       background: linear-gradient(90deg, #4ade80, #a5baff);
@@ -45,12 +82,14 @@
     .metric {
       position: relative; width: 52px; height: 52px; flex: 0 0 52px;
       display: grid; place-items: center;
-      margin-right: 2px;
+      cursor: pointer;
     }
+    .hud:not(.expanded) .metric::before { inset: -6px; }
     .metric::before {
       content: ""; position: absolute; inset: -6px;
       background: url("/assets/aurora.png") center / contain no-repeat;
-      filter: var(--orb-color-filter, none) drop-shadow(0 0 9px var(--orb-glow, transparent));
+      opacity: .88;
+      filter: blur(.6px) var(--orb-color-filter, none) drop-shadow(0 0 10px var(--orb-glow, rgba(130, 164, 255, 0.52)));
       pointer-events: none;
     }
     .metric::after {
@@ -59,16 +98,29 @@
       opacity: var(--orb-halo-opacity, 0);
       pointer-events: none;
     }
-    .metric svg { position: relative; z-index: 1; }
+    .hud-orb-canvas {
+      position: absolute; inset: -6px;
+      width: calc(100% + 12px); height: calc(100% + 12px);
+      z-index: 1; opacity: .78; pointer-events: none;
+      filter: var(--orb-color-filter, none) drop-shadow(0 2px 6px rgba(134, 162, 255, 0.45));
+    }
+    .metric svg { position: relative; z-index: 2; transition: opacity .24s ease, scale .26s; }
     .hud-ring { transform-origin: 24px 24px; transform: rotate(-90deg) scale(1.22); stroke-width: 1.6; }
     .num.timing { font-size: 10px; }
     .hud-orbit { transform-origin: 24px 24px; animation: hudSpin var(--orb-orbit-dur, 28s) linear infinite; }
     .hud.shield[data-orb="idle"] .hud-orbit { animation-duration: 50s; stroke: #4ade80; }
     @keyframes hudSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     .metric-inner {
-      position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
-      background: radial-gradient(circle, #131b39 12%, #131b39da 32%, transparent 51%);
+      position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column;
+      background: radial-gradient(circle, rgba(19, 27, 57, .74) 14%, rgba(19, 27, 57, .48) 36%, transparent 56%);
       align-items: center; justify-content: center; line-height: 1;
+      transition: opacity .24s ease;
+    }
+    /* At rest & collapsed, show the pure live 3D Aurora orb matching Home; reveal ring & digits on hover or active focus */
+    .hud:not(.expanded):not([data-orb="focus"]) .metric svg,
+    .hud:not(.expanded):not([data-orb="focus"]) .metric-inner {
+      opacity: 0;
+      pointer-events: none;
     }
     .num {
       font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -76,9 +128,8 @@
       color: #a5baff; font-variant-numeric: tabular-nums;
     }
     .unit { font-size: 8.5px; color: #a1a1aa; margin-top: 2px; }
-    .metric { grid-row: span 2; }
     .info { min-width: 0; }
-    .sound { grid-column: 2 / 4; display:flex; align-items:center; gap:9px; -webkit-app-region:no-drag; }
+    .sound { grid-column: 1 / 3; display:flex; align-items:center; gap:9px; -webkit-app-region:no-drag; }
     .sound select { color-scheme:dark; color:#ecd09d; background:#29292e; border:1px solid #49484a; border-radius:6px; height:23px; width:91px; font-size:12px; cursor:pointer; }
     .sound input { flex:1; min-width:0; width:70px; accent-color:#a5baff; cursor:pointer; }
     .sound output { color:#d4d4d8; font:11px monospace; width:32px; text-align:right; }
@@ -107,7 +158,7 @@
     .btn[hidden] { display: none; }
 
     @media(prefers-color-scheme:light) {
-      .hud { background:linear-gradient(127deg,#fdfdff,#e8edff 54%,#fff0f6); border-color:#fff; border-radius:22px }
+      .hud.expanded { background:linear-gradient(127deg,#fdfdff,#e8edff 54%,#fff0f6); border-color:rgba(122,144,218,.42); border-radius:20px; box-shadow:inset 0 1px 0 rgba(255,255,255,.95) }
       .hud .title,.hud .btn:not(.on),.hud .num,.sound output { color:#202133 }
       .hud .sub,.hud .unit { color:#53607d }
       .metric-inner { background:radial-gradient(circle, white 12%, #ffffffdf 32%, transparent 51%) }
@@ -151,9 +202,6 @@
   .hud * { transition:none }
 }
 @media(prefers-reduced-motion:no-preference) {
-  .hud {transition:opacity .25s}
-  .hud:not(:hover,:focus-within) {opacity:.9}
-  .hud:not(:hover,:focus-within) .btn {opacity:.7}
   .hud .btn {transition:opacity .15s,background-color .15s,scale .12s}
   .hud .btn:active {scale:.95}
   .hud-ring {transition:stroke-dashoffset .5s,stroke .3s}
@@ -161,7 +209,7 @@
     #focusPicker[open] + .hud > :not(.metric) { visibility:hidden }
     #focusPicker::backdrop { background:transparent }
     #focusPicker {
-      inset:0 13px 0 75px; margin:auto 0; width:auto; max-height:100%;
+      inset:0 75px 0 18px; margin:auto 0; width:auto; max-height:100%;
       border:0; background:transparent; color:inherit; color-scheme:light dark;
       overflow:visible; -webkit-app-region:no-drag;
     }
@@ -215,7 +263,30 @@
     </form><div role="alert"></div>
   </dialog>
   <div class="hud" data-orb="idle">
+    <div class="hud-panel">
+      <div class="info">
+        <div class="title"><span class="hud-dot" id="hudDot"></span><span id="hudTitle">StudyGuard</span></div>
+        <div class="sub" id="hudSub">正在连接…</div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="hudStart" title="开始专注">▶</button>
+        <button class="btn" id="hudPause" title="暂停专注" aria-label="暂停专注" aria-pressed="false" hidden>⏸</button>
+        <button class="btn cancel" id="hudCancel" title="取消本轮专注" aria-label="取消本轮专注" hidden><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.6" fill="currentColor" /></svg></button>
+        <button class="btn" id="hudAudio" title="播放专注音乐" aria-pressed="false">♪</button>
+        <button class="btn" id="hudClose" title="隐藏悬浮窗 (Alt+Shift+H)">×</button>
+      </div>
+      <div class="sound">
+        <select id="sound" aria-label="专注音源">
+          <option value="piano">轻柔钢琴</option><option value="rain">窗边雨声</option>
+          <option value="forest">森林鸟鸣</option><option value="sea">海浪</option>
+          <option value="lofi">Lo-Fi</option><option value="beats">双耳节拍</option>
+        </select>
+        <input id="volume" type="range" min="0" max="100" value="30" aria-label="音量">
+        <output id="level" for="volume">30%</output>
+      </div>
+    </div>
     <div class="metric">
+      <canvas class="hud-orb-canvas" id="hudOrbCanvas" width="160" height="160" aria-hidden="true"></canvas>
       <svg viewBox="0 0 48 48" width="48" height="48">
         <circle class="hud-orbit" cx="24" cy="24" r="21" fill="none" stroke="rgba(153,179,255,0.35)" stroke-width="1" stroke-dasharray="2.5 5" />
         <circle cx="24" cy="24" r="17" fill="none" stroke="rgba(246,245,240,0.12)" stroke-width="2.6" />
@@ -225,26 +296,6 @@
         <div class="num" id="hudNum">--</div>
         <div class="unit" id="hudUnit">自由</div>
       </div>
-    </div>
-    <div class="info">
-      <div class="title"><span class="hud-dot" id="hudDot"></span><span id="hudTitle">StudyGuard</span></div>
-      <div class="sub" id="hudSub">正在连接…</div>
-    </div>
-    <div class="actions">
-      <button class="btn" id="hudStart" title="开始专注">▶</button>
-      <button class="btn" id="hudPause" title="暂停专注" aria-label="暂停专注" aria-pressed="false" hidden>⏸</button>
-      <button class="btn cancel" id="hudCancel" title="取消本轮专注" aria-label="取消本轮专注" hidden><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.6" fill="currentColor" /></svg></button>
-      <button class="btn" id="hudAudio" title="播放专注音乐" aria-pressed="false">♪</button>
-      <button class="btn" id="hudClose" title="隐藏悬浮窗 (Alt+Shift+H)">×</button>
-    </div>
-    <div class="sound">
-      <select id="sound" aria-label="专注音源">
-        <option value="piano">轻柔钢琴</option><option value="rain">窗边雨声</option>
-        <option value="forest">森林鸟鸣</option><option value="sea">海浪</option>
-        <option value="lofi">Lo-Fi</option><option value="beats">双耳节拍</option>
-      </select>
-      <input id="volume" type="range" min="0" max="100" value="30" aria-label="音量">
-      <output id="level" for="volume">30%</output>
     </div>
     <div class="charge-track" aria-hidden="true"><div class="charge-fill" id="hudChargeFill"></div></div>
   </div>

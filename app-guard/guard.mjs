@@ -87,6 +87,7 @@ import { launchDetachedProcess } from './process-launch.mjs';
 import { buildFullObsidianContext, generateEmbedding, postOpenAiChat } from './local-ai.mjs';
 import { gradeFeynmanOffline } from './causal-insights.mjs';
 // StudyGuard 个人成长核心：宿主档案 + 多维属性 + 三类任务流
+import { createPartner } from './partner.mjs';
 import { createGrowthEngine, isSubstantiveNote, deviceTask } from './growth.mjs';
 // 原生 SQLite WAL 事务状态库（FTS5 + Embedding 缓存）
 import { openStateDb } from './state-db.mjs';
@@ -200,7 +201,7 @@ const QUOTA2_PATH = path.join(DATA_DIR, 'monthly.json');
 const VALID_PATH = path.join(DATA_DIR, 'validtime.json');
 const QUOTA_AUDIT_PATH = path.join(DATA_DIR, 'quota-audit.jsonl');
 const QUOTA2 = createQuota2({ file: QUOTA2_PATH, cfg: () => cfg, log: (...a) => log(...a) });
-const VALIDT = createValidTime({ file: VALID_PATH, archive: state => ACTIVITY.archive(state), cfg: () => cfg, log: (...a) => log(...a) });
+const VALIDT = createValidTime({ file: VALID_PATH, archive: state => { ACTIVITY.archive(state); PARTNER.observe(state, true); }, cfg: () => cfg, log: (...a) => log(...a) });
 const TASK2 = () => ({ ...TASK2_DEFAULT, ...(cfg.task2 || {}) });
 // 兑换比例：基础 1:2，道具可加（封顶 ratioMax），惩罚期直接压到 1:0.5
 function exchangeRatioNow(now = Date.now()) {
@@ -253,15 +254,15 @@ const mergeTask = (c) => {
 };
 let TASK = mergeTask(cfg.task);
 
-// 页面分类：浏览器前台时按页面类型决定计费倍率（学习 0 / 中性 1 / 娱乐 2）
+// 兼容旧配置：应用默认倍率、中性页倍率不再作为娱乐依据。
 let PAGE = Object.assign({}, DEFAULT_PAGE_CFG, cfg.page || {});
+function pageWeights() {
+  return { study: 0, neutral: 0, entertain: PAGE.weights.entertain };
+}
 
-// 额度消耗分档：非浏览器程序按进程名分档。日常 1 分钟扣 1，游戏 1 分钟扣 2。
-// 浏览器还是走页面分类（网页版游戏会被判成 entertain，同样是 ×2），
-// 两边不叠加 —— 同一个进程只取它命中的那一档。
 const CHARGE_DEFAULT = {
   enabled: true,
-  default: 1,
+  default: 0,
   gameWarnMin: 30,
   rules: [
     {
@@ -282,7 +283,7 @@ function mergeCharge(c) {
   return {
     ...CHARGE_DEFAULT,
     ...src,
-    rules: Array.isArray(src.rules) && src.rules.length ? src.rules : CHARGE_DEFAULT.rules,
+    rules: src.rules === undefined ? CHARGE_DEFAULT.rules : src.rules,
   };
 }
 let CHARGE = mergeCharge(cfg.charge);
@@ -468,15 +469,17 @@ const WATCH = createWatchSync({
 });
 
 const STATE_DB = openStateDb(path.join(DATA_DIR, 'state.sqlite'));
-const ACTIVITY = createDailyActivity(STATE_DB);
 function activityBuildId() {
   const hash = createHash('sha256');
   for (const name of ['guard.mjs','guard-autopilot-loop.mjs','guard-page-engine.mjs','daily-activity.mjs','validtime.mjs','guard-app-classifier.mjs','causal-insights.mjs',
     'routes-ai.mjs','routes-system.mjs','routes-integration.mjs','sensor-bus.mjs','local-ai.mjs','local-ai-runtime.mjs',
-    'host3.html','ui-modules/host3-app.js']) hash.update(readFileSync(path.join(DIR, name)));
+    'partner.mjs','partner-debate.mjs','day-plan.mjs','growth.mjs','quota2.mjs','routes-growth.mjs','routes-copilot.mjs',
+    'host3.html','ui-modules/host3-app.js','ui-modules/partner.js','ui-modules/hud-app.js']) hash.update(readFileSync(path.join(DIR, name)));
   return hash.digest('hex').slice(0, 12);
 }
 const runtimeId = activityBuildId();
+const ACTIVITY = createDailyActivity(STATE_DB, runtimeId);
+const PARTNER = createPartner(STATE_DB);
 try {
   if (STATE_DB.stats().kvCount === 0) {
     STATE_DB.importJsonFiles(DATA_DIR);
@@ -486,6 +489,8 @@ try {
 }
 
 const GROWTH = createGrowthEngine({
+  partner: PARTNER,
+  readFocusSec: VALIDT.continuousFocusSec,
   dataDir: DATA_DIR,
   log: (...a) => log(...a),
   stateDb: STATE_DB,
@@ -679,7 +684,17 @@ const activeObsidian = () => PLUGIN_KERNEL.getService('obsidian-sync');
 const activeAiOn = () => PLUGIN_KERNEL.isEnabled('ai-engine');
 
 // 60 秒无感成长托管循环（仅在守护常驻模式下通过 AUTOPILOT_LOOP.start() 激活）
+function debateAllowed(quests) {
+  const ctx = decisionContext(Date.now(),{inbox:true,activeSession:quests.activeSession,attentionCoherence:getAttentionCoherence()});
+  return !ctx.quiet && !ctx.paused && !ctx.focused && GROWTH.getProfile().rules.autopilot === true;
+}
+function scanDebate() {
+  if (!STATE_DB.getJson('partner:debate')?.enabled) return;
+  const quests = GROWTH.loadQuests();
+  if (PARTNER.debate.scan(quests,debateAllowed(quests))) emitSystemPulse('debate_changed','');
+}
 const AUTOPILOT_LOOP = createAutopilotLoop({
+  scanDebate,
   dataDir: DATA_DIR,
   todayStr,
   readPage: () => readPage(),
@@ -710,10 +725,7 @@ const {
   resetAttentionResidue,
   readCurrentPages,
   readPage,
-  appMultiplierOf,
-  isChargeGame,
-  weightOf,
-  pageMultiplierOf,
+  foregroundUsage,
   handlePage,
   handleVote,
   pageModelInfo,
@@ -727,7 +739,7 @@ const {
   getChargeCfg: () => CHARGE,
   setChargeCfg: (next) => { CHARGE = next; },
   mergeCharge,
-  setCfg: (next) => { cfg = next; },
+  setCfg: (next) => { cfg = next; SYS = mergeSys(cfg.system); },
   onCfgSaved: (mtimeMs) => { cfgStamp = mtimeMs; },
   unprotectCfgSecrets,
   isAiEnabled: activeAiOn,
@@ -1663,7 +1675,7 @@ function rollDay(prevState) {
   const prevMinutes = study.minutes;
   const isYesterday = prevDate === dayStr(-1);
   if (prevState && prevDate && Number(prevState.usedSec) > 0) {
-    quotaAudit('consume_day', -Math.round(Number(prevState.usedSec) / 60), '日结消费', {
+    quotaAudit('consume_day', -Math.round(Number(prevState.usedSec) / 60), '日结加权用量（含超额）', {
       date: prevDate,
       entertainMin: Math.round((Number(prevState.entertainSec) || 0) / 60),
       gameMin: Math.round((Number(prevState.gameSec) || 0) / 60),
@@ -1865,9 +1877,9 @@ function readState() {
     taskMin: Number(s.taskMin) || 0,
     todayTaskPenaltyMin: Number(s.todayTaskPenaltyMin) || 0,
     unlocks: Number(s.unlocks) || 0,
-    // 今日在娱乐页面停留的秒数（页面上报 ×2 时累计），播报规则要用
+    // 今日计费娱乐页面的实际时长
     entertainSec: Number(s.entertainSec) || 0,
-    // 今日在「双倍档游戏」里停留的秒数（本地客户端，按 charge.rules 命中）
+    // 今日计费娱乐应用的实际时长（本地客户端，按 charge.rules 命中）
     gameSec: Number(s.gameSec) || 0,
     // 今日实测学习秒数（学习页停留 + 专注时段），任务自动判定的证据
     studyRealSec: Number(s.studyRealSec) || 0,
@@ -1889,8 +1901,7 @@ function totalSecOf(st) {
 }
 
 function quota2Line(q = QUOTA2.summary()) {
-  const total = q.baseMin + q.carryMin + q.earnedMin + q.bonusMin - q.penaltyMin;
-  return `${q.monthKey} 月额度：基础 ${q.baseMin} + 结转 ${q.carryMin} + 学习兑换 ${q.earnedMin} + 加时 ${q.bonusMin} − 惩罚 ${q.penaltyMin} = ${Math.max(0, total)} 分｜已用 ${mins(q.usedSec)} 分｜剩余 ${mins(q.remainSec)} 分`;
+  return `${q.monthKey} 月额度：基础 ${q.baseMin} + 结转 ${q.carryMin} + 兑换 ${q.earnedMin} + 加时 ${q.bonusMin} + 补偿 ${q.adjustmentMin} − 惩罚 ${q.penaltyMin} 分｜加权用量 ${mins(q.usedSec)} 分｜超额免追扣 ${mins(q.overrunSec)} 分｜剩余 ${mins(q.remainSec)} 分`;
 }
 
 function writeState(s) {
@@ -1898,7 +1909,7 @@ function writeState(s) {
 }
 
 // 学习记录 → 兑换额度。返回给页面展示的完整口径
-function addStudy(minutes, note = '', source = 'manual') {
+function addStudy(minutes, note = '', source = 'manual', eventId) {
   const m = Math.round(Number(minutes) || 0);
   if (!Number.isFinite(m) || m <= 0 || m > 900) return { ok: false, msg: '分钟数要在 1~900 之间' };
 
@@ -1926,11 +1937,17 @@ function addStudy(minutes, note = '', source = 'manual') {
     earn = Math.round(m * ratio);
   }
 
+  if (eventId && study.sessions.some(session => session.eventId === eventId)) {
+    return { ok: true, earnedNow: 0, alreadyRecorded: true };
+  }
+  if (earn > 0 && !QUOTA2.hasEventId(eventId) && QUOTA2.addEarned(earn, { eventId }) !== earn) {
+    return { ok: false, code: 'quota_write_failed', earnedNow: 0, msg: '学习额度未到账，请重试' };
+  }
   const hadStudyToday = study.minutes > 0;
   study.minutes += m;
   study.earnedMin += earn;
   study.sessions.push({
-    at: new Date().toISOString(), minutes: m, earnMin: earn, source,
+    at: new Date().toISOString(), minutes: m, earnMin: earn, source, eventId,
     note: String(note || '').slice(0, 60), streak: study.streak,
   });
 
@@ -1942,8 +1959,6 @@ function addStudy(minutes, note = '', source = 'manual') {
 
   if (earn > 0) {
     st.studyMin += earn;       // 今日兑换（显示用）
-    // 真正的额度进月度池，这是唯一可信来源
-    QUOTA2.addEarned(earn);
     writeState(st);
     quotaAudit('earn_study', earn, note || '学习兑换', {
       source,
@@ -1980,11 +1995,10 @@ function addStudy(minutes, note = '', source = 'manual') {
         // 达标随机加成：偶尔来个「灵光一闪」
         let extraMin = 0;
         if (randomInt(0, 1000) / 1000 < 0.12) {
-          extraMin = 15;
+          extraMin = QUOTA2.addBonusMin(15);
           const s2 = readState();
           s2.bonusMin += extraMin;
           writeState(s2);
-          QUOTA2.addBonusMin(extraMin);
         }
         pushMsg(s, {
           kind: 'study', tone: 'good', dedupe: 'met:' + todayStr(),
@@ -2205,7 +2219,7 @@ const {
   sysOpenBox,
   notifierTick,
   sysSnapshot,
-  setSysConfig,
+  setSysConfig, buildSysConfig,
 } = createLegacySystem({
   sysLoad,
   sysSave,
@@ -2526,15 +2540,28 @@ function settleValidStudy(force = false) {
   if (sum.pendingSec < (force ? 60 : 300) && !(force && openBucketActiveSec >= 30)) return null;
   validSettling = true;
   try {
-    const sec = VALIDT.settle({ forceClose: force, wholeMinutes: true });
-    if (sec <= 0) return null;
-    const min = sec / 60;
-    const r = addStudy(min, '有效分钟自动结算', 'auto');
-    log('VALID-SETTLE', '', `有效 ${Math.round(sec / 60 * 10) / 10} 分 → 兑换 +${r.earnedNow || 0} 分｜本月剩 ${QUOTA2.remainMin()} 分`);
+    let r = null;
+    const sec = VALIDT.settle({
+      forceClose: force, wholeMinutes: true,
+      credit(seconds, eventId) {
+        r = addStudy(seconds / 60, '有效分钟自动结算', 'auto', eventId);
+        return r.ok;
+      },
+    });
+    if (r && !r.ok) log('VALID-SETTLE-ERR', '', r.msg);
+    else if (r) log('VALID-SETTLE', '', '有效 ' + sec / 60 + ' 分 → 兑换 +' + r.earnedNow + ' 分｜本月剩 ' + QUOTA2.remainMin() + ' 分');
     return r;
   } finally {
     validSettling = false;
   }
+}
+
+function currentUsage(snap, now) {
+  const usage = foregroundUsage(snap.rows);
+  const idle = IDLE_SKIP_MS > 0 && snap.idleMs >= IDLE_SKIP_MS;
+  const paused = readPauseUntil() > now;
+  const billable = usage.mult > 0 && !idle && !paused && !cfg.developer?.quotaPaused && !QUOTA2.isPaused();
+  return { ...usage, idle, paused, billable };
 }
 
 async function quotaScan(report = false) {
@@ -2551,9 +2578,11 @@ async function quotaScan(report = false) {
   const counting = snap.rows.filter((r) => r.counting);
   const st = readState();
   const totalSec = totalSecOf(st);
+  const { foreground, page: cpg, kind, mult, idle, paused, billable } = currentUsage(snap, now);
+  const chargeable = billable ? [foreground] : [];
 
   if (report) {
-    console.log(`窗口进程 ${snap.rows.length} 个｜计额度 ${counting.length} 个｜已空闲 ${Math.round(snap.idleMs / 1000)} 秒`);
+    console.log(`窗口进程 ${snap.rows.length} 个｜计额度 ${chargeable.length} 个｜已空闲 ${Math.round(snap.idleMs / 1000)} 秒`);
     const pg = readPage();
     if (pg) {
       console.log(`当前页面 ${pg.host || '(未知)'}｜${pg.tier}（${pg.layer}）｜${pg.fresh ? pg.ageSec + ' 秒前' : '已过期'}｜${(pg.title || '').slice(0, 40)}`);
@@ -2561,11 +2590,11 @@ async function quotaScan(report = false) {
       console.log('当前页面 无上报（扩展没装或守护重启后还没打开网页）');
     }
     for (const r of snap.rows) {
-      const tag = r.counting ? '计额度' : '  放行';
-      const w = r.counting ? weightOf(r) : 0;
+      const w = billable && r === foreground ? mult : 0;
+      const tag = w > 0 ? '计额度' : '  放行';
       console.log(`  ${tag}  ${String(r.name).padEnd(24)} ${r.counting ? `×${w} (${r.why})` : ''}`);
     }
-    return { snap, st, totalSec };
+    return { snap, st, totalSec, chargeable };
   }
 
   const previous = lastTick;
@@ -2573,57 +2602,37 @@ async function quotaScan(report = false) {
     ? (now - previous) / 1000 : 0;
   lastTick = now;
 
-  const paused = readPauseUntil() > now;
-  const developerPaused = !!(cfg.developer && cfg.developer.quotaPaused);
   const focused = readFocusUntil() > now;
-  const idle = IDLE_SKIP_MS > 0 && snap.idleMs >= IDLE_SKIP_MS;
-
-  const mult = pageMultiplierOf(counting);
-  if (counting.length && dt > 0 && !paused && !developerPaused && !idle) {
-    let dirty = false;
-    if (mult > 0) {
-      st.usedSec += dt * mult;
-      // 同步进月度池：池里的 used 实时累加，跨天时就不用再汇总一次
-      QUOTA2.consumeSec(dt * mult);
-      dirty = true;
-      const nowPub = Date.now();
-      if (nowPub - (globalThis.__sgLastQuotaPublishMs || 0) >= 15_000) {
-        globalThis.__sgLastQuotaPublishMs = nowPub;
-        publishWatchQuota();
-      }
+  const entertainment = !idle && (kind === 'app' || kind === 'page');
+  let charge = null;
+  if (billable && dt > 0) {
+    const before = QUOTA2.remainSec();
+    const usedSec = QUOTA2.consumeSec(dt * mult);
+    const debitedSec = before - QUOTA2.remainSec();
+    charge = { app: norm(foreground.name), kind, mult, usedSec, debitedSec };
+    st.usedSec += usedSec;
+    if (kind === 'app') st.gameSec += dt;
+    else st.entertainSec += dt;
+    writeState(st);
+    if (now - (globalThis.__sgLastQuotaPublishMs || 0) >= 15_000) {
+      globalThis.__sgLastQuotaPublishMs = now;
+      publishWatchQuota();
     }
-    // 娱乐/游戏各自单独记「今天在双倍档待了多久」，播报规则要用。
-    // 浏览器娱乐页和本地游戏分开统计，界面上才能说清是哪种在烧额度。
-    if (counting.some(isChargeGame)) {
-      st.gameSec = (Number(st.gameSec) || 0) + dt;
-      dirty = true;
-    }
-    const pgMult = pageMultiplierOf(counting.filter((r) => isBrowserProc(r.name, PAGE)));
-    if (pgMult >= 2) {
-      st.entertainSec = (st.entertainSec || 0) + dt;
-      dirty = true;
-    }
-    // 每轮都落盘：不写的话下一轮 readState 会读到旧值，累计时间就丢了
-    if (dirty) writeState(st);
-    // ponytail: 月度池最多延迟 20 秒落盘；状态文件逐轮写入，避免每 4 秒重复写账本。
-    if (dirty && now - lastQ2Flush > 20000) { QUOTA2.flush(); lastQ2Flush = now; }
+    if (now - lastQ2Flush > 20000) { QUOTA2.flush({strict: true}); lastQ2Flush = now; }
   }
 
   // ---- 有效分钟：v2 的兑换来源 ----
   // 「在学」= 学习页在前台、专注会话/专注模式（无计费分心进程）、或前台学习/开发/阅读应用；
   // 若已接入本地视觉感知/毫米波在座雷达且确认宿主在座、无违规娱乐进程、未刷手机，支持「纸质书/手写演算」离线在座有效续计。
-  const chargeable = counting.filter((r) => weightOf(r) > 0);
   let pendingActivitySample = null;
   if (dt > 0 && !paused) {
-    const foreground = snap.rows.find(row => row.fg);
-    const cpg = foreground && isBrowserProc(foreground.name, PAGE) ? readPage(foreground.name) : null;
     const quests = GROWTH.loadQuests();
     const activeSessionNow = quests.activeSession;
     const fusedNow = SENSOR_BUS.fuse();
     const hasPhysicalSensor = fusedNow.presence.sources.some((id) => id !== 'pc-os');
     const studyCtx = evaluateStudyContext({
       rows: snap.rows,
-      chargeable,
+      chargeable: kind === 'app' || kind === 'page' ? [foreground] : [],
       page: cpg,
       cliFocused: focused,
       activeSession: activeSessionNow,
@@ -2648,16 +2657,14 @@ async function quotaScan(report = false) {
       writeState(st);
     }
 
-    VALIDT.tick({ dtSec: dt, hasInput, pageActive, learning, inSession: studyCtx.sessionRunning, maxGapMs: INTERVAL + 5000 });
+    VALIDT.tick({ dtSec: dt, hasInput, pageActive, learning, inSession: studyCtx.sessionRunning, project: studyCtx.sessionRunning ? PARTNER.binding(quests) : null, maxGapMs: INTERVAL + 5000 });
     if (learning) settleValidStudy(false);
     else if (VALIDT.summary().pendingSec >= 60) settleValidStudy(true);
-    const entertainment = !idle && Boolean(foreground && (isChargeGame(foreground)
-      || (cpg?.fresh && cpg.visible !== false && cpg.tier === 'entertain')));
     if (todayStr(now) === todayStr()) {
       pendingActivitySample = {
         start: previous,
         end: now,
-        entertainment,
+        entertainment, charge, unknownPage: !idle && kind === 'unknown',
         artifacts: quests.artifacts,
         state: VALIDT.measurement(),
         quota: QUOTA2.summary(),
@@ -2671,12 +2678,13 @@ async function quotaScan(report = false) {
     pendingActivitySample = null;
     try {
       ACTIVITY.sample(sampleData);
+      PARTNER.observe(sampleData.state);
     } catch (err) {
       log('ACTIVITY-SAMPLE-ERR', '', (err && err.message) || String(err));
     }
   };
 
-  const remain = totalSec - st.usedSec;
+  const remain = QUOTA2.remainSec();
 
   // 专注：不管额度，非白名单一律杀
   if (focused) {
@@ -2690,17 +2698,9 @@ async function quotaScan(report = false) {
     return { st, remain };
   }
 
-  if (developerPaused) {
-    flushActivitySample();
-    notifierTick().catch(() => {});
-    return { st, remain };
-  }
-
-  // 额度用完：gentle（温和模式）仅提醒不强杀；balanced/strict 杀掉计额度进程
-  const constraintLevel = (() => {
-    try { return (GROWTH.getProfile().rules || {}).constraintLevel || 'balanced'; } catch { return 'balanced'; }
-  })();
-  if (remain <= 0 && chargeable.length) {
+  if (remain <= 0 && billable) {
+    const { constraintLevel } = GROWTH.getProfile().rules;
+    if (!['gentle','balanced','strict'].includes(constraintLevel)) throw new Error('invalid constraint level');
     if (constraintLevel === 'gentle') {
       try {
         const s = sysLoad();
@@ -2730,7 +2730,7 @@ async function quotaScan(report = false) {
         pushMsg(s, {
           kind: 'quota', tone: 'bad', dedupe: 'qhit:' + todayStr(),
           title: '本月额度已用完',
-          body: `本月可用额度已用完，已结束 ${kr.ok} 个程序。现在只能开白名单里的应用，或者学习换额度。`,
+          body: `本月可用额度已用完，已结束 ${kr.ok} 个程序。可继续使用非娱乐应用，或学习换额度。`,
         });
         sysSave(s);
       } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
@@ -2798,7 +2798,8 @@ async function uiSnapshot(force = false) {
   lastGroups = groupApps(snap.rows, WIN_DIR);
   const st = readState();
   const quota2 = QUOTA2.summary();
-  const totalSec = quota2.totalMin * 60;
+  const totalSec = quota2.totalSec;
+  const { foreground, billable: countingNow } = currentUsage(snap, now);
 
   const data = {
     ts: now,
@@ -2854,7 +2855,7 @@ async function uiSnapshot(force = false) {
     passwordSet: !!cfg.passwordHash,
     counts: {
       windowed: snap.rows.length,
-      counting: snap.rows.filter((r) => r.counting).length,
+      counting: countingNow ? 1 : 0,
     },
     groups: lastGroups.map((g) => {
       const state = groupState(g);
@@ -2864,7 +2865,7 @@ async function uiSnapshot(force = false) {
         state,
         whitelisted: state === 'whitelist',
         system: state === 'system',
-        counting: state === 'count',
+        counting: countingNow && g.procs.some(p => p.pid === foreground.pid),
         why: g.why,
         procCount: g.procs.length,
         names: [...new Set(g.procs.map((p) => p.name))],
@@ -3036,7 +3037,7 @@ async function agentExec(name, args) {
 
     case 'page': {
       const pg = readPage();
-      return { data: { page: pg, enabled: PAGE.enabled !== false, weights: PAGE.weights } };
+      return { data: { page: pg, enabled: PAGE.enabled !== false, weights: pageWeights() } };
     }
 
     case 'tasks': {
@@ -3456,7 +3457,7 @@ function startUi(port) {
       }
       const body = await readBody(req);
       const r = addStudy(body.minutes, body.note, 'http');
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+      res.writeHead(r.ok ? 200 : r.code === 'quota_write_failed' ? 503 : 400, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(r));
     }
 
@@ -3584,6 +3585,15 @@ function startUi(port) {
         return res.end(JSON.stringify({ ok: true, alreadyDone: true, creditedMin: 0, quota: QUOTA2.summary() }));
       }
       const prevMissDays = Number(study.missDays) || 0;
+      const seedSec = 900 - QUOTA2.remainSec();
+      let creditedMin = 0;
+      if (seedSec > 0) {
+        const eventId = `fresh_start:${today}`;
+        const credit = QUOTA2.applyEvent({eventId, type:'earn', deltaSec:seedSec, source:'fresh_start', meta:{prevMissDays}}, {strict:true});
+        if (!credit.ok) throw new Error(credit.error);
+        creditedMin = Number((credit.appliedSec / 60).toFixed(2));
+        if (credit.appliedSec > 0) quotaAudit('fresh_start', creditedMin, '新周期补足起步额度', {eventId});
+      }
       study.missDays = 0;
       study.freshStartDate = today;
       writeStudy(study);
@@ -3595,23 +3605,10 @@ function startUi(port) {
         sys.ratioPenalty = null;
         sysSave(sys);
       }
-      let creditedMin = 0;
-      const curRemain = (QUOTA2.summary() || {}).remainMin || 0;
-      const seedMin = curRemain < 15 ? Math.max(0, Math.round(15 - curRemain)) : 0;
-      if (seedMin > 0) {
-        creditedMin = QUOTA2.addEarned(seedMin, {
-          eventId: `fresh_start:${today}`,
-          source: 'fresh_start',
-          meta: { prevMissDays },
-        });
-        if (creditedMin > 0) {
-          quotaAudit('fresh_start', creditedMin, `新周期清零起步（清零连续 ${prevMissDays} 天断档惩罚）`, { eventId: `fresh_start:${today}` });
-        }
-      }
       publishWatchQuota();
       emitSystemPulse(
         'fresh_start',
-        `🌱 新周期已开启：历史断档惩罚已清零${creditedMin > 0 ? `，赠送 +${creditedMin} 分钟起步自由额度` : ''}，今天轻装上阵！`,
+        `🌱 新周期已开启，已重置断档天数和兑换降权${creditedMin > 0 ? `，赠送 +${creditedMin} 分钟起步自由额度` : ''}，今天轻装上阵！`,
         { priority: 'high', creditedMin },
       );
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
@@ -3814,7 +3811,7 @@ function startUi(port) {
       return res.end(JSON.stringify(r));
     }
 
-    if ((url.startsWith('/api/growth/') || url.startsWith('/api/memory/')) && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH: activeWatch(), OBSIDIAN: activeObsidian(), SENSOR_BUS, CAMERA_STATE: activeCameraState(), MEMORY_STORE, embedText: activeAiOn() ? embedMemoryText : async () => null, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText: activeAiOn() ? chatText : null, aiDispatch: activeAiOn() ? AI_DISPATCH : null, isAiPluginActive: PLUGIN_KERNEL.getPluginGuard('ai-engine'), quotaAudit, flushValidStudy: settleValidStudy, log })) return;
+    if ((url.startsWith('/api/growth/') || url.startsWith('/api/memory/')) && await handleGrowthRoutes(req, res, { url, port, debateAllowed, scanDebate, isLoopback, readTasks, runtimeId, sampleGapMs: INTERVAL + 5000, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH: activeWatch(), OBSIDIAN: activeObsidian(), SENSOR_BUS, CAMERA_STATE: activeCameraState(), MEMORY_STORE, embedText: activeAiOn() ? embedMemoryText : async () => null, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText: activeAiOn() ? chatText : null, aiDispatch: activeAiOn() ? AI_DISPATCH : null, isAiPluginActive: PLUGIN_KERNEL.getPluginGuard('ai-engine'), quotaAudit, flushValidStudy: settleValidStudy, log })) return;
     if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency' || url === '/api/ledger/pause/end') && await handleCopilotRoutes(req, res, { cloudChat: activeAiOn() ? cloudChat : null, cliAgents: activeAiOn() ? CLI_AGENTS : null, aiDispatch: activeAiOn() ? AI_DISPATCH : null, isAiPluginActive: PLUGIN_KERNEL.getPluginGuard('ai-engine'), journal: COPILOT_JOURNAL, pendingActions: COPILOT_PENDING_ACTIONS, MEMORY_STORE, embedText: activeAiOn() ? embedMemoryText : async () => null, CAMERA_STATE: activeCameraState(), OBSIDIAN: activeObsidian(), isLoopback, url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH: activeWatch(), SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText: activeAiOn() ? chatText : null, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext: activeObsidian() ? buildFullObsidianContext : () => '', isSubstantiveNote, log })) return;
 
     if (url === '/api/ledger/adjust' && req.method === 'POST') {
@@ -3845,7 +3842,7 @@ function startUi(port) {
         }
       } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      return res.end(JSON.stringify({ ok: true, quota: QUOTA2.summary(), events }));
+      return res.end(JSON.stringify({ ok: true, quota: QUOTA2.summary(), events, ...ACTIVITY.todayCharges() }));
     }
 
     if (url === '/api/study/settle' && req.method === 'POST') {
@@ -4062,8 +4059,8 @@ function startUi(port) {
     if (url === '/api/page/current') {
       const pg = readPage();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
-      const staleFallbackMult = Number(CHARGE.default) || 1;
-      return res.end(JSON.stringify({ ok: true, page: pg, ...readCurrentPages(), weights: PAGE.weights, staleFallbackMult }));
+      const staleFallbackMult = 0;
+      return res.end(JSON.stringify({ ok: true, page: pg, ...readCurrentPages(), weights: pageWeights(), staleFallbackMult }));
     }
 
     if (url === '/api/page/vote' && req.method === 'POST') {
@@ -4154,7 +4151,7 @@ function startUi(port) {
 
     if (url === '/api/system/brain' && req.method === 'POST') {
       const body = await readBody(req);
-      const r = setSysConfig({ brain: body || {} });
+      const r = setSysConfig({ brain: body });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(r));
     }
@@ -4171,13 +4168,7 @@ function startUi(port) {
         res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
         return res.end(JSON.stringify({ ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }));
       }
-      const b = { ...(SYS.brain || DEFAULT_BRAIN), ...(body && body.brain ? body.brain : {}) };
-      const savedBase = String((SYS.brain || {}).baseUrl || '').replace(/\/+$/, '');
-      const reqBase = String((body && body.brain && body.brain.baseUrl) || '').replace(/\/+$/, '');
-      const baseChanged = !!(reqBase && savedBase && reqBase !== savedBase);
-      if (body && body.brain && !body.brain.apiKey) {
-        b.apiKey = baseChanged ? '' : ((SYS.brain || {}).apiKey || '');
-      }
+      const b = mergeSys(buildSysConfig({ brain: body?.brain })).brain;
 
       const t0 = Date.now();
       const view = buildView({
@@ -4520,18 +4511,18 @@ function startUi(port) {
 async function pageCheck() {
   reloadCfgIfChanged();
   const pg = readPage();
-  const w = PAGE.weights || {};
+  const w = pageWeights();
   const t2r = resolveT2(PAGE);
   console.log('页面分类：' + (PAGE.enabled === false ? '已关闭（config.json → page.enabled）' : '开启'));
   console.log(`倍率：学习 ×${w.study}｜中性 ×${w.neutral}｜娱乐 ×${w.entertain}`);
   const cg = (CHARGE.rules || []).map((r) => `${r.name} ×${r.mult}`).join('｜');
-  console.log(`应用分档：日常 ×${CHARGE.default}｜${cg || '没配规则'}${CHARGE.enabled === false ? '（已关闭）' : ''}`);
-  console.log(`失效：${PAGE.staleSec} 秒没有新上报后回退到浏览器应用档（默认 ×${CHARGE.default}，自定义规则仍生效）`);
+  console.log(`应用分档：日常 ×0｜${cg || '没配规则'}${CHARGE.enabled === false ? '（已关闭）' : ''}`);
+  console.log(`失效：${PAGE.staleSec} 秒没有新上报后标记未知，不计费`);
   console.log(`分类模型：${t2r.label}｜${t2r.model || '(未填)'}｜${t2r.local ? '本地' : '云端'}｜${t2r.bases[0] || '(未填端点)'}${t2r.local ? '' : t2r.hasKey ? '｜已配 key' : '｜缺 key'}`);
   if (!pg) {
     console.log('当前页面：没有上报记录 — 扩展可能没装，或装好后还没打开过网页');
   } else {
-    console.log(`当前页面：${pg.host || '(无域名)'}｜${pg.fresh ? pg.tier + '（' + pg.layer + '，' + pg.ageSec + ' 秒前）' : '分类已过期 ' + pg.ageSec + ' 秒，已回退到浏览器应用档（默认 ×' + CHARGE.default + '）'}`);
+    console.log(`当前页面：${pg.host || '(无域名)'}｜${pg.fresh ? pg.tier + '（' + pg.layer + '，' + pg.ageSec + ' 秒前）' : '分类已过期 ' + pg.ageSec + ' 秒，不计费'}`);
     console.log(`标题：${(pg.title || '').slice(0, 60)}`);
     if (pg.reasons && pg.reasons.length) console.log('依据：' + pg.reasons.join(' / '));
   }
@@ -4541,12 +4532,12 @@ async function pageCheck() {
   console.log('\n前台窗口进程的计费倍率：');
   let max = 0;
   for (const r of snap.rows) {
-    const n = weightOf(r);
+    const n = foregroundUsage([r]).mult;
     const isB = isBrowserProc(r.name, PAGE) ? '浏览器' : '普通  ';
-    console.log(`  ${isB}  ${String(r.name).padEnd(26)} ×${n}  ${r.counting ? '计额度' : '放行'}`);
+    console.log(`  ${isB}  ${String(r.name).padEnd(26)} ×${n}  ${n > 0 ? '计额度' : '放行'}`);
     if (r.counting) max = Math.max(max, n);
   }
-  console.log(`\n本轮倍率 ×${max}` + (max === 0 ? '（全在学习页，不扣额度）' : max >= 2 ? '（娱乐页，双倍扣）' : '（正常扣）'));
+  console.log(`\n本轮前台倍率 ×${max}`);
 }
 
 function setPass(pwd) {
@@ -4764,7 +4755,7 @@ async function main() {
   if (idx('--list') >= 0) {
     const r = await quotaScan(true);
     if (r) {
-      const c = r.snap.rows.filter((x) => x.counting);
+      const c = r.chargeable;
       console.log(`\n计额度的有 ${c.length} 个：${c.map((x) => x.name).join('、') || '无'}`);
       console.log('要放行某个应用，把它写进 config.json 的 whitelist（进程名不带 .exe）。');
     }
@@ -4849,6 +4840,7 @@ async function main() {
     const m = val('--studyadd', 0);
     const note = args[idx('--studyadd') + 2] && !args[idx('--studyadd') + 2].startsWith('--') ? args[idx('--studyadd') + 2] : '';
     const r = addStudy(m, note, 'cli');
+    if (!r.ok) process.exitCode = 1;
     console.log(r.ok ? `记录 ${r.addedMinutes} 分钟｜兑换 +${r.earnedNow} 分（×${r.ratioNow}）｜今日累计 ${r.minutes} 分` : r.msg);
     if (r.ok) console.log(`月度池剩余：${mmss(r.remainSec)}`);
     return;
@@ -4929,7 +4921,7 @@ async function main() {
     const st = readState();
     const quota = QUOTA2.summary();
     console.log(`额度守护启动｜白名单 ${ALLOW_NAMES.size} 项 + 系统应用｜${quota.monthKey} 月度池剩余 ${mins(quota.remainSec)} 分钟｜今日已用 ${mmss(st.usedSec)}`);
-    console.log(`每 ${INTERVAL / 1000}s 采样｜空闲 ${IDLE_SKIP_MS / 1000}s 暂停计费｜非白名单共用额度`);
+    console.log(`每 ${INTERVAL / 1000}s 采样｜空闲 ${IDLE_SKIP_MS / 1000}s 暂停计费｜仅明确的前台娱乐计费`);
     console.log('Ctrl+C 退出\n');
     let scanInFlight = false;
     const tick = async () => {

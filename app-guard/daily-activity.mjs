@@ -1,7 +1,11 @@
 import { dayOf } from './validtime.mjs';
 
+export function isAutomaticRecord(a) {
+  return a.autoSettled || a.evidenceType === 'ambient_auto' || a.evidenceType === 'git_commit';
+}
+
 // Half-open intervals. Replays, late arrivals and simultaneous devices share one time axis.
-function union(ranges) {
+export function union(ranges) {
   const result = [];
   for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0])) {
     const last = result.at(-1);
@@ -11,7 +15,7 @@ function union(ranges) {
   return result;
 }
 
-function duration(ranges) {
+export function duration(ranges) {
   return ranges.reduce((ms, [a, b]) => ms + b - a, 0) / 1000;
 }
 
@@ -33,7 +37,12 @@ export function validInterval(start, end, now) {
     && end > start && end <= now && end - start <= 86400000;
 }
 
-export function createDailyActivity(store) {
+export function verifiedOutput(a) {
+  return a.status === 'verified' && !isAutomaticRecord(a)
+    && a.trustTier !== 'self_report' && (a.receipt?.output?.confirmed || a.receipt?.mastery?.feynmanPassed);
+}
+
+export function createDailyActivity(store, runtimeId = null) {
   if (!store || typeof store.getJson !== 'function' || typeof store.setJson !== 'function' || typeof store.transaction !== 'function') {
     throw new TypeError('createDailyActivity requires a store with getJson, setJson, and transaction');
   }
@@ -82,20 +91,50 @@ export function createDailyActivity(store) {
     });
   }
 
-  function sample({start, end, entertainment, artifacts, state, quota}) {
+  function sample({start, end, entertainment, artifacts, state, quota, charge = null, unknownPage = false}) {
     if (!Array.isArray(artifacts) || ![quota.epoch,quota.usedSec,quota.remainSec].every(n => Number.isSafeInteger(n) && n >= 0)) throw new RangeError('invalid activity snapshot');
     if (!validInterval(start, end, Date.now()) || dayOf(start) !== dayOf(end)
       || typeof entertainment !== 'boolean' || (state && state.day !== dayOf(end))) {
       throw new RangeError('invalid PC sample');
     }
+    if (typeof unknownPage !== 'boolean' || (unknownPage && entertainment)) throw new TypeError('invalid page status');
+    if (charge !== null && (!entertainment || !['app','page'].includes(charge.kind)
+      || typeof charge.app !== 'string' || !charge.app.trim() || !Number.isFinite(charge.mult) || charge.mult <= 0
+      || !Number.isSafeInteger(charge.usedSec) || !Number.isSafeInteger(charge.debitedSec)
+      || charge.debitedSec < 0 || charge.debitedSec > charge.usedSec)) throw new RangeError('invalid PC charge');
     update(dayOf(end), row => {
+      if (runtimeId !== null) {
+        if (!row.versions) row.versions = row.observed.length ? [{at: row.observed[0][0], runtimeId:null}] : [];
+        if (row.versions.at(-1)?.runtimeId !== runtimeId) {
+          const marker = {at:start, runtimeId, phase:2, intervention:false};
+          row.versions.push(marker);
+          if (store.getJson('activity:runtime')?.runtimeId !== runtimeId) {
+            store.appendEvent('activity.runtime', marker);
+            store.setJson('activity:runtime', marker);
+          }
+        }
+      }
+      if (row.unknownPages === undefined) row.unknownPages = [];
+      if (row.charges === undefined) row.charges = [];
+      if (unknownPage) row.unknownPages = union([...row.unknownPages, [start,end]]);
+      if (charge && (!row.observed.length || start >= row.observed.at(-1)[1])) {
+        const {app,kind,mult,usedSec,debitedSec} = charge;
+        const hour = new Date(end).getHours();
+        let item = row.charges.find(c => c.hour === hour && c.app === app && c.kind === kind && c.mult === mult && c.epoch === quota.epoch);
+        if (!item) {
+          item = {hour, app, kind, mult, epoch: quota.epoch, durationMs: 0, usedSec: 0, debitedSec: 0};
+          row.charges.push(item);
+        }
+        item.durationMs += end - start;
+        item.usedSec += usedSec;
+        item.debitedSec += debitedSec;
+      }
       row.observed = union([...row.observed, [start, end]]);
       if (entertainment) row.pc = union([...row.pc, [start, end]]);
       if (state) study(row, state);
       const today = artifacts.filter(a => a.status === 'verified' && dayOf(a.ts || a.createdAt) === row.day);
-      row.autoArtifacts = today.filter(a => a.autoSettled || a.evidenceType === 'ambient_auto').length;
-      const outputs = today.filter(a => !a.autoSettled && a.evidenceType !== 'ambient_auto'
-        && a.trustTier !== 'self_report' && (a.receipt?.output?.confirmed || a.receipt?.mastery?.feynmanPassed));
+      row.autoArtifacts = today.filter(isAutomaticRecord).length;
+      const outputs = today.filter(verifiedOutput);
       row.verifiedOutputs = outputs.length;
       if (row.plan) {
         const completed = new Set(outputs.filter(a => Date.parse(a.ts || a.createdAt) > row.plan.at).map(a => a.questId));
@@ -141,7 +180,9 @@ export function createDailyActivity(store) {
         days.push({day, status: 'missing', validSec: null, entertainSec: null});
         continue;
       }
-      const {observed, pc, mobile, emergencyReleases, plan, ...summary} = row;
+      const {observed, pc, mobile, emergencyReleases, plan, unknownPages, charges, ...summary} = row;
+      summary.unknownPageSec = unknownPages ? duration(unknownPages) : null;
+      summary.pcDebitedSec = charges ? charges.reduce((n,c) => n + c.debitedSec, 0) : null;
       const combined = union([...pc, ...mobile]);
       const available = observed.length > 0 || mobile.length > 0;
       const observedSec = duration(observed);
@@ -155,5 +196,10 @@ export function createDailyActivity(store) {
     return days;
   }
 
-  return {archive, sample, mobile, sleep, recent, release, lockPlan};
+  function todayCharges() {
+    const row = store.getJson('activity:' + dayOf());
+    return { charges: row?.charges || [], unknownPageSec: row?.unknownPages ? duration(row.unknownPages) : null };
+  }
+
+  return {archive, sample, mobile, sleep, recent, release, lockPlan, todayCharges};
 }

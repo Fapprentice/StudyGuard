@@ -1,4 +1,5 @@
 ﻿// StudyGuard 4.0 · 副脑对话、费曼追问与 SSE 实时脉冲路由（从 guard.mjs 拆出）
+import { analyzeCameraFrame } from './pagebrain.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAllowedLoopbackHost, sendJson, writeFileAtomicUtf8 } from './http-utils.mjs';
 import { BudgetExceededError, needsDepth, sensitive } from './ai-router.mjs';
@@ -269,6 +270,37 @@ export async function handleCopilotRoutes(req, res, {
       }
       const message = String(body.message || '').trim() || (rawImage ? '请结合我发给你的这张图进行观察和分析，并给出清晰实用的建议。' : '');
       if (!message) return sendJson(res, 400, { ok: false, error: '请输入想对系统说的话' }, cors);
+      if (!rawImage && /^(?:当前异议|副脑质疑|复查记录)[？?。]?$/.test(message) && GROWTH.partner) {
+        if (!isLoopback || !req.headers.origin || !isAllowedLoopbackHost(req.headers.host,port) ||
+            !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) return sendJson(res,403,{ok:false,error:'请从本机副脑操作'},cors);
+        const d = GROWTH.partner.debate.handle({action:'read'}, GROWTH.loadQuests(), false);
+        const reply = !d.active ? '目前没有有效项目卡。请在任务页「项目与时段」确认项目后再开启质疑与复查。'
+          : !d.enabled ? '主动质疑与复查当前已关闭。可在右上角设置 →「副脑质疑与复查」中开启。'
+          : d.item ? '当前异议：'+d.item.fact+' '+d.item.advice+' '+d.item.question+' 请在首页异议卡或设置 →「副脑质疑与复查」中展开讨论并保存结论（本轮仅讨论，不自动改计划）。'
+          : '当前没有待处理的异议。近期待办复查可在设置 →「副脑质疑与复查」查看。';
+        return sendJson(res,200,{ok:true,reply,usedAi:false,source:'本机质疑记录'},cors);
+      }
+      if (!rawImage && /^(?:你凭什么这么说|项目依据|项目预算|今日时段|我的项目卡)[？?。]?$/.test(message) && GROWTH.partner) {
+        if (!isLoopback || !req.headers.origin || !isAllowedLoopbackHost(req.headers.host,port) ||
+            !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) return sendJson(res,403,{ok:false,error:'请从本机副脑操作'},cors);
+        const view = GROWTH.partner.view(GROWTH.loadQuests());
+        const slots = view.plan?.slots.map(s => s.start+'–'+s.end+' '+view.card.sources.find(t => t.id === s.taskId).title);
+        const reply = view.active ? view.explanation+' 今日时段为'+(slots.length ? slots.join('、') : '空')+'。可在任务页「项目与时段」逐条核对或排除。' : '目前没有有效项目卡。请在任务页选择主线并确认项目。';
+        return sendJson(res,200,{ok:true,reply,usedAi:false,source:'本机项目记录'},cors);
+      }
+      if (body.imageSource === 'camera') {
+        if (!rawImage || body.localOnly !== true || 'cloudRevision' in body || 'agentRevision' in body) {
+          return sendJson(res, 400, { ok: false, error: '摄像头画面仅限本机分析' }, cors);
+        }
+        if (!aiActive() || !CAMERA_STATE?.enabled) return sendJson(res, 503, { ok: false, error: '请先开启摄像头和 AI' }, cors);
+        const model = resolveT2(modelCfgOf(PAGE, cfg?.system?.brain || cfg?.brain || {}));
+        try {
+          const reply = await analyzeCameraFrame(model, message, rawImage, aiActive);
+          return sendJson(res, 200, { ok: true, reply, usedAi: true, source: '本地', routeReason: 'privacy_local' }, cors);
+        } catch (error) {
+          return sendJson(res, 502, { ok: false, error: error.message }, cors);
+        }
+      }
       let cloud;
       let agentState;
       if ('cloudRevision' in body) {

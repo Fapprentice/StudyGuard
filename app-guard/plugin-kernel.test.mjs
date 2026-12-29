@@ -531,7 +531,7 @@ test('disabled plugins: system, growth, and copilot routes degrade cleanly witho
       snapshot: () => ({ ok: true, checkedAt: new Date().toISOString(), nodes: [], recentErrors: [] }),
     };
     const quotaStub = {
-      summary: () => ({ remainMin: 60, totalSec: 6000, usedSec: 2400, usedPcSec: 2400, usedMobileSec: 0, remainSec: 3600, paused: false }),
+      summary: () => ({ remainMin: 60, totalSec: 6000, netSec: 6000, overrunSec: 0, usedSec: 2400, usedPcSec: 2400, usedMobileSec: 0, remainSec: 3600, paused: false }),
     };
     const growthStub = {
       getProfile: () => ({ hostName: '测试宿主', persona: { style: 'calm' }, attributes: [{ id: 'focus', name: '专注力', exp: 10, level: 1 }] }),
@@ -851,14 +851,15 @@ test('review regressions: symmetric rollback, camera TOCTOU/validation, page-eng
       page: { t2: { provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', apiKey: 'enc:v1:t2_cipher' } },
     }, null, 2), 'utf8');
     let memCfg = null;
-    let memPage = { enabled: true, t2: {} };
+    let memPage = { enabled: true, t2: {}, weights: { study:0, neutral:1, entertain:1 } };
+    const rule = {match: ['game'], aliases:['runner'], mult:2};
     let aiEnabled = false;
     const pe = createPageEngine({
       pageStatePath: peStatePath,
       cfgPath: peCfgPath,
       getPageCfg: () => memPage,
       setPageCfg: (next) => { memPage = next; },
-      getChargeCfg: () => ({ default: 1 }),
+      getChargeCfg: () => ({ default: 1, rules: [rule] }),
       setChargeCfg: () => {},
       mergeCharge: (c) => c || {},
       setCfg: (next) => { memCfg = next; },
@@ -880,6 +881,27 @@ test('review regressions: symmetric rollback, camera TOCTOU/validation, page-eng
       emitSystemPulse: () => {},
       log: () => {},
     });
+    const fg = name => ({name, fg:true, counting:true});
+    const game = fg('game');
+    assert.throws(() => pe.foregroundUsage(null), /process rows/);
+    assert.equal(pe.foregroundUsage([fg('code'), {...game,fg:false}]).mult,0);
+    assert.equal(pe.foregroundUsage([fg('runner')]).mult,2);
+    assert.equal(pe.foregroundUsage([{...game,counting:false}]).mult,0);
+    rule.mult = -1;
+    assert.throws(() => pe.foregroundUsage([game]), /multiplier/);
+    rule.mult = 1;
+    assert.equal(pe.foregroundUsage([game]).kind,'app');
+    const browserUsage = override => {
+      const rec = {browser:'chrome',at:new Date().toISOString(),tier:'entertain',visible:true,...override};
+      writeFileSync(peStatePath, JSON.stringify({byApp:{chrome:rec}}));
+      return pe.foregroundUsage([fg('chrome')]);
+    };
+    for (const rec of [{tier:'neutral'}, {tier:'study'}, {visible:false}, {browser:'msedge'}, {at:'2020-01-01'}]) {
+      assert.equal(browserUsage(rec).mult,0);
+    }
+    assert.equal(browserUsage({}).mult,1);
+    assert.equal(browserUsage({}).kind,'page');
+    assert.equal(browserUsage({visible:false}).kind,'unknown');
     const saveRes = pe.setPageModel({ model: 'gpt-4.1-mini' });
     assert.equal(saveRes.ok, true);
     assert.equal(memCfg.brain.apiKey, 'plain-brain-key');
@@ -977,6 +999,15 @@ test('review regressions: symmetric rollback, camera TOCTOU/validation, page-eng
     const boxRes = legacy.sysOpenBox({ counters: {}, items: {}, inbox: [], seen: {}, seq: 0 }, stMock, 'test');
     assert.equal(boxRes.kind, 'minute');
     assert.equal(boxEarned, 12);
+    for (const body of [{ enabled: 'false' }, { notify: { taunt: 1 } }, { notify: { enabled: 'false' } }, { brain: { clearKey: 'false' } }]) {
+      assert.throws(() => legacy.setSysConfig(body), TypeError);
+    }
+    legCfg.system.brain = { provider: 'custom', apiKey: 'test', baseUrl: 'https://a.invalid' };
+    const preview = legacy.buildSysConfig({ brain: { baseUrl: 'https://b.invalid' } });
+    assert.equal(modelCfgOf({}, preview.brain).t2.apiKey, '');
+    assert.equal(legCfg.system.brain.apiKey, 'test');
+    assert.equal(legacy.buildSysConfig({ brain: { baseUrls: ['https://b.invalid'] } }).brain.apiKey, '');
+    assert.throws(() => legacy.buildSysConfig({ brain: { baseUrls: [null] } }), TypeError);
     assert.throws(() => legacy.setSysConfig({ boxEvery: 'NaN' }), RangeError);
     assert.throws(() => legacy.setSysConfig({ crit: { chance: 5 } }), RangeError);
 
@@ -1074,10 +1105,17 @@ test('Codex re-review counterexamples: endpoint key isolation, zero-fetch AI dis
     assert.equal(readFileSync(peCfgPath, 'utf8'), JSON.stringify({ page: { t2: [] } }));
 
     writeFileSync(peCfgPath, JSON.stringify({
+      system: { brain: { apiKey: 'old-inherited-key' } },
+      brain: { provider: 'custom', baseUrl: 'https://independent.invalid', apiKey: 'unrelated-key' },
       page: { t2: { provider: 'openai', baseUrl: 'https://a.example.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-old-secret' } },
     }), 'utf8');
+    assert.equal(pe.setPageModel({ clearKey: 'false' }).ok, false);
+    assert.equal(pe.setPageModel({ enabled: 'false' }).ok, false);
     const changedBaseRes = pe.setPageModel({ baseUrl: 'https://b.example.com/v1', model: 'gpt-4o-mini' });
     assert.equal(changedBaseRes.ok, true);
+    const persisted = JSON.parse(readFileSync(peCfgPath, 'utf8'));
+    assert.equal(persisted.system.brain.apiKey, '');
+    assert.equal(persisted.brain.apiKey, 'unrelated-key');
     assert.equal(memPage.t2.apiKey, '');
     assert.equal(JSON.parse(readFileSync(peCfgPath, 'utf8')).page.t2.apiKey, '');
 

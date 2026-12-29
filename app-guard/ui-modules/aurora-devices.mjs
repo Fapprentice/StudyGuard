@@ -25,7 +25,7 @@ function initAuroraDevices() {
       <div class="item-row">
         <div>
           <strong>${esc(a.label || a.name || a.key)}</strong>
-          <div class="muted">${esc(a.key || '')} · ${a.state === 'whitelist' ? '白名单（不扣额度）' : (a.state === 'system' ? '系统应用' : '计额度')}</div>
+          <div class="muted">${esc(a.key || '')} · ${a.state === 'whitelist' ? '白名单（不扣额度）' : (a.state === 'system' ? '系统应用' : a.counting ? '前台娱乐计费中' : '当前不计费')}</div>
         </div>
         ${a.state === 'system'
           ? '<span class="pill">系统</span>'
@@ -34,7 +34,7 @@ function initAuroraDevices() {
     `).join('') || '<div class="muted">未检测到窗口应用</div>';
     const summary = document.createElement('p');
     summary.textContent = Number.isFinite(q?.usedPcSec)
-      ? (q.paused ? '计费暂停' : '守护计费中') + ' · 本月电脑扣时 ' + Math.round(q.usedPcSec / 60) + ' 分钟'
+      ? (q.paused ? '计费暂停' : '守护计费中') + ' · 本月电脑加权用量 ' + Math.round(q.usedPcSec / 60) + ' 分钟'
       : '额度状态未同步';
     box.prepend(summary);
   }

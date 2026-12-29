@@ -270,7 +270,11 @@ function syncWindowTheme(target) {
     if (event.senderFrame !== target.webContents.mainFrame || channel !== 'sg-theme') return;
     if (!['dark', 'light', 'system'].includes(mode)) return;
     nativeTheme.themeSource = mode;
-    target.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0e0f12' : '#f5f4ef');
+    const dark = nativeTheme.shouldUseDarkColors;
+    target.setBackgroundColor(dark ? '#0e0f12' : '#f5f4ef');
+    if (typeof target.setTitleBarOverlay === 'function') {
+      target.setTitleBarOverlay({ color: '#00000000', symbolColor: dark ? '#eff4ff' : '#171f36', height: 34 });
+    }
   });
 }
 
@@ -282,6 +286,14 @@ function createWindow() {
     minWidth: 880,
     minHeight: 600,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e0f12' : '#f5f4ef',
+    ...(process.platform === 'win32' ? {
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: '#00000000',
+        symbolColor: nativeTheme.shouldUseDarkColors ? '#eff4ff' : '#171f36',
+        height: 34,
+      },
+    } : {}),
     title: 'StudyGuard · 专注与成长工作台',
     icon: fs.existsSync(p.icon) ? p.icon : undefined,
     autoHideMenuBar: true,
@@ -401,21 +413,118 @@ function toggleHudWindow() {
     return;
   }
   const wa = screen.getPrimaryDisplay().workArea;
-  const w = 352, h = 92;
+  const w = 360, h = 96;
   hudWin = new BrowserWindow({
     width: w,
     height: h,
-    x: wa.x + wa.width - w - 20,
-    y: wa.y + 20,
+    x: wa.x + wa.width - w - 16,
+    y: wa.y + 18,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
     resizable: false,
     skipTaskbar: true,
-    hasShadow: true,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    hasShadow: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'theme-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
   });
   hudWin.setAlwaysOnTop(true, 'floating');
+  hudWin.setIgnoreMouseEvents(true);
+
+  const HUD_COLLAPSE_DELAY_MS = 800;
+  const HUD_COLLAPSE_ANIM_MS = 340;
+  const HUD_POLL_MS = 45;
+  let hudExpanded = false;
+  let hudPinned = false;
+  let hudLeaveAt = 0;
+  let hudHitTimer = null;
+  let hudPollTimer = null;
+
+  const setHudExpanded = (next) => {
+    if (hudExpanded === next || !hudWin || hudWin.isDestroyed()) return;
+    hudExpanded = next;
+    clearTimeout(hudHitTimer);
+    if (next) {
+      hudLeaveAt = 0;
+      hudWin.setIgnoreMouseEvents(false);
+      hudWin.webContents.send('sg-hud-expanded', true);
+    } else {
+      hudWin.webContents.send('sg-hud-expanded', false);
+      hudHitTimer = setTimeout(() => {
+        if (!hudExpanded && !hudPinned && hudWin && !hudWin.isDestroyed()) {
+          hudWin.setIgnoreMouseEvents(true);
+        }
+      }, HUD_COLLAPSE_ANIM_MS);
+    }
+  };
+
+  const pollHudHover = () => {
+    if (!hudWin || hudWin.isDestroyed() || !hudWin.isVisible()) return;
+    const pt = screen.getCursorScreenPoint();
+    const b = hudWin.getBounds();
+    const inOrb = pt.x >= b.x + b.width - 80 && pt.x <= b.x + b.width
+      && pt.y >= b.y + 4 && pt.y <= b.y + b.height - 4;
+    const inHud = pt.x >= b.x - 2 && pt.x <= b.x + b.width + 2
+      && pt.y >= b.y - 2 && pt.y <= b.y + b.height + 2;
+
+    if (!hudExpanded) {
+      if (inOrb || hudPinned) setHudExpanded(true);
+      return;
+    }
+
+    if (inHud || hudPinned) {
+      hudLeaveAt = 0;
+      return;
+    }
+
+    const now = Date.now();
+    if (!hudLeaveAt) {
+      hudLeaveAt = now;
+    } else if (now - hudLeaveAt >= HUD_COLLAPSE_DELAY_MS) {
+      hudLeaveAt = 0;
+      setHudExpanded(false);
+    }
+  };
+
+  const startHudPoll = () => {
+    if (hudPollTimer) return;
+    hudPollTimer = setInterval(pollHudHover, HUD_POLL_MS);
+  };
+  const stopHudPoll = () => {
+    clearInterval(hudPollTimer);
+    hudPollTimer = null;
+  };
+
+  hudWin.webContents.on('ipc-message', (event, channel, pinned) => {
+    if (!hudWin || hudWin.isDestroyed() || event.senderFrame !== hudWin.webContents.mainFrame || channel !== 'sg-hud-pin') return;
+    if (typeof pinned !== 'boolean') return;
+    hudPinned = pinned;
+    hudLeaveAt = 0;
+    if (pinned) setHudExpanded(true);
+  });
+  hudWin.webContents.on('did-finish-load', () => {
+    if (!hudWin || hudWin.isDestroyed()) return;
+    hudWin.webContents.send('sg-hud-expanded', hudExpanded);
+    startHudPoll();
+  });
+  hudWin.on('show', startHudPoll);
+  hudWin.on('will-move', () => { hudLeaveAt = 0; });
+  hudWin.on('moved', () => { hudLeaveAt = 0; });
+  hudWin.on('hide', () => {
+    stopHudPoll();
+    hudPinned = false;
+    hudLeaveAt = 0;
+    clearTimeout(hudHitTimer);
+    if (hudExpanded && hudWin && !hudWin.isDestroyed()) {
+      hudExpanded = false;
+      hudWin.webContents.send('sg-hud-expanded', false);
+    }
+    if (hudWin && !hudWin.isDestroyed()) hudWin.setIgnoreMouseEvents(true);
+  });
   hudWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   hudWin.webContents.on('will-navigate', (e, url) => {
     try {
@@ -426,7 +535,11 @@ function toggleHudWindow() {
     } catch { e.preventDefault(); }
   });
   hudWin.loadURL(`http://127.0.0.1:${PORT}/hud`);
-  hudWin.on('closed', () => { hudWin = null; });
+  hudWin.on('closed', () => {
+    stopHudPoll();
+    clearTimeout(hudHitTimer);
+    hudWin = null;
+  });
 }
 
 async function createTray(stopGuardOnExit) {

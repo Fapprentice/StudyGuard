@@ -14,7 +14,7 @@ const TAUNTS = [
   { t: '今天的时间在流走', b: '额度是有限的，注意力也是。' },
   { t: '系统在看着', b: '你不需要向任何人解释，除了明天早上的自己。' },
   { t: '偷懒是可以的', b: '但它会以分钟的形式，从明天扣回来。' },
-  { t: '提醒一下', b: '学习页面不计额度，娱乐页面双倍。别把两者搞混。' },
+  { t: '提醒一下', b: '学习和中性页面不计额度，娱乐页面按设置计费。别把两者搞混。' },
   { t: '记录清零不等人', b: '今天还没结束时，一切都还来得及。' },
   { t: '一个建议', b: '把最难的那件事放在最前面，剩下的都会变简单。' },
   { t: '叮', b: '这句话没有别的意思，只是让你知道系统还在。' },
@@ -300,12 +300,12 @@ export function createLegacySystem(deps) {
       const bucket = Math.floor(entMin / repMin);
       add({
         key: 'entertain',
-        fact: `娱乐页面停留 ${entMin} 分钟，这部分是双倍计费，本月额度只剩 ${Math.round(remainMin)} 分钟`,
+        fact: `娱乐页面停留 ${entMin} 分钟，本月额度只剩 ${Math.round(remainMin)} 分钟`,
         dedupe: `ent:${today}:${bucket}`,
         fallback: {
           title: `娱乐页面 ${entMin} 分钟`,
           body: entMin >= warnMin * 2
-            ? `已经 ${entMin} 分钟了，这些是双倍计费的。本月额度只剩 ${Math.round(remainMin)} 分钟。`
+            ? `已经 ${entMin} 分钟了。本月额度只剩 ${Math.round(remainMin)} 分钟。`
             : `在娱乐类页面停留 ${entMin} 分钟。学习页面不计费，换个标签页就行。`,
           tone: entMin >= warnMin * 2 ? 'bad' : 'warn',
         },
@@ -317,13 +317,11 @@ export function createLegacySystem(deps) {
       const gbucket = Math.floor(gameMin / gameWarn);
       add({
         key: 'game_time',
-        fact: `今天在游戏里待了 ${gameMin} 分钟，这部分是双倍计费（相当于 ${gameMin * 2} 分钟额度），本月额度只剩 ${Math.round(remainMin)} 分钟`,
+        fact: `今天前台娱乐应用使用 ${gameMin} 分钟，本月额度剩 ${Math.round(remainMin)} 分钟`,
         dedupe: `game:${today}:${gbucket}`,
         fallback: {
-          title: `游戏 ${gameMin} 分钟 · 双倍计费`,
-          body: gameMin >= gameWarn * 2
-            ? `已经 ${gameMin} 分钟，折合 ${gameMin * 2} 分钟额度。本月剩 ${Math.round(remainMin)} 分钟，再打下去额度会继续减少。`
-            : `游戏按 1 分钟扣 2 分钟额度，今天已经 ${gameMin} 分钟。本月剩 ${Math.round(remainMin)} 分钟额度。`,
+          title: `娱乐应用 ${gameMin} 分钟`,
+          body: `本月剩 ${Math.round(remainMin)} 分钟额度。可在时间钱包查看倍率和实际扣费。`,
           tone: gameMin >= gameWarn * 2 ? 'bad' : 'warn',
         },
       });
@@ -333,11 +331,11 @@ export function createLegacySystem(deps) {
     if (totalMin > 0 && remainMin > 0 && (remainMin / totalMin) * 100 <= warnPct) {
       add({
         key: 'quota_low',
-        fact: `本月额度只剩 ${Math.round(remainMin)} 分钟，共 ${Math.round(totalMin)} 分钟，用完会直接关掉非白名单程序`,
+        fact: `本月额度只剩 ${Math.round(remainMin)} 分钟，共 ${Math.round(totalMin)} 分钟，用完后按当前约束模式处理前台娱乐`,
         dedupe: 'qlow:' + today,
         fallback: {
           title: '本月额度快用完了',
-          body: `本月只剩 ${Math.round(remainMin)} 分钟（共 ${Math.round(totalMin)}）。用完会直接关掉非白名单程序。`,
+          body: `本月只剩 ${Math.round(remainMin)} 分钟（共 ${Math.round(totalMin)}）。用完后按当前约束模式处理前台娱乐。`,
           tone: 'warn',
         },
       });
@@ -555,6 +553,7 @@ export function createLegacySystem(deps) {
     sysSettleBoost(s);
     sysSave(s);
     const base = sysSummaryOf(s, SYS);
+    const b = SYS.brain || DEFAULT_BRAIN;
     const curve = [];
     const top = Math.max(30, base.level + 3);
     let acc = 0;
@@ -581,12 +580,22 @@ export function createLegacySystem(deps) {
         perTaskDone: Number(SYS.exp?.perTaskDone) || 0,
         perDayMet: Number(SYS.exp?.perDayMet) || 0,
         notify: { ...(SYS.notify || {}) },
-        brain: { ...(SYS.brain || DEFAULT_BRAIN) },
+        brain: {
+          enabled: b.enabled, persona: b.persona, provider: b.provider, protocol: b.protocol,
+          baseUrl: b.baseUrl, model: b.model, hasKey: Boolean(b.apiKey),
+          timeoutMs: b.timeoutMs, maxTokens: b.maxTokens, temperature: b.temperature,
+          minGapSec: b.minGapSec, idleHours: b.idleHours, maxPerHour: b.maxPerHour,
+        },
       },
     };
   }
 
-  function setSysConfig(body = {}) {
+  function requireBoolean(value, field) {
+    if (typeof value !== 'boolean') throw Object.assign(new TypeError(field + ' 必须是布尔值'), { statusCode: 400 });
+    return value;
+  }
+
+  function buildSysConfig(body) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       const err = new TypeError('系统配置请求体必须是 JSON 对象');
       err.statusCode = 400;
@@ -604,15 +613,18 @@ export function createLegacySystem(deps) {
       }
       return n;
     };
-    if (body.enabled !== undefined) next.enabled = !!body.enabled;
+    if (body.enabled !== undefined) next.enabled = requireBoolean(body.enabled, 'enabled');
     if (body.boxEvery !== undefined) next.boxEvery = Math.round(requireNumberInRange(body.boxEvery, 0, 20, 'boxEvery'));
     if (body.crit && body.crit.chance !== undefined) {
       next.crit = { ...(next.crit || {}), chance: requireNumberInRange(body.crit.chance, 0, 1, 'crit.chance') };
     }
-    if (body.notify) {
+    if (body.notify !== undefined) {
+      if (!body.notify || typeof body.notify !== 'object' || Array.isArray(body.notify)) {
+        throw Object.assign(new TypeError('notify 必须是对象'), { statusCode: 400 });
+      }
       const n = { ...(next.notify || {}) };
       for (const k of ['enabled', 'taunt']) {
-        if (body.notify[k] !== undefined) n[k] = !!body.notify[k];
+        if (body.notify[k] !== undefined) n[k] = requireBoolean(body.notify[k], 'notify.' + k);
       }
       for (const k of ['morningHour', 'noonHour', 'eveningHour', 'lateHour', 'quietStart', 'quietEnd']) {
         if (body.notify[k] !== undefined) n[k] = Math.round(requireNumberInRange(body.notify[k], 0, 23, `notify.${k}`));
@@ -622,16 +634,35 @@ export function createLegacySystem(deps) {
       }
       next.notify = n;
     }
-    if (body.brain) {
+    if (body.brain !== undefined) {
       const bb = body.brain;
-      const b = { ...(cur.brain || {}) };
-      if (bb.enabled !== undefined) b.enabled = !!bb.enabled;
-      if (bb.persona && PERSONAS[bb.persona]) b.persona = bb.persona;
-      for (const k of ['provider', 'protocol', 'baseUrl', 'model']) {
-        if (bb[k] !== undefined) b[k] = String(bb[k] || '').trim();
+      if (!bb || typeof bb !== 'object' || Array.isArray(bb)) {
+        throw Object.assign(new TypeError('brain 必须是对象'), { statusCode: 400 });
       }
-      if (bb.clearKey) b.apiKey = '';
-      else if (bb.apiKey) b.apiKey = String(bb.apiKey);
+      const saved = cur.brain || {};
+      const b = { ...saved };
+      if (bb.enabled !== undefined) b.enabled = requireBoolean(bb.enabled, 'brain.enabled');
+      if (bb.persona && PERSONAS[bb.persona]) b.persona = bb.persona;
+      for (const k of ['provider', 'protocol', 'baseUrl', 'model', 'apiKey']) {
+        if (bb[k] === undefined) continue;
+        if (typeof bb[k] !== 'string') throw Object.assign(new TypeError('brain.' + k + ' 必须是字符串'), { statusCode: 400 });
+        if (k !== 'apiKey') b[k] = bb[k].trim();
+      }
+      const providerChanged = (b.provider || '') !== (saved.provider || '');
+      if (providerChanged && bb.baseUrl === undefined) delete b.baseUrl;
+      if (providerChanged && bb.protocol === undefined) delete b.protocol;
+      const primaryChanged = providerChanged || (b.baseUrl || '') !== (saved.baseUrl || '') || (b.protocol || '') !== (saved.protocol || '');
+      if (primaryChanged) delete b.baseUrls;
+      if (bb.baseUrls !== undefined) {
+        if (!Array.isArray(bb.baseUrls) || !bb.baseUrls.every(url => typeof url === 'string' && url.trim())) {
+          throw Object.assign(new TypeError('brain.baseUrls 必须是非空地址组成的数组'), { statusCode: 400 });
+        }
+        b.baseUrls = bb.baseUrls.map(url => url.trim());
+      }
+      const changed = primaryChanged || JSON.stringify(b.baseUrls) !== JSON.stringify(saved.baseUrls);
+      if (bb.clearKey !== undefined && requireBoolean(bb.clearKey, 'brain.clearKey')) b.apiKey = '';
+      else if (bb.apiKey?.trim()) b.apiKey = bb.apiKey.trim();
+      else if (changed) b.apiKey = '';
       for (const [k, lo, hi] of [
         ['timeoutMs', 3000, 60000],
         ['maxTokens', 60, 600],
@@ -644,8 +675,14 @@ export function createLegacySystem(deps) {
       if (bb.temperature !== undefined) b.temperature = requireNumberInRange(bb.temperature, 0, 1.5, 'brain.temperature');
       next.brain = b;
     }
+    return next;
+  }
+
+  function setSysConfig(body) {
+    const next = buildSysConfig(body);
+    const cfg = getCfg();
+    writeFileAtomic(cfgPath, JSON.stringify({ ...cfg, system: next }, null, 2), 'utf8');
     cfg.system = next;
-    writeFileAtomic(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
     if (typeof onCfgSaved === 'function') {
       try { onCfgSaved(statSync(cfgPath).mtimeMs); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
     }
@@ -662,6 +699,6 @@ export function createLegacySystem(deps) {
     sysOpenBox,
     notifierTick,
     sysSnapshot,
-    setSysConfig,
+    setSysConfig, buildSysConfig,
   };
 }

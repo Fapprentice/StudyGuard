@@ -5,71 +5,268 @@ function initAuroraWellness() {
   if (!core) return;
   const { api, esc, playSystemChime, refresh, getState } = core;
 
-  // 1) Growth Share Card PNG
+  // 1) Redesigned Aurora Growth Share Card PNG (Dark / Light themes)
+  let shareTheme = 'dark';
+  function rrect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+  }
+  function wrapLines(ctx, text, maxW, maxLines) {
+    const lines = [];
+    let cur = '';
+    for (const ch of String(text || '')) {
+      if (ch === '\n') { lines.push(cur); cur = ''; if (lines.length >= maxLines) break; continue; }
+      const next = cur + ch;
+      if (ctx.measureText(next).width > maxW && cur) {
+        lines.push(cur);
+        cur = ch;
+        if (lines.length >= maxLines) break;
+      } else {
+        cur = next;
+      }
+    }
+    if (cur && lines.length < maxLines) lines.push(cur);
+    if (lines.length === maxLines && text.length > lines.join('').length) {
+      lines[maxLines - 1] = lines[maxLines - 1].slice(0, -1) + '…';
+    }
+    return lines;
+  }
+
   function drawGrowthCard() {
     const canvas = document.getElementById('cardCanvas');
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const W = canvas.width, H = canvas.height;
+    const dark = shareTheme === 'dark';
     const state = getState() || {};
     const p = state.profile || {};
     const ins = state.insights || {};
     const titleName = (state.hostTitle && state.hostTitle.name) || '初醒宿主';
-    const quote = document.getElementById('cardQuote')?.value.trim() || '正事有进展，娱乐有边界。';
+    const quote = document.getElementById('cardQuote')?.value.trim() || '今天推进了一件重要的事。';
+    const totalArt = (state.recentArtifacts || []).length || ins.activeDays7 || 0;
+    const todayStr = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
 
-    ctx.fillStyle = '#F6F5F0'; ctx.fillRect(0, 0, W, H);
-    ctx.strokeStyle = '#18181B'; ctx.lineWidth = 3; ctx.strokeRect(24, 24, W - 48, H - 48);
-    ctx.fillStyle = '#18181B'; ctx.fillRect(44, 44, W - 88, 128);
-    ctx.strokeStyle = '#F6F5F0'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.arc(96, 108, 22, -0.7, 4.1); ctx.stroke();
-    ctx.fillStyle = '#D9B36C'; ctx.beginPath(); ctx.arc(112, 92, 4.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#F6F5F0'; ctx.font = '600 24px "Microsoft YaHei", sans-serif';
-    ctx.fillText('STUDYGUARD', 138, 100);
-    ctx.fillStyle = '#D4D4D8'; ctx.font = '14px "Microsoft YaHei", sans-serif';
-    ctx.fillText(`个人成长系统战报 · ${new Date().toLocaleDateString('zh-CN')}`, 138, 130);
+    // Background celestial gradient
+    const bg = ctx.createLinearGradient(0, 0, W, H);
+    if (dark) {
+      bg.addColorStop(0, '#090e1f');
+      bg.addColorStop(0.52, '#111938');
+      bg.addColorStop(1, '#0b1024');
+    } else {
+      bg.addColorStop(0, '#eaf0ff');
+      bg.addColorStop(0.5, '#f6f8ff');
+      bg.addColorStop(1, '#e6eeff');
+    }
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
 
-    ctx.fillStyle = '#18181B'; ctx.font = '600 28px "Microsoft YaHei", sans-serif';
-    ctx.fillText(`${p.hostName || '宿主'} · Lv.${state.hostLevel || 1} ${titleName}`, 48, 220);
-    ctx.fillStyle = '#52525B'; ctx.font = '15px "Microsoft YaHei", sans-serif';
-    ctx.fillText(`连续推进 ${ins.streak || 0} 天 · 近 7 日成果密度 ${ins.activeDays7 || 0} / 7 天`, 48, 250);
+    // Aurora nebula glow orbs
+    const blobs = dark ? [
+      [W * 0.82, H * 0.14, 280, 'rgba(102,132,255,0.28)', 'rgba(102,132,255,0)'],
+      [W * 0.16, H * 0.34, 240, 'rgba(164,96,238,0.22)', 'rgba(164,96,238,0)'],
+      [W * 0.78, H * 0.84, 260, 'rgba(56,189,248,0.16)', 'rgba(56,189,248,0)'],
+    ] : [
+      [W * 0.82, H * 0.14, 290, 'rgba(255,204,230,0.58)', 'rgba(255,204,230,0)'],
+      [W * 0.18, H * 0.36, 260, 'rgba(182,216,255,0.58)', 'rgba(182,216,255,0)'],
+      [W * 0.78, H * 0.86, 250, 'rgba(196,204,255,0.45)', 'rgba(196,204,255,0)'],
+    ];
+    for (const [bx, by, br, c0, c1] of blobs) {
+      const g = ctx.createRadialGradient(bx, by, 10, bx, by, br);
+      g.addColorStop(0, c0);
+      g.addColorStop(1, c1);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    }
 
-    ctx.fillStyle = '#FFFFFF'; ctx.fillRect(48, 276, W - 96, 120);
-    ctx.strokeStyle = 'rgba(24,24,27,0.18)'; ctx.lineWidth = 1.5; ctx.strokeRect(48, 276, W - 96, 120);
-    ctx.fillStyle = '#76767F'; ctx.font = '13px "Microsoft YaHei", sans-serif';
-    ctx.fillText('今日真实进展', 68, 306);
-    ctx.fillStyle = '#18181B'; ctx.font = '600 20px "Microsoft YaHei", sans-serif';
-    const l1 = quote.slice(0, 22), l2 = quote.slice(22, 44);
-    ctx.fillText(`「${l1}${l2 ? '' : '」'}`, 68, 344);
-    if (l2) ctx.fillText(`${l2}」`, 84, 376);
+    // Subtle star dust (dark mode)
+    if (dark) {
+      const stars = [[94, 88, 2.2], [588, 92, 2.6], [640, 210, 1.8], [136, 290, 1.5], [612, 460, 1.8], [86, 640, 2], [628, 790, 2.2]];
+      ctx.fillStyle = 'rgba(220,234,255,0.65)';
+      for (const [sx, sy, sr] of stars) {
+        ctx.beginPath(); ctx.arc(sx, sy, sr, 0, Math.PI * 2); ctx.fill();
+      }
+    }
 
-    ctx.fillStyle = '#18181B'; ctx.font = '600 16px "Microsoft YaHei", sans-serif';
-    ctx.fillText('成长属性面板', 48, 440);
-    (p.attributes || []).slice(0, 4).forEach((a, idx) => {
-      const y = 466 + idx * 54;
-      ctx.fillStyle = '#18181B'; ctx.font = '15px "Microsoft YaHei", sans-serif';
-      ctx.fillText(`${a.name} · Lv.${a.level}`, 48, y + 16);
-      ctx.fillStyle = '#76767F'; ctx.font = '13px monospace';
-      ctx.fillText(`${a.pct || 0}%`, W - 92, y + 16);
-      ctx.fillStyle = 'rgba(24,24,27,0.1)'; ctx.fillRect(48, y + 26, W - 96, 8);
-      ctx.fillStyle = '#18181B'; ctx.fillRect(48, y + 26, Math.max(8, ((W - 96) * (a.pct || 0)) / 100), 8);
+    // Outer glass frame
+    const ink = dark ? '#eff4ff' : '#171f36';
+    const ink2 = dark ? '#b8c6e8' : '#425072';
+    const muted = dark ? '#8293bc' : '#647496';
+    const accent = dark ? '#8faeff' : '#425fd8';
+    const gold = dark ? '#ffd46b' : '#d69722';
+    const panelBg = dark ? 'rgba(24, 35, 68, 0.66)' : 'rgba(255, 255, 255, 0.78)';
+    const panelStroke = dark ? 'rgba(168, 194, 255, 0.22)' : 'rgba(116, 140, 216, 0.28)';
+
+    rrect(ctx, 24, 24, W - 48, H - 48, 30);
+    ctx.strokeStyle = panelStroke;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Header brand + date pill
+    ctx.save();
+    ctx.translate(58, 74);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.ellipse(16, 12, 16, 6, -0.34, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = gold;
+    ctx.beginPath(); ctx.arc(27, 4, 3.6, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = ink;
+    ctx.font = '700 22px "Segoe UI", "Microsoft YaHei", sans-serif';
+    ctx.fillText('StudyGuard', 102, 92);
+
+    rrect(ctx, W - 196, 66, 140, 34, 17);
+    ctx.fillStyle = panelBg;
+    ctx.fill();
+    ctx.strokeStyle = panelStroke;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = ink2;
+    ctx.font = '600 14px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(todayStr, W - 126, 88);
+    ctx.textAlign = 'left';
+
+    // Hero Identity + Level Crest
+    const crestGrad = ctx.createLinearGradient(56, 134, 134, 212);
+    crestGrad.addColorStop(0, dark ? '#5a78ff' : '#3550be');
+    crestGrad.addColorStop(1, dark ? '#8a62ff' : '#6750e8');
+    rrect(ctx, 56, 134, 78, 78, 22);
+    ctx.fillStyle = crestGrad;
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.font = '700 13px "Segoe UI", sans-serif';
+    ctx.fillText('LEVEL', 95, 162);
+    ctx.font = '800 30px Consolas, "Segoe UI", sans-serif';
+    ctx.fillText(String(state.hostLevel || 1), 95, 196);
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = ink;
+    ctx.font = '700 32px "Microsoft YaHei", sans-serif';
+    ctx.fillText(p.hostName || '宿主', 154, 172);
+    ctx.fillStyle = gold;
+    ctx.font = '600 17px "Microsoft YaHei", sans-serif';
+    ctx.fillText(`✦ ${titleName}`, 154, 204);
+
+    // 3 Stat Tiles
+    const stats = [
+      { label: '连续推进', val: `${ins.streak || 0} 天`, color: accent },
+      { label: '近 7 日活跃', val: `${ins.activeDays7 || 0} / 7 天`, color: dark ? '#4ade80' : '#1f7a4c' },
+      { label: '累计经验', val: `${p.totalExp || 0} EXP`, color: gold },
+    ];
+    const tileW = (W - 112 - 28) / 3;
+    stats.forEach((st, i) => {
+      const tx = 56 + i * (tileW + 14);
+      rrect(ctx, tx, 238, tileW, 84, 18);
+      ctx.fillStyle = panelBg;
+      ctx.fill();
+      ctx.strokeStyle = panelStroke;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = muted;
+      ctx.font = '500 13px "Microsoft YaHei", sans-serif';
+      ctx.fillText(st.label, tx + 18, 266);
+      ctx.fillStyle = st.color;
+      ctx.font = '700 22px Consolas, "Microsoft YaHei", sans-serif';
+      ctx.fillText(st.val, tx + 18, 302);
     });
 
-    ctx.strokeStyle = 'rgba(24,24,27,0.14)'; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(48, H - 108); ctx.lineTo(W - 48, H - 108); ctx.stroke();
-    ctx.fillStyle = '#18181B'; ctx.font = '600 16px "Microsoft YaHei", sans-serif';
-    ctx.fillText('正事有进展，娱乐有边界', 48, H - 74);
-    ctx.fillStyle = '#76767F'; ctx.font = '13.5px "Microsoft YaHei", sans-serif';
-    ctx.fillText('明天一起把下一节推进完？ · StudyGuard', 48, H - 48);
+    // Glass Quote Card
+    rrect(ctx, 56, 344, W - 112, 152, 22);
+    ctx.fillStyle = panelBg;
+    ctx.fill();
+    ctx.strokeStyle = panelStroke;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    // Accent bar on left of quote card
+    rrect(ctx, 74, 366, 4, 108, 2);
+    ctx.fillStyle = accent;
+    ctx.fill();
+
+    ctx.fillStyle = accent;
+    ctx.font = '600 13px "Microsoft YaHei", sans-serif';
+    ctx.fillText('TODAY MILESTONE · 今日进展', 94, 384);
+    ctx.fillStyle = ink;
+    ctx.font = '600 22px "Microsoft YaHei", sans-serif';
+    const lines = wrapLines(ctx, quote, W - 186, 3);
+    lines.forEach((line, idx) => {
+      ctx.fillText(line, 94, 422 + idx * 32);
+    });
+
+    // Attribute Progress Panel
+    rrect(ctx, 56, 518, W - 112, 310, 22);
+    ctx.fillStyle = panelBg;
+    ctx.fill();
+    ctx.strokeStyle = panelStroke;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = ink;
+    ctx.font = '700 17px "Microsoft YaHei", sans-serif';
+    ctx.fillText('成长属性星轨', 82, 554);
+    ctx.fillStyle = muted;
+    ctx.font = '500 13px "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(`留痕 ${totalArt} 项`, W - 82, 554);
+    ctx.textAlign = 'left';
+
+    const attrs = (p.attributes || []).slice(0, 4);
+    attrs.forEach((a, idx) => {
+      const y = 582 + idx * 58;
+      const pct = Math.max(0, Math.min(100, Number(a.pct) || 0));
+      ctx.fillStyle = ink;
+      ctx.font = '600 16px "Microsoft YaHei", sans-serif';
+      ctx.fillText(a.name, 82, y + 14);
+      ctx.fillStyle = accent;
+      ctx.font = '600 13px Consolas, monospace';
+      ctx.fillText(`Lv.${a.level || 1}`, 82 + ctx.measureText(a.name).width + 12, y + 14);
+      ctx.fillStyle = ink2;
+      ctx.textAlign = 'right';
+      ctx.fillText(`${pct}%`, W - 82, y + 14);
+      ctx.textAlign = 'left';
+
+      const barW = W - 164;
+      rrect(ctx, 82, y + 26, barW, 10, 5);
+      ctx.fillStyle = dark ? 'rgba(186,204,255,0.12)' : 'rgba(67,96,216,0.12)';
+      ctx.fill();
+      const fillW = Math.max(10, (barW * pct) / 100);
+      const barGrad = ctx.createLinearGradient(82, 0, 82 + barW, 0);
+      barGrad.addColorStop(0, dark ? '#5d7bff' : '#3a56c8');
+      barGrad.addColorStop(1, dark ? '#9a70ff' : '#7b61ff');
+      rrect(ctx, 82, y + 26, fillW, 10, 5);
+      ctx.fillStyle = barGrad;
+      ctx.fill();
+    });
+
+    // Footer
+    ctx.fillStyle = muted;
+    ctx.font = '500 13.5px "Segoe UI", "Microsoft YaHei", sans-serif';
+    ctx.fillText('正事有进展 · 娱乐有边界', 56, H - 56);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = accent;
+    ctx.font = '600 13.5px "Segoe UI", sans-serif';
+    ctx.fillText('STUDYGUARD AURORA', W - 56, H - 56);
+    ctx.textAlign = 'left';
   }
 
   window.openShareCard = () => {
     const state = getState();
     const latest = (state && state.recentArtifacts && state.recentArtifacts[0]) || null;
+    shareTheme = document.body.classList.contains('dark-theme') ? 'dark' : 'light';
+    document.querySelectorAll('[data-share-theme]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.shareTheme === shareTheme);
+    });
     const input = document.getElementById('cardQuote');
-    if (input) input.value = (latest && latest.note) || '今天推进了核心主线，今晚按约定放心休息。';
+    if (input) input.value = (latest && (latest.questTitle || latest.note)) || '今日完成核心主线推进。';
     document.getElementById('shareCardDlg')?.showModal();
     drawGrowthCard();
   };
+  document.querySelectorAll('[data-share-theme]').forEach((btn) => {
+    btn.onclick = () => {
+      shareTheme = btn.dataset.shareTheme === 'light' ? 'light' : 'dark';
+      document.querySelectorAll('[data-share-theme]').forEach((b) => b.classList.toggle('active', b === btn));
+      drawGrowthCard();
+    };
+  });
   const cardQuote = document.getElementById('cardQuote');
   if (cardQuote) cardQuote.oninput = () => drawGrowthCard();
   const cardDownloadBtn = document.getElementById('cardDownloadBtn');

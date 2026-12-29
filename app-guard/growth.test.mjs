@@ -411,17 +411,28 @@ test('growth v3: chronobiology golden window, ultradian alert, BM25 RAG memory a
   try {
     // 固定在上午 10:00（本地时间），测试上午黄金时段与超日节律
     const now = new Date(2026, 11, 2, 10, 0, 0);
-    const g = createGrowthEngine({ dataDir: dir, nowFn: () => now });
+    let measured = 0;
+    const g = createGrowthEngine({ dataDir: dir, nowFn: () => now, readFocusSec: () => measured });
     g.awaken({ hostName: '林越', templateId: 'builder' });
     const q = g.loadQuests().main[0];
 
-    // 连续完成 4 轮带实质笔记的成果，累计负荷 >= 80 分触发超日节律提醒
+    // 笔记可以证明有产出，但没有连续专注时长。
     g.completeQuest(q.id, { evidenceType: 'check', feynmanPassed: true, note: '使用幂律遗忘曲线计算海马体神经重放窗口' });
     g.completeQuest(q.id, { evidenceType: 'artifact', note: '完成浏览器扩展 JITAI 分心契约即时践行闭环' });
     g.completeQuest(q.id, { evidenceType: 'artifact', note: '实现本地中英双语 BM25 语义记忆检索' });
     g.completeQuest(q.id, { evidenceType: 'artifact', note: '验证超日节律 90 分钟专注负荷提醒阈值' });
 
+    assert.equal(g.getDashboard().chronobiology.ultradianAlert, false);
+    const session = g.startSession(q.id, {durationMin: 120}).session;
+    now.setMinutes(now.getMinutes() + 81);
+    assert.equal(g.getDashboard().chronobiology.continuousFocusMin, 0);
+    measured = -1;
+    assert.throws(() => g.getDashboard(), /invalid measured focus/);
+    measured = 4800;
     const dash = g.getDashboard();
+    assert.equal(g.pauseSession(session.sessionId).ok, true);
+    assert.equal(g.getDashboard().chronobiology.ultradianAlert, false);
+    g.resumeSession(session.sessionId);
     assert.ok(dash.chronobiology);
     assert.equal(dash.chronobiology.currentSlotId, '08-12');
     assert.equal(dash.chronobiology.goldenSlot.id, '08-12');
@@ -482,6 +493,7 @@ test('growth v3: chronobiology golden window, ultradian alert, BM25 RAG memory a
     assert.match(dashAfterReset.readiness.label, /^估算/);
     assert.equal(typeof dashAfterReset.profile.attributes[0].rusty, 'boolean');
 
+    assert.equal(g.clearSession(session.sessionId).ok, true);
     // 全自动无感托管结算（未满 25 分不结算；满 25 分自动入账且同秒数不重复结算）
     const apWait = g.settleAmbientBlock({ currentValidSec: 600, blockMin: 25, contextLabel: 'VS Code' });
     assert.equal(apWait.settled, false);
@@ -1295,4 +1307,30 @@ test('main ordering rejects stale or duplicate lists and deletion undo is single
   const next = g.deleteQuest(a.id,true);
   time += 31000;
   assert.equal(g.restoreQuest(next.undoToken).ok,false);
+});
+
+test('nine Git commits stay separate from manual results and measured focus, including old estimated durations', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(),'sg-commits-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const g = createGrowthEngine({dataDir:dir,nowFn:()=>new Date(2026,11,29,13)});
+  g.settleGitCommit({hash:'initial'});
+  for (let i=1;i<=9;i++) {
+    const git = g.settleGitCommit({hash:'commit0'+i});
+    assert.equal(git.rewardMin,15);
+    assert.equal(git.artifact.durationMin,undefined);
+  }
+  const file = path.join(dir,'quests.json');
+  const q = JSON.parse(readFileSync(file,'utf8'));
+  for (const a of q.artifacts) { a.durationMin=25; a.estMin=25; }
+  writeFileSync(file,JSON.stringify(q));
+  const dash = g.getDashboard();
+  assert.equal(dash.dailyBriefing.todayCount,0);
+  assert.equal(dash.dailyBriefing.autoCount,9);
+  assert.equal(dash.insights.autoRecords7,9);
+  assert.equal(dash.insights.activeDays7,0);
+  assert.equal(dash.forecast.todayCount,0);
+  assert.equal(dash.chronobiology.continuousFocusMin,0);
+  assert.equal(dash.chronobiology.ultradianAlert,false);
+  assert.equal(dash.chronobiology.isGoldenNow,false);
+  assert.equal(g.loadQuests().artifacts[0].durationMin,undefined);
 });

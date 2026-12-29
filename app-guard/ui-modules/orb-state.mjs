@@ -204,6 +204,57 @@ export function subscribeOrbSignal(onChange) {
   };
 }
 
+export function drawOrbFilaments(ctx, time, tilt, hue, opts = {}) {
+  if (!ctx || typeof ctx.clearRect !== 'function') {
+    throw new TypeError('光球画布上下文无效');
+  }
+  if (![time, tilt, hue].every(Number.isFinite)) {
+    throw new TypeError('光球动画参数必须是有限数值');
+  }
+  const size = opts.size === undefined ? 800 : opts.size;
+  const step = opts.step === undefined ? 2 : opts.step;
+  if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) {
+    throw new RangeError('光球画布尺寸必须是正数');
+  }
+  if (!Number.isInteger(step) || step <= 0) {
+    throw new RangeError('光球步长必须是正整数');
+  }
+  const scale = size / 800;
+  const half = size / 2;
+  const { sin, cos, PI } = Math;
+  ctx.save();
+  ctx.setTransform(scale, 0, 0, scale, half, half);
+  ctx.clearRect(-400, -400, 800, 800);
+  const angle = 0.52 + 0.34 * sin(time * 0.53) + tilt;
+  const ca = cos(angle), sa = sin(angle);
+  const samples = [];
+  const sampleCount = step >= 4 ? 72 : 120;
+  for (let j = 0; j <= sampleCount; j++) {
+    const a = 2 * PI * j / sampleCount;
+    samples.push([cos(a), sin(a), sin(3 * a + time), cos(3 * a + time), sin(5 * a - time * 1.4)]);
+  }
+  const lineBoost = step >= 4 ? 1.55 : 1;
+  for (let i = -132; i <= 132; i += step) {
+    const b = i * PI / 266;
+    const r = cos(b), z = sin(b);
+    const fold = 4 * b + 0.8 * sin(2 * b - time);
+    const u = sin(fold), v = cos(fold);
+    const light = 0.5 + 0.5 * cos(12 * b + time * 2);
+    ctx.strokeStyle = `hsla(${229 + hue + 54 * sin(3 * b + time * 0.7)}, 98%, ${68 + 30 * light}%, .64)`;
+    ctx.lineWidth = (1.4 + light) * lineBoost;
+    ctx.beginPath();
+    for (const [x, y, s, c, w] of samples) {
+      const wave = s * v + c * u;
+      const radius = 334 * r * (1 + r * (0.116 * wave + 0.055 * w));
+      const depth = 332 * z + 77 * r * wave;
+      ctx.lineTo(radius * x * ca - depth * sa, radius * y + 32 * r * c);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export const StudyGuardOrb = Object.freeze({
   ORB_STATES,
   ORB_SIGNAL_KEY,
@@ -218,6 +269,7 @@ export const StudyGuardOrb = Object.freeze({
   publishOrbSignal,
   readOrbSignal,
   subscribeOrbSignal,
+  drawOrbFilaments,
 });
 
 if (typeof window !== 'undefined') {

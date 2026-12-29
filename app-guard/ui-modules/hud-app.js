@@ -1,5 +1,5 @@
 import { focusLoop } from './focus-audio.mjs';
-import { applyOrbState, readOrbSignal, resolveOrbState, subscribeOrbSignal } from './orb-state.mjs';
+import { applyOrbState, drawOrbFilaments, orbProfile, readOrbSignal, resolveOrbState, subscribeOrbSignal } from './orb-state.mjs';
 
 let STATE = null;
 let hudConnected = true;
@@ -88,7 +88,7 @@ function render() {
     const rem = STATE.quota && STATE.quota.remainMin != null ? Math.round(STATE.quota.remainMin) : '--';
     num.textContent = String(rem);
     unit.textContent = '自由';
-    const mainTop = STATE.quests && STATE.quests.main && STATE.quests.main[0];
+    const mainTop = STATE.quests?.main?.find(t => t.id === STATE.quests.nextTaskId) || STATE.quests?.main?.[0];
     title.textContent = mainTop ? mainTop.title : `${(STATE.profile && STATE.profile.hostName) || 'StudyGuard'} · Lv.${STATE.hostLevel || 1}`;
     startBtn.hidden = !mainTop;
     startBtn.style.display = mainTop ? 'inline-flex' : 'none';
@@ -114,7 +114,8 @@ function render() {
   if (hudBox) {
     hudBox.classList.toggle('shield', false);
     hudBox.classList.toggle('charging', charging);
-    hudBox.style.borderColor = orbState === 'error'
+    const expanded = hudBox.classList.contains('expanded');
+    hudBox.style.borderColor = !expanded ? '' : orbState === 'error'
       ? 'rgba(248, 113, 113, 0.78)'
       : (rel && rel.level === 'critical')
         ? 'rgba(217, 119, 6, 0.88)'
@@ -218,6 +219,7 @@ function selectTask(step) {
 prevTask.onclick = () => selectTask(-1);
 nextTask.onclick = () => selectTask(1);
 document.getElementById('hudStart').onclick = () => {
+  choice.dataset.id = STATE.quests.nextTaskId || '';
   selectTask(0);
   updateDuration();
   picker.showModal();
@@ -423,4 +425,125 @@ document.addEventListener('visibilitychange', () => {
     clearInterval(loadTimer);
     closeStream();
   }, { once: true });
+})();
+
+// Hover-to-expand floating orb mode (OS cursor-tracked in Electron, DOM hover fallback in browser)
+(function initHudHoverExpand() {
+  const hudBox = document.querySelector('.hud');
+  const metric = document.querySelector('.metric');
+  if (!hudBox || !metric) return;
+  let expanded = false;
+  let pinned = false;
+  let pointerDown = false;
+  let soundMenuOpen = false;
+  let fallbackTimer = null;
+
+  const applyExpanded = (next) => {
+    if (expanded === next) return;
+    expanded = next;
+    hudBox.classList.toggle('expanded', next);
+    if (next) render();
+    else hudBox.style.borderColor = '';
+  };
+
+  const syncPin = () => {
+    const next = Boolean(picker.open || pointerDown || soundMenuOpen);
+    if (pinned === next) return;
+    pinned = next;
+    window.dispatchEvent(new Event(next ? 'sg-hud-pin-on' : 'sg-hud-pin-off'));
+  };
+
+  window.addEventListener('sg-hud-expand', () => applyExpanded(true));
+  window.addEventListener('sg-hud-collapse', () => applyExpanded(false));
+
+  // Keep expanded while modal dialog, slider drag, or native select popup is active
+  const origShowModal = picker.showModal.bind(picker);
+  picker.showModal = () => { origShowModal(); syncPin(); };
+  picker.addEventListener('close', syncPin);
+
+  volume.addEventListener('pointerdown', () => { pointerDown = true; syncPin(); });
+  window.addEventListener('pointerup', () => { if (pointerDown) { pointerDown = false; syncPin(); } });
+  window.addEventListener('pointercancel', () => { if (pointerDown) { pointerDown = false; syncPin(); } });
+
+  sound.addEventListener('mousedown', () => { soundMenuOpen = true; syncPin(); });
+  sound.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      soundMenuOpen = false;
+      sound.blur();
+      syncPin();
+    } else if (ev.key === ' ' || ev.key === 'Enter' || ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      soundMenuOpen = true;
+      syncPin();
+    }
+  });
+  sound.addEventListener('change', () => {
+    soundMenuOpen = false;
+    sound.blur();
+    syncPin();
+  });
+  sound.addEventListener('blur', () => {
+    if (soundMenuOpen) { soundMenuOpen = false; syncPin(); }
+  });
+  hudBox.addEventListener('pointermove', () => {
+    if (soundMenuOpen) { soundMenuOpen = false; syncPin(); }
+  });
+  window.addEventListener('blur', () => {
+    if (pointerDown || soundMenuOpen) {
+      pointerDown = false;
+      soundMenuOpen = false;
+      syncPin();
+    }
+  });
+
+  // Fallback for direct browser preview (non-Electron)
+  if (!/Electron/i.test(navigator.userAgent)) {
+    const enter = () => { clearTimeout(fallbackTimer); applyExpanded(true); };
+    const leave = () => {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = setTimeout(() => { if (!pinned) applyExpanded(false); }, 800);
+    };
+    hudBox.addEventListener('pointerenter', enter);
+    hudBox.addEventListener('pointerleave', leave);
+    picker.addEventListener('close', leave);
+  }
+})();
+
+// Live 3D ribbon-filament canvas matching the Home Aurora orb
+(function initHudOrbCanvas() {
+  const canvas = document.getElementById('hudOrbCanvas');
+  if (!canvas || typeof canvas.getContext !== 'function') return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let rafId = 0;
+  let last = 0;
+  let phase = 0;
+
+  const drawFrame = (now) => {
+    if (now - last >= 1000 / 30) {
+      const profile = orbProfile(lastOrbState);
+      phase += Math.min(80, Math.max(0, now - last)) * profile.speed;
+      last = now;
+      drawOrbFilaments(ctx, phase, 0, profile.hue, { size: canvas.width, step: 4 });
+    }
+    rafId = requestAnimationFrame(drawFrame);
+  };
+
+  const syncLoop = () => {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+    if (document.hidden) return;
+    if (reduceMotion.matches) {
+      const profile = orbProfile(lastOrbState);
+      drawOrbFilaments(ctx, phase, 0, profile.hue, { size: canvas.width, step: 4 });
+      return;
+    }
+    last = performance.now();
+    rafId = requestAnimationFrame(drawFrame);
+  };
+
+  syncLoop();
+  document.addEventListener('visibilitychange', syncLoop);
+  reduceMotion.addEventListener('change', syncLoop);
+  window.addEventListener('pagehide', () => cancelAnimationFrame(rafId), { once: true });
 })();

@@ -11,6 +11,9 @@
 import { readFileSync, writeFileSync, renameSync, appendFileSync, mkdirSync, unlinkSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { dayOf } from './validtime.mjs';
+
+export const FEYNMAN_LIMIT = 4;
 
 export const QUOTA2_DEFAULT = {
   monthlyMinutes: 100,     // 每自然月基础额度
@@ -68,7 +71,8 @@ function emptyPool(monthKey, base, epoch = 1) {
     baseSec: baseMin * 60,
     earned: 0,          // 兼容字段：分钟
     earnedSec: 0,       // 权威字段：整数秒
-    used: 0,            // 权威字段：整数秒（PC + Mobile）
+    used: 0,            // 加权用量（PC + Mobile），含超出余额的部分
+    overrunSec: 0,      // 余额归零后未能扣除的用量或扣减，不抵消未来奖励
     usedMobile: 0,      // 权威字段：整数秒（仅 Mobile）
     penalty: 0,         // 兼容字段：分钟
     penaltySec: 0,      // 权威字段：整数秒
@@ -78,6 +82,7 @@ function emptyPool(monthKey, base, epoch = 1) {
     carrySec: 0,        // 权威字段：整数秒
     adjustmentSec: 0,   // 补偿更正累计（整数秒，可正可负）
     seenEventIds: [],
+    feynman: null,
     pauseIntervals: [],
     history: [],
     createdAt: nowIso,
@@ -100,28 +105,51 @@ function trimPauseHistory(list, nowMs = Date.now()) {
   return [...keptClosed, ...open];
 }
 
-function normalizePool(raw, fallbackBase, nowMs = Date.now()) {
-  if (!raw || typeof raw !== 'object') return null;
-  const baseMin = Number.isFinite(Number(raw.base)) ? Math.round(Number(raw.base)) : Math.round(Number(fallbackBase) || 0);
+function normalizePool(raw, nowMs) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+      || typeof raw.monthKey !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(raw.monthKey)
+      || (raw.version !== undefined && ![2, 3].includes(raw.version))
+      || (raw.base === undefined && raw.baseSec === undefined)) {
+    throw new TypeError('invalid monthly ledger');
+  }
+  for (const key of ['base','earned','bonus','penalty','carry','baseSec','earnedSec','bonusSec','penaltySec','carrySec','used','usedMobile','overrunSec','adjustmentSec','epoch']) {
+    const n = raw[key];
+    if (n === undefined) continue;
+    if (!Number.isFinite(n) || (key !== 'adjustmentSec' && n < 0)
+        || ((key.endsWith('Sec') || key === 'epoch') && !Number.isSafeInteger(n))
+        || (key === 'epoch' && n < 1)) throw new TypeError('invalid monthly ledger: ' + key);
+  }
+  for (const key of ['seenEventIds','pauseIntervals','history']) {
+    if (key in raw && !Array.isArray(raw[key])) throw new TypeError('invalid monthly ledger: ' + key);
+  }
+  if (raw.feynman !== undefined && raw.feynman !== null) {
+    const { day, count } = raw.feynman;
+    if (typeof day !== 'string' || dayOf(day + 'T12:00:00') !== day
+        || !Number.isInteger(count) || count < 0 || count > FEYNMAN_LIMIT) throw new TypeError('invalid feynman counter');
+  }
+  if (raw.seenEventIds?.some(id => typeof id !== 'string') || raw.pauseIntervals?.some(it => !it || typeof it !== 'object' || !Number.isFinite(Date.parse(it.startAt)) || (it.endAt != null && !Number.isFinite(Date.parse(it.endAt))))) {
+    throw new TypeError('invalid monthly ledger events or pauses');
+  }
   const earnedSec = raw.earnedSec != null ? toIntSec(raw.earnedSec) : toIntSec((Number(raw.earned) || 0) * 60);
   const bonusSec = raw.bonusSec != null ? toIntSec(raw.bonusSec) : toIntSec((Number(raw.bonus) || 0) * 60);
   const penaltySec = raw.penaltySec != null ? toIntSec(raw.penaltySec) : toIntSec((Number(raw.penalty) || 0) * 60);
   const carrySec = raw.carrySec != null ? toIntSec(raw.carrySec) : toIntSec((Number(raw.carry) || 0) * 60);
-  const baseSec = raw.baseSec != null ? toIntSec(raw.baseSec) : baseMin * 60;
-  const used = Math.max(0, toIntSec(raw.used));
-  const usedMobile = Math.max(0, toIntSec(raw.usedMobile));
+  const baseSec = raw.baseSec != null ? raw.baseSec : Math.round(raw.base) * 60;
+  const used = toIntSec(raw.used);
+  const usedMobile = toIntSec(raw.usedMobile);
   const adjustmentSec = toIntSec(raw.adjustmentSec);
 
   return {
     version: 3,
-    monthKey: String(raw.monthKey || monthKeyOf()),
-    epoch: Math.max(1, toIntSec(raw.epoch) || 1),
+    monthKey: raw.monthKey,
+    epoch: raw.epoch === undefined ? 1 : raw.epoch,
     base: Math.round(baseSec / 60),
     baseSec,
     earned: Math.round((earnedSec / 60) * 10) / 10,
     earnedSec,
     used,
     usedMobile,
+    overrunSec: raw.overrunSec === undefined ? 0 : raw.overrunSec,
     penalty: Math.round((penaltySec / 60) * 10) / 10,
     penaltySec,
     bonus: Math.round((bonusSec / 60) * 10) / 10,
@@ -129,6 +157,7 @@ function normalizePool(raw, fallbackBase, nowMs = Date.now()) {
     carry: Math.round((carrySec / 60) * 10) / 10,
     carrySec,
     adjustmentSec,
+    feynman: raw.feynman,
     seenEventIds: Array.isArray(raw.seenEventIds) ? raw.seenEventIds.slice(-MAX_SEEN_EVENTS) : [],
     pauseIntervals: Array.isArray(raw.pauseIntervals) ? trimPauseHistory(raw.pauseIntervals, nowMs) : [],
     history: Array.isArray(raw.history) ? raw.history.slice(0, 12) : [],
@@ -181,12 +210,32 @@ export function createQuota2({
   const KEEP_EVENT_LOG_LINES = 4000;
 
   function readRaw() {
+    let text;
     try {
-      const j = JSON.parse(readFileSync(file, 'utf8'));
-      return normalizePool(j, conf().monthlyMinutes, nowFn().getTime());
-    } catch {
-      return null;
+      text = readFileSync(file, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
     }
+    const now = nowFn();
+    const q = normalizePool(JSON.parse(text), now.getTime());
+    // 旧账本仅在升级时从已有事件恢复当日次数，之后与余额一起持久化。
+    if (q.feynman === undefined) {
+      const day = dayOf(now);
+      const ids = new Set(q.seenEventIds.filter(id => id.startsWith('feynman_unlock:') && id.includes(':' + day + ':')));
+      for (const line of eventLines()) {
+        if (!line.includes('feynman_unlock')) continue;
+        const e = JSON.parse(line);
+        if (e.source === 'feynman_unlock' && e.type === 'earn' && dayOf(e.ts) === day) ids.add(e.eventId);
+      }
+      q.feynman = { day, count: ids.size > FEYNMAN_LIMIT ? FEYNMAN_LIMIT : ids.size };
+    }
+    return q;
+  }
+
+  function feynmanCount() {
+    const counter = p().feynman;
+    return counter && counter.day === dayOf(nowFn()) ? counter.count : 0;
   }
 
   function write({ strict = false } = {}) {
@@ -239,6 +288,18 @@ export function createQuota2({
     return q.baseSec + q.carrySec + q.earnedSec + q.bonusSec + q.adjustmentSec - q.penaltySec;
   }
 
+  // 超出余额的部分只累计一次。保留原始用量、惩罚和更正，后续入账从零开始。
+  function balance(q) {
+    const sec = totalAvailableSec(q) + q.overrunSec - q.used;
+    if (!Number.isSafeInteger(sec)) throw new RangeError('invalid monthly balance');
+    return sec;
+  }
+
+  function separateOverrun(q) {
+    const sec = balance(q);
+    if (sec < 0) q.overrunSec -= sec;
+  }
+
   // 跨月：把上个月封存进 history，开新池（保留跨月仍未结束的暂停区间）
   function rollIfNeeded(force = false) {
     const now = nowFn();
@@ -250,7 +311,7 @@ export function createQuota2({
       const nextEpoch = prev ? (prev.epoch + 1) : 1;
       const next = emptyPool(key, c.monthlyMinutes, nextEpoch);
       if (prev && c.carryOver) {
-        const leftSec = Math.max(0, totalAvailableSec(prev) - prev.used);
+        const leftSec = Math.max(0, balance(prev));
         next.carrySec = Math.round(leftSec);
         next.carry = Math.round((next.carrySec / 60) * 10) / 10;
       }
@@ -262,6 +323,7 @@ export function createQuota2({
         next.seenEventIds = prev.seenEventIds.slice(-MAX_SEEN_EVENTS);
       }
       pool = next;
+      pendingConsumeFracSec = 0;
       pool.history = (prev && Array.isArray(prev.history) ? prev.history : []);
       if (prev && prev.monthKey !== key) {
         pool.history.unshift({
@@ -270,6 +332,7 @@ export function createQuota2({
           base: prev.base,
           earned: prev.earned,
           usedMin: Math.round(prev.used / 60),
+          overrunSec: prev.overrunSec,
           penalty: prev.penalty,
           bonus: prev.bonus,
           adjustmentMin: Math.round((prev.adjustmentSec / 60) * 10) / 10,
@@ -281,10 +344,11 @@ export function createQuota2({
       write();
     }
     const targetBaseSec = Math.max(0, Math.round(Number(c.monthlyMinutes) || 0)) * 60;
-    if (pool.baseSec !== targetBaseSec) {
+    if (pool.baseSec !== targetBaseSec || balance(pool) < 0) {
       pool.baseSec = targetBaseSec;
       pool.base = Math.round(targetBaseSec / 60);
-      write();
+      separateOverrun(pool);
+      write({ strict: true });
     }
     return pool;
   }
@@ -418,11 +482,8 @@ export function createQuota2({
     return p().seenEventIds.includes(String(eventId));
   }
 
-  // 剩余秒（可能是负数被截到 0）
   function remainSec() {
-    const q = p();
-    const sec = totalAvailableSec(q) - q.used;
-    return Math.max(0, Math.round(sec));
+    return balance(p());
   }
 
   // 剩余分钟（保留一位小数，界面用）
@@ -468,16 +529,24 @@ export function createQuota2({
       return { ok: false, error: `deltaSec must be positive for ${type}`, appliedSec: 0, epoch: q.epoch, remainSec: remainSec() };
     }
 
+    const beforeSec = balance(q);
     const prevSnapshot = {
       earnedSec: q.earnedSec,
       bonusSec: q.bonusSec,
       penaltySec: q.penaltySec,
       used: q.used,
       usedMobile: q.usedMobile,
+      overrunSec: q.overrunSec,
       adjustmentSec: q.adjustmentSec,
       seenEventIds: q.seenEventIds.slice(),
+      feynman: q.feynman,
     };
 
+    if (type === 'earn' && evt.source === 'feynman_unlock') {
+      const count = feynmanCount();
+      if (!persist || count >= FEYNMAN_LIMIT) return { ok: false, error: 'feynman_limit' };
+      q.feynman = { day: dayOf(now), count: count + 1 };
+    }
     switch (type) {
       case 'earn':
         q.earnedSec += deltaSec;
@@ -502,6 +571,7 @@ export function createQuota2({
         return { ok: false, error: `unknown event type: ${type}` };
     }
 
+    separateOverrun(q);
     if (eventId) {
       q.seenEventIds.push(eventId);
       if (q.seenEventIds.length > MAX_SEEN_EVENTS) {
@@ -510,7 +580,7 @@ export function createQuota2({
     }
 
     if (persist) {
-      const wr = write({ strict });
+      const wr = write();
       if (!wr.ok) {
         // 写入失败回滚内存状态，保证内存与磁盘一致
         q.earnedSec = prevSnapshot.earnedSec;
@@ -518,9 +588,12 @@ export function createQuota2({
         q.penaltySec = prevSnapshot.penaltySec;
         q.used = prevSnapshot.used;
         q.usedMobile = prevSnapshot.usedMobile;
+        q.overrunSec = prevSnapshot.overrunSec;
         q.adjustmentSec = prevSnapshot.adjustmentSec;
         q.seenEventIds = prevSnapshot.seenEventIds;
+        q.feynman = prevSnapshot.feynman;
         syncLegacyMinutes(q);
+        if (strict) throw new Error(wr.error);
         return { ok: false, error: wr.error, appliedSec: 0, epoch: q.epoch, remainSec: remainSec() };
       }
       appendEventLog({
@@ -532,6 +605,8 @@ export function createQuota2({
         deltaSec,
         source: evt.source || '',
         meta: evt.meta || undefined,
+        beforeSec,
+        overrunSec: q.overrunSec - prevSnapshot.overrunSec,
         remainSec: remainSec(),
       });
     } else {
@@ -637,6 +712,7 @@ export function createQuota2({
       adjustmentSec: q.adjustmentSec,
       used: q.used,
       usedMobile: q.usedMobile,
+      overrunSec: q.overrunSec,
       seenEventIds: q.seenEventIds.slice(),
     };
     const prevEpoch = q.epoch;
@@ -649,6 +725,7 @@ export function createQuota2({
     q.adjustmentSec = 0;
     q.used = 0;
     q.usedMobile = 0;
+    q.overrunSec = 0;
     q.seenEventIds = [];
     syncLegacyMinutes(q);
     const wr = write();
@@ -695,6 +772,8 @@ export function createQuota2({
       penaltyMin: q.penalty,
       adjustmentSec: q.adjustmentSec,
       adjustmentMin: Math.round((q.adjustmentSec / 60) * 10) / 10,
+      netSec: totalSec,
+      overrunSec: q.overrunSec,
       usedMin: Math.round(q.used / 60),
       usedSec: Math.round(q.used),
       usedMobileSec: Math.round(Number(q.usedMobile) || 0),
@@ -717,12 +796,19 @@ export function createQuota2({
     };
   }
 
+  function eventLines() {
+    try {
+      return readFileSync(ledgerEventsPath, 'utf8').split('\n');
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+
   function listEvents(limit = 500) {
     const lim = Math.max(1, Math.min(2000, Number(limit) || 500));
     try {
-      const txt = readFileSync(ledgerEventsPath, 'utf8').trim();
-      if (!txt) return [];
-      const lines = txt.split('\n').slice(-lim);
+      const lines = eventLines().filter(Boolean).slice(-lim);
       const out = [];
       for (const line of lines) {
         if (!line.trim()) continue;
@@ -744,7 +830,7 @@ export function createQuota2({
     conf, rollIfNeeded, remainSec, remainMin,
     applyEvent, addEarned, addBonusMin, addPenaltyMin, addAdjustmentSec, consumeSec, hasEventId,
     startPause, endPause, restorePauses, isPaused, activePauses,
-    flush, reload, summary, resetPool, listEvents,
+    flush, reload, summary, resetPool, listEvents, feynmanCount,
     state: () => p(),
   };
 }

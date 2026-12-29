@@ -41,6 +41,11 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
   cfg.page = { ...cfg.page, t2: { provider: 'strata', protocol: 'openai', baseUrl: 'http://127.0.0.1:1/v1', model: 'offline-test' } };
   writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
 
+  const today = new Date();
+  const monthKey = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2,'0');
+  writeFileSync(path.join(dataDir,'monthly.json'), JSON.stringify({
+    monthKey, base:100, earned:618, penalty:270, used:277800, usedMobile:32092
+  }));
   const port = await getFreePort();
   const base = `http://127.0.0.1:${port}`;
   const proc = spawn(process.execPath, [path.join(HERE, 'guard.mjs'), '--ui', String(port)], {
@@ -67,6 +72,7 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
       '/host3',
       '/hud',
       '/assets/host3-app.js',
+      '/assets/partner.js',
       '/assets/aurora-hub.mjs',
       '/assets/aurora-cmd.mjs',
       '/assets/aurora-voice.mjs',
@@ -95,6 +101,39 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
 
     // 3) Microkernel plugin disable isolation across ALL 4 plugins
     const localJsonHeaders = { 'Content-Type': 'application/json', Origin: base };
+    const fresh = () => fetch(base + '/api/growth/fresh-start', {
+      method:'POST', headers:localJsonHeaders, body:'{}'
+    }).then(res=>res.json());
+    const first = await fresh();
+    assert.equal(first.creditedMin, 15);
+    assert.equal(first.quota.remainSec, 900);
+    assert.equal(first.quota.overrunSec, 4182*60);
+    assert.equal((await fresh()).creditedMin, 0);
+    const ledger = await fetch(base + '/api/ledger/events', {headers:localJsonHeaders}).then(res=>res.json());
+    assert.equal(ledger.quota.remainSec, 900);
+    assert.deepEqual(ledger.charges, []);
+    assert.equal(ledger.events[0].beforeSec, 0);
+    assert.equal(ledger.events[0].remainSec, 900);
+    const updateBrain = (brain) => fetch(base + '/api/system/brain', {
+      method: 'POST', headers: localJsonHeaders, body: JSON.stringify(brain),
+    });
+    const key = 'SG-TEST-SECRET-ONLY';
+    const saved = await (await updateBrain({ enabled: false, baseUrl: base + '/A', apiKey: key })).json();
+    assert.equal(saved.rules.brain.hasKey, true);
+    assert.equal(JSON.stringify(saved).includes(key), false);
+    const snapshot = await (await fetch(base + '/api/system', { headers: localJsonHeaders })).json();
+    assert.equal(Object.hasOwn(snapshot.rules.brain, 'apiKey'), false);
+    assert.equal(JSON.stringify(snapshot).includes(key), false);
+    for (const invalid of [{ enabled: 'false' }, { clearKey: 'false' }, { enabled: 0 }, null]) {
+      assert.equal((await updateBrain(invalid)).status, 400);
+    }
+    assert.equal((await (await updateBrain({ model: 'offline-test' })).json()).rules.brain.hasKey, true);
+    assert.equal((await (await updateBrain({ baseUrl: base + '/a' })).json()).rules.brain.hasKey, false);
+    const explicit = await (await updateBrain({ provider: 'custom', apiKey: key })).json();
+    assert.equal(explicit.rules.brain.hasKey, true);
+    assert.equal(explicit.rules.brain.baseUrl, '');
+    assert.equal((await (await updateBrain({ provider: 'strata' })).json()).rules.brain.hasKey, false);
+
     const noOriginToggle = await fetch(`${base}/api/plugins/toggle`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -113,6 +152,11 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
       assert.equal(tj.ok, true);
       assert.equal(tj.capabilities[pluginId], false);
     }
+
+    const offline = await fetch(base + '/api/growth/chat', {
+      method: 'POST', headers: localJsonHeaders, body: JSON.stringify({ localOnly: true, message: '切换主题' }),
+    });
+    assert.equal((await offline.json()).routeReason, 'local_command');
 
     // Plugin-gated endpoints return 503 plugin_disabled
     for (const [method, endpoint, body] of [
@@ -268,6 +312,54 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
       body: JSON.stringify({ ids: [createdQ.item.id] }),
     });
     assert.equal(lock2.status, 400);
+
+    const project = (body, headers = localJsonHeaders) => fetch(base+'/api/growth/partner',{
+      method:'POST', headers, body:JSON.stringify(body),
+    });
+    assert.equal((await project({action:'view'},{'Content-Type':'application/json'})).status,403);
+    assert.equal((await project({action:'view'},{...localJsonHeaders,Origin:'https://evil.example'})).status,403);
+    const initial = await (await project({action:'view'})).json();
+    assert.equal(initial.card,null);
+    assert.equal(initial.observing,false);
+    assert.deepEqual(initial.locked,[createdQ.item.id]);
+    const confirm = {action:'confirm',day:initial.day,revision:initial.revision,card:{
+      title:'端到端',goal:'复查一次运行结果',taskIds:[createdQ.item.id],values:['自用'],primary:'自用',
+      measure:'检查记录',budgetMin:30,rest:[],decision:'周末复查',exceptions:'无',review:'2099-01-01',expires:'2099-01-01',
+    }};
+    const confirmed = await (await project(confirm)).json();
+    assert.equal(confirmed.active,true);
+    assert.equal((await project(confirm)).status,409);
+    assert.equal((await project({action:'correct',day:initial.day,revision:confirmed.revision,id:'fake',exclude:true})).status,409);
+    const explain = async () => (await fetch(base+'/api/growth/chat',{
+      method:'POST',headers:localJsonHeaders,body:JSON.stringify({message:'你凭什么这么说？',localOnly:true}),
+    })).json();
+    const why = await explain();
+    assert.equal(why.usedAi,false);
+    assert.match(why.reply,/复查一次运行结果/);
+    assert.match(why.reply,/未知/);
+
+    const debateApi = (body, headers = localJsonHeaders) => fetch(base+'/api/growth/partner/debate',{
+      method:'POST', headers, body:JSON.stringify(body),
+    });
+    assert.equal((await debateApi({action:'read'},{'Content-Type':'application/json'})).status,403);
+    assert.equal((await debateApi({action:'read'},{...localJsonHeaders,Origin:'https://evil.example'})).status,403);
+    const d0 = await (await debateApi({action:'read'})).json();
+    assert.equal(d0.ok,true);
+    assert.equal(d0.active,true);
+    assert.equal(d0.enabled,false);
+    const d1 = await (await debateApi({action:'settings',day:d0.day,revision:d0.revision,seq:d0.seq,enabled:true,retain:false})).json();
+    assert.equal(d1.ok,true);
+    assert.equal(d1.enabled,true);
+    assert.equal((await debateApi({action:'settings',day:d0.day,revision:d0.revision,seq:d0.seq,enabled:false,retain:false})).status,409);
+    const dChat = await (await fetch(base+'/api/growth/chat',{
+      method:'POST',headers:localJsonHeaders,body:JSON.stringify({message:'当前异议',localOnly:true}),
+    })).json();
+    assert.equal(dChat.usedAi,false);
+    assert.match(dChat.reply,/待处理的异议|质疑/);
+
+    assert.equal((await project({action:'forget',day:initial.day,revision:confirmed.revision})).status,200);
+    assert.doesNotMatch((await explain()).reply,/复查一次运行结果/);
+    assert.equal((await (await debateApi({action:'read'})).json()).active,false);
 
     // 6) Short rest does not inflate emergency releaseCount, and /api/ledger/pause/end does not close dev_pause
     const restRes = await fetch(`${base}/api/ledger/emergency`, {

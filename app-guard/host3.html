@@ -20,12 +20,32 @@
     </div>
   </div>
 
+  <div id="desktopTitlebar" aria-hidden="true">
+    <span class="desktop-tb-brand">
+      <svg viewBox="0 0 108 108"><rect x="4" y="4" width="100" height="100" rx="24" fill="currentColor" fill-opacity=".12"/><circle cx="54" cy="54" r="24" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-width="5"/><path d="M78 34 A33 33 0 1 1 38 26" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><circle cx="78" cy="34" r="6" fill="var(--gold)"/><path d="M54 34 L60 48 L74 54 L60 60 L54 74 L48 60 L34 54 L48 48 Z" fill="currentColor"/></svg>
+      <span>StudyGuard · 个人成长与专注工作台</span>
+    </span>
+  </div>
+
   <section id="aurora" aria-label="StudyGuard Aurora 工作台">
     <header>
       <span class="desk-brand">
         <button type="button" class="desk-logo-btn" data-click="deskHome" aria-label="返回今日工作台">
           <strong>
-            <svg viewBox="0 0 48 32"><ellipse cx="21" cy="19" rx="19" ry="7" transform="rotate(-20 21 19)"/><path fill="currentColor" d="M30 0Q30 10 41 10Q30 10 30 21Q30 10 19 10Q30 10 30 0"/></svg>StudyGuard
+            <svg class="desk-logo-svg" viewBox="0 0 48 32" aria-hidden="true">
+              <ellipse class="logo-orbit-ring" cx="21" cy="19" rx="19" ry="7" transform="rotate(-20 21 19)"/>
+              <g transform="translate(21 19) rotate(-20)">
+                <g class="logo-orbit-carrier">
+                  <animateMotion dur="6.5s" repeatCount="indefinite" path="M 19 0 A 19 7 0 1 1 -19 0 A 19 7 0 1 1 19 0 Z"/>
+                  <g transform="rotate(20)">
+                    <path class="logo-orbit-star" fill="currentColor" d="M0 -9.5Q0 0 10 0Q0 0 0 9.5Q0 0 -10 0Q0 0 0 -9.5Z">
+                      <animateTransform attributeName="transform" type="scale" values="0.92;1.08;0.92;0.74;0.92" keyTimes="0;0.25;0.5;0.75;1" calcMode="spline" keySplines="0.33 0 0.67 1;0.33 0 0.67 1;0.33 0 0.67 1;0.33 0 0.67 1" dur="6.5s" repeatCount="indefinite"/>
+                      <animate attributeName="opacity" values="0.92;1;0.92;0.72;0.92" keyTimes="0;0.25;0.5;0.75;1" calcMode="spline" keySplines="0.33 0 0.67 1;0.33 0 0.67 1;0.33 0 0.67 1;0.33 0 0.67 1" dur="6.5s" repeatCount="indefinite"/>
+                    </path>
+                  </g>
+                </g>
+              </g>
+            </svg>StudyGuard
           </strong>
         </button>
         <button id="deskAi" type="button" data-click="openLocalAiHub" aria-haspopup="dialog" title="查看本地 AI 模型和启停控制">检测本地 AI…</button>
@@ -66,6 +86,7 @@
 
     <aside popover id="deskSettings" aria-label="系统设置">
       <h2>系统设置</h2>
+      <button type="button" id="debateOpen">副脑质疑与复查</button>
       <button type="button" data-click="openLocalAiHub" data-plugin-slot="ai-engine">本地 AI 运行时</button>
       <button type="button" data-click="openCloudHub" data-plugin-slot="ai-engine">云端 AI 设置</button>
       <button type="button" data-click="openCliAgentsHub" data-plugin-slot="ai-engine">本机 CLI Agent</button>
@@ -94,6 +115,7 @@
             <span id="deskHello">你好</span>
           </h2>
           <p id="deskAdvice">正在读取今日安排…</p>
+          <button type="button" id="debateCard" hidden></button>
           <small id="deskSessionLabel">当前主线</small>
           <h3 id="deskTitle">同步中</h3>
           <div class="desk-meter"><progress id="deskProgress" max="100" aria-label="专注进度"></progress><span id="deskValue"></span></div>
@@ -154,7 +176,6 @@
         <div class="aurora-subhead">
           <div>
             <h1 class="aurora-sub-title" id="viewHeading" tabindex="-1">今日任务</h1>
-            <p class="muted" style="margin:3px 0 0;font-size:13px;" id="briefBody">推进一件真事，留下客观证据，换取边界清晰的安心娱乐。</p>
           </div>
           <div class="aurora-sub-pills">
             <button type="button" class="budget-pill" id="budgetBox" title="查看时间钱包">余量 -- 分</button>
@@ -187,9 +208,10 @@
                 <h2 class="card-title">今日主线</h2>
                 <div style="display:flex; gap:6px;">
                   <button type="button" class="ghost" id="aiDecomposeBtn">AI 拆解</button>
-                  <button type="button" class="primary" id="newMainBtn" style="padding:6px 12px; font-size:12.5px;">＋ 新主线</button>
+                  <button type="button" class="primary" id="newMainBtn">＋ 新主线</button>
                 </div>
               </div>
+              <button id="projectOpen" type="button">项目与时段 <span id="projectHint">关联主线，安排今天 →</span></button>
               <div id="mainList"></div>
               <button type="button" class="ghost" id="planToday">锁定今日核心任务</button>
               <dialog id="corePlanDlg">
@@ -263,15 +285,15 @@
               </div>
               <div id="protocolList"></div>
             </div>
-
-            <div class="card">
-              <div class="card-head">
-                <h2 class="card-title">近期成果留档</h2>
-                <button type="button" class="ghost" data-click="switchView" data-a0="kb">查看全部</button>
-              </div>
-              <div id="artifactList"></div>
-            </div>
           </div>
+        </div>
+
+        <div class="card artifacts-full-card">
+          <div class="card-head">
+            <h2 class="card-title">近期成果留档</h2>
+            <button type="button" class="ghost" data-click="switchView" data-a0="kb">查看全部</button>
+          </div>
+          <div id="artifactList" class="artifact-grid"></div>
         </div>
       </section>
 
@@ -280,7 +302,6 @@
         <div class="aurora-subhead">
           <div>
             <h1 class="aurora-sub-title">成长与奖励</h1>
-            <p class="muted" style="margin:3px 0 0;font-size:13px;">真实成果驱动升级，成长币兑换现实犒劳。</p>
           </div>
           <div class="aurora-sub-pills">
             <button type="button" class="ghost" data-click="openShareCard">生成战报卡</button>
@@ -313,21 +334,41 @@
         </section>
 
         <div class="kpi-grid" id="growthStats" data-growth="overview">
-          <div class="card" style="padding:12px 14px; margin-bottom:0;">
-            <div class="muted" style="font-size:11px;">状态参考</div>
-            <div id="kpiReadiness" style="font-size:19px; font-weight:700; font-family:var(--mono); margin-top:4px;">--</div>
+          <div class="card kpi-card">
+            <div class="kpi-meta">
+              <div class="kpi-label">状态参考</div>
+              <div class="kpi-value mono" id="kpiReadiness">--</div>
+              <div class="kpi-sub" id="kpiReadinessSub">综合准备度估算</div>
+            </div>
+            <div class="kpi-visual" id="kpiReadinessViz" aria-hidden="true"></div>
           </div>
-          <div class="card" style="padding:12px 14px; margin-bottom:0;">
-            <div class="muted" style="font-size:11px;">习惯秩序度</div>
-            <div id="kpiOrder" style="font-size:19px; font-weight:700; font-family:var(--mono); margin-top:4px;">--</div>
+          <div class="card kpi-card">
+            <div class="kpi-meta">
+              <div class="kpi-label">习惯秩序度</div>
+              <div class="kpi-value mono" id="kpiOrder">--</div>
+              <div class="kpi-sub" id="kpiOrderSub">节律稳定性指数</div>
+            </div>
+            <div class="kpi-visual" id="kpiOrderViz" aria-hidden="true"></div>
           </div>
-          <div class="card" style="padding:12px 14px; margin-bottom:0;">
-            <div class="muted" style="font-size:11px;">当前心流通道</div>
-            <div id="kpiFlow" style="font-size:14.5px; font-weight:600; margin-top:7px;">--</div>
+          <div class="card kpi-card">
+            <div class="kpi-meta">
+              <div class="kpi-label">当前心流通道</div>
+              <div class="kpi-value" id="kpiFlow">--</div>
+              <div class="kpi-sub">建议单轮专注时长</div>
+            </div>
+            <div class="kpi-visual kpi-icon-chip flow" aria-hidden="true">
+              <svg viewBox="0 0 28 28"><path d="M3 16c3-6 6-6 9 0s6 6 9 0 3-4 4-4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/><path d="M5 21c2.5-3.5 5-3.5 7.5 0s5 3.5 7.5 0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity=".5"/><circle cx="22" cy="8" r="2.2" fill="currentColor"/></svg>
+            </div>
           </div>
-          <div class="card" style="padding:12px 14px; margin-bottom:0;">
-            <div class="muted" style="font-size:11px;">近 7 日成长速率</div>
-            <div id="kpiPace" style="font-size:14.5px; font-weight:600; font-family:var(--mono); margin-top:7px;">--</div>
+          <div class="card kpi-card">
+            <div class="kpi-meta">
+              <div class="kpi-label">近 7 日成长速率</div>
+              <div class="kpi-value mono" id="kpiPace">--</div>
+              <div class="kpi-sub">日均真实成长经验</div>
+            </div>
+            <div class="kpi-visual kpi-icon-chip pace" aria-hidden="true">
+              <svg viewBox="0 0 28 28"><path d="M4 20l6-6 4 3 9-10" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 7h5v5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 23h20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".35"/></svg>
+            </div>
           </div>
         </div>
 
@@ -335,7 +376,7 @@
           <div class="card">
             <div class="card-head">
               <h2 class="card-title">自定义成长属性</h2>
-              <button type="button" class="primary" id="addAttrBtn" style="padding:6px 11px; font-size:12.5px;">新增属性</button>
+              <button type="button" class="primary" id="addAttrBtn">新增属性</button>
             </div>
             <div id="attrRadarWrap" style="display:flex; justify-content:center; margin-bottom:10px;"></div>
             <div id="attrList"></div>
@@ -345,6 +386,7 @@
               <h2 class="card-title">系统里程碑</h2>
               <span class="pill" id="milestoneCount">0/10</span>
             </div>
+            <div class="milestone-progress" aria-hidden="true"><i id="milestoneBar"></i></div>
             <div class="badge-grid" id="milestoneGrid"></div>
           </div>
         </div>
@@ -355,15 +397,12 @@
             <h2 class="card-title">现实奖励商店 · 成长币兑换</h2>
             <div style="display:flex; align-items:center; gap:8px;">
               <span class="pill ok" id="shopCoinPill">◈ 0 币</span>
-              <button type="button" class="primary" id="shopAddBtn" style="padding:5px 11px; font-size:12px;" data-click="addShopItemUi">+ 自定义奖励</button>
+              <button type="button" class="primary" id="shopAddBtn" data-click="addShopItemUi">＋ 自定义奖励</button>
             </div>
           </div>
-          <div class="muted" id="shopCapHint" style="font-size:12px; margin-bottom:10px;">
-            真实推进、无感结算与 Git 提交都会累积成长币；娱乐余量满 180 分后，超出分钟按 1:2 自动转为成长币，避免通胀。
-          </div>
-          <details style="font-size:12px;margin-bottom:10px;">
-            <summary style="cursor:pointer;color:var(--muted);">查看当前奖励倍率与结算口径</summary>
-            <div id="rewardRulesDetail" class="muted" style="line-height:1.6;margin-top:6px;"></div>
+          <details class="rules-collapse">
+            <summary>倍率与结算规则</summary>
+            <div id="rewardRulesDetail" class="rules-grid"></div>
           </details>
           <div id="shopList" class="reward-holo-grid"></div>
           <div id="shopLogList" style="margin-top:14px;"></div>
@@ -383,7 +422,6 @@
         <div class="aurora-subhead">
           <div>
             <h1 class="aurora-sub-title">成果知识库</h1>
-            <p class="muted" style="margin:3px 0 0;font-size:13px;">Obsidian 双向同步、识图入库与费曼考官复盘。</p>
           </div>
           <div class="aurora-sub-pills">
             <button type="button" class="primary" data-click="openVisionNoteModal">📷 识图入库</button>
@@ -475,7 +513,11 @@
       </div>
     </aside>
     <form id="deskAsk" novalidate>
-      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 14v4"/><path d="M9 8v16"/><path d="M16 2v28"/><path d="M23 8v16"/><path d="M30 14v4"/></svg>
+      <svg class="desk-ask-wave" viewBox="0 0 32 32" aria-hidden="true"><path d="M2 14v4"/><path d="M9 8v16"/><path d="M16 2v28"/><path d="M23 8v16"/><path d="M30 14v4"/></svg>
+      <button type="button" id="deskAskOrb" class="desk-ask-orb" aria-label="聚焦副脑输入框" title="向副脑提问">
+        <img src="/assets/aurora.png" alt="">
+        <canvas id="deskAskOrbCanvas" width="160" height="160" aria-hidden="true"></canvas>
+      </button>
       <div id="deskImagePreview" class="desk-img-preview" hidden><img id="deskImageThumb" alt="已附图片"><button type="button" id="deskImageClear" aria-label="移除已附图片" title="移除图片">×</button></div>
       <input id="deskInput" aria-label="向副脑提问" placeholder="问问副脑，输入指令或粘贴图片…" required>
       <input type="file" id="deskImageFile" accept="image/png,image/jpeg,image/webp" hidden>
@@ -487,7 +529,6 @@
       <button type="button" id="deskCloud" aria-pressed="false" title="切换到云端 AI / 本机 Agent">本地 ⇄</button>
       <button type="submit" id="deskSend" aria-label="发送"><span aria-hidden="true">↑</span></button>
     </form>
-    <button type="button" id="deskMore">查看今日任务　→</button>
   </section>
 
   <!-- 原生 Aurora AI 与系统中心弹窗（本地 AI / 云端 AI / 本机 CLI Agent / 加密备份） -->
@@ -517,8 +558,7 @@
 
   <!-- 系统战略周报诊断 -->
   <dialog id="weeklyDlg" style="width:min(480px, 94vw);">
-    <h3 style="margin-bottom:4px;">系统战略周报诊断</h3>
-    <div class="muted" style="font-size:12px; margin-bottom:14px;">基于近 7 日真实留痕与节律自动生成</div>
+    <h3 style="margin-bottom:12px;">系统战略周报诊断</h3>
     <div id="weeklyBody" style="display:flex; flex-direction:column; gap:10px; margin-bottom:16px;">
       <div class="muted">战略推演中…</div>
     </div>
@@ -530,15 +570,20 @@
 
   <!-- 斯坦福生理叹息神经重置舱 -->
   <dialog id="breathDlg" style="width:min(420px, 92vw); text-align:center;">
-    <h3 style="margin-bottom:4px;">神经重置舱 · 生理叹息</h3>
-    <div class="muted" style="font-size:12px; margin-bottom:18px;">双吸气（2s+1s）后缓慢长呼气（6s），6 轮清除注意力残留</div>
+    <h3 style="margin-bottom:10px;">神经重置舱 · 生理叹息</h3>
+    <div class="breath-rhythm-pills">
+      <span class="pill">吸气 2s</span>
+      <span class="pill">补吸 1s</span>
+      <span class="pill">长呼 6s</span>
+      <span class="pill ok">× 6 轮</span>
+    </div>
     <div class="breath-stage" id="breathStage">
       <div class="breath-ring-outer" aria-hidden="true"></div>
       <div class="breath-ring-mid" aria-hidden="true"></div>
       <div id="breathOrb" class="breath-orb">准备</div>
     </div>
-    <div id="breathPhase" style="font-size:15px; font-weight:600; margin-bottom:4px;">点击下方开始 6 轮生理叹息</div>
-    <div class="muted" id="breathSub" style="font-size:12px; margin-bottom:16px;">完成后自动清除注意力残留并奖励 +15 精力 EXP</div>
+    <div id="breathPhase" style="font-size:15px; font-weight:600; margin-bottom:4px;">准备开始</div>
+    <div class="muted" id="breathSub" style="font-size:12px; margin-bottom:16px;">+15 精力 EXP</div>
     <div style="display:flex; justify-content:center; gap:10px;">
       <button type="button" class="primary" id="breathStartBtn">开始重置（54 秒）</button>
       <button type="button" id="breathCloseBtn">关闭</button>
@@ -558,10 +603,7 @@
 
   <!-- 多模态识图秒转 Obsidian 知识卡弹窗 -->
   <dialog id="visionNoteDlg" style="width:min(520px, 94vw);">
-    <h3 style="margin:0 0 6px; font-size:16px;">📷 多模态识图入库 Obsidian</h3>
-    <div class="muted" style="font-size:12.5px; line-height:1.5; margin-bottom:12px;">
-      按 <code>Ctrl+V</code> 粘贴截图或选择书页/笔记照片，自动提炼 Markdown 写入 Obsidian 并生成费曼考题（+30 EXP · +10 分）。
-    </div>
+    <h3 style="margin:0 0 12px; font-size:16px;">📷 多模态识图入库 Obsidian</h3>
     <div id="visionDropZone" role="button" tabindex="0" aria-label="选择图片或粘贴截图" style="border:1.5px dashed var(--line-strong); border-radius:10px; padding:16px; text-align:center; background:var(--surface-2); margin-bottom:10px; cursor:pointer;" data-click="__triggerClick" data-a0="visionFileInput" data-keydown="__keyTriggerClick" data-a0="visionFileInput">
       <input type="file" id="visionFileInput" aria-label="选择要识图入库的图片" accept="image/*" style="display:none;" />
       <img id="visionPreviewImg" style="display:none; max-width:100%; max-height:200px; border-radius:8px; margin:0 auto 8px;" />
@@ -595,10 +637,7 @@
 
   <!-- 2 分钟费曼速充弹窗 -->
   <dialog id="quickRechargeDlg" style="width:min(460px, 94vw);">
-    <h3 style="margin:0 0 6px; font-size:16px;">⚡ 2 分钟费曼速充 · 立刻领 +12 分自由额度</h3>
-    <div class="muted" style="font-size:12.5px; line-height:1.5; margin-bottom:10px;">
-      用 1 句大白话写下你最近刚弄懂的一个知识点、代码改动或思路，核验通过当场到账 <strong>+12 分钟</strong> 自由额度与 +10 成长币（每日最多 3 次）。
-    </div>
+    <h3 style="margin:0 0 10px; font-size:16px;">⚡ 2 分钟费曼速充 · +12 分自由额度</h3>
     <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:12px;">
       <input id="qrTitleInput" type="text" placeholder="主题（例如：线性代数特征值）" />
       <textarea id="qrAnswerInput" rows="3" placeholder="用自己的话写 1–2 句：它解决什么问题、关键机制是什么（至少 10 个有效字）"></textarea>
@@ -654,10 +693,7 @@
 
   <!-- Obsidian 双向知识库绑定设置弹窗 -->
   <dialog id="obsidianDlg" style="width:min(480px, 92vw);">
-    <h3 style="margin:0 0 6px; font-size:16px;">Obsidian 双向知识库绑定</h3>
-    <div class="muted" style="font-size:12.5px; line-height:1.5; margin-bottom:12px;">
-      双向同步会将 StudyGuard 成果写入 <code>StudyGuard成果/</code>（含 YAML 与 <code>[[双链]]</code>），并自动吸收你的 Obsidian 笔记进入 FSRS 复习与知识星图。
-    </div>
+    <h3 style="margin:0 0 12px; font-size:16px;">Obsidian 双向知识库绑定</h3>
     <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:14px;">
       <div>
         <label for="obsVaultSelect" style="font-size:12px; display:block; margin-bottom:4px;">快捷选择本机 Obsidian 仓库</label>
@@ -695,9 +731,11 @@
 
   <!-- 推进结算弹窗 -->
   <dialog id="completeDlg" style="width:min(500px, 94vw);">
-    <h3 style="margin:0 0 6px; font-size:16px;" id="cmpTitle">结算本次推进</h3>
-    <div class="muted" style="padding:9px 11px; border-radius:8px; background:var(--bg); margin-bottom:8px;">
-      实测有效学习 / 绑定文件改动 / 写 ≥15 字实质成果 = <strong>100% 奖励</strong>；通过 1 句费曼追问 = <strong>120% 奖励</strong>；空手口头勾选仅打勾（<strong>娱乐预算 +0 分</strong>）。
+    <h3 style="margin:0 0 10px; font-size:16px;" id="cmpTitle">结算本次推进</h3>
+    <div class="cmp-tier-strip">
+      <div class="cmp-tier"><b>100%</b><span>实测 / 实质成果</span></div>
+      <div class="cmp-tier hi"><b>120%</b><span>费曼微追问过关</span></div>
+      <div class="cmp-tier dim"><b>+0 分</b><span>仅口头勾选</span></div>
     </div>
     <label for="cmpEvidence">证据类型</label>
     <select id="cmpEvidence">
@@ -795,8 +833,7 @@
 
   <!-- 系统觉醒与剧本弹窗 -->
   <dialog id="awakenDlg">
-    <h3 style="margin:0 0 6px; font-size:16px;">个人成长系统 · 觉醒引导</h3>
-    <div class="muted">选定现阶段成长剧本、属性面板与系统人格，随时可调整。</div>
+    <h3 style="margin:0 0 10px; font-size:16px;">个人成长系统 · 觉醒引导</h3>
     <label for="awName">系统怎么称呼你</label>
     <input id="awName" placeholder="例：宿主 / 你的名字" />
     <label for="awTemplate">选择成长剧本</label>
@@ -829,13 +866,20 @@
   </dialog>
 
   <!-- 成长战报卡 -->
-  <dialog id="shareCardDlg" style="width:min(440px, 94vw);">
-    <h3 style="margin:0 0 6px; font-size:16px;">宿主成长战报卡</h3>
-    <div class="muted">仅含称号、属性进度与你自选的一句进展，绝不泄露应用清单或健康数据。</div>
-    <label for="cardQuote">展示在战报卡上的今日进展</label>
-    <input id="cardQuote" />
-    <div style="margin-top:12px; text-align:center;">
-      <canvas id="cardCanvas" width="640" height="820" style="width:100%; max-width:340px; border-radius:10px; border:1px solid var(--hairline);"></canvas>
+  <dialog id="shareCardDlg">
+    <div class="share-dlg-head">
+      <h3>宿主成长战报卡</h3>
+      <div class="share-theme-switch" role="group" aria-label="战报卡风格">
+        <button type="button" class="share-theme-btn active" data-share-theme="dark">暗夜极光</button>
+        <button type="button" class="share-theme-btn" data-share-theme="light">晨曦极光</button>
+      </div>
+    </div>
+    <div class="share-preview-wrap">
+      <canvas id="cardCanvas" width="720" height="940"></canvas>
+    </div>
+    <div class="share-input-row">
+      <label for="cardQuote">今日进展</label>
+      <input id="cardQuote" maxlength="80" placeholder="写一句今天最有成就感的进展…" />
     </div>
     <div class="dlg-actions">
       <button type="button" class="ghost" data-click="__closeDialog" data-a0="shareCardDlg">关闭</button>
@@ -880,8 +924,7 @@
 
   <!-- 立下阶段试炼弹窗 -->
   <dialog id="trialDlg">
-    <h3 style="margin:0 0 6px; font-size:16px;">立下阶段突破试炼</h3>
-    <div class="muted">把一个中长期硬骨头拆成 3–5 个节点，全部攻克触发史诗结算并永久铭刻编年史。</div>
+    <h3 style="margin:0 0 10px; font-size:16px;">立下阶段突破试炼</h3>
     <label for="trTitle">试炼名称</label>
     <input id="trTitle" placeholder="例：独立上线个人产品 1.0 / 完整通关高等数学上册" />
     <label for="trAttr">归属成长属性</label>
@@ -933,9 +976,9 @@
 
   <!-- AI 系统教练：大目标智能拆解 -->
   <dialog id="aiDecomposeDlg" style="width:min(540px, 94vw);">
-    <h3 style="margin:0 0 6px; font-size:16px;">AI 系统教练 · 目标拆解</h3>
-    <div class="muted" id="aiVitalHint">结合你的自定义属性与当前手表精力状态，拆出今天就能动手的最小步骤。</div>
-    <label for="aiGoalInput">想推进什么大目标或棘手任务</label>
+    <h3 style="margin:0 0 8px; font-size:16px;">AI 系统教练 · 目标拆解</h3>
+    <div class="pill" id="aiVitalHint" style="display:none; margin-bottom:10px;"></div>
+    <label for="aiGoalInput">目标或任务</label>
     <div style="display:flex; gap:8px;">
       <input id="aiGoalInput" placeholder="例：两周内拿下英语六级阅读" />
       <button type="button" class="primary" id="aiRunBtn" style="white-space:nowrap;">拆解</button>
@@ -948,8 +991,7 @@
 
   <!-- 键盘快捷键速查表 -->
   <dialog id="shortcutsDlg" style="width:min(540px, 94vw);">
-    <h3 style="margin:0 0 4px; font-size:16px;">键盘快捷键速查</h3>
-    <div class="muted" style="font-size:12px;">无需离开键盘，全流程掌控主线、专注与副脑</div>
+    <h3 style="margin:0 0 10px; font-size:16px;">键盘快捷键速查</h3>
     <div class="shortcut-grid">
       <div class="shortcut-row"><span>全局命令面板</span><span class="kbd">Ctrl+K</span></div>
       <div class="shortcut-row"><span>聚焦副脑输入框</span><span class="kbd">Alt+I</span></div>
@@ -970,7 +1012,19 @@
 
   <div class="conn-pill" id="connPill" role="status" aria-live="polite"><span class="conn-dot"></span><span>正在重连 StudyGuard 守护…</span></div>
 
+  <dialog id="projectDialog" aria-labelledby="projectTitle">
+    <div class="projectRow"><h3 id="projectTitle">项目与时段</h3><button type="button" id="projectClose">关闭</button></div>
+    <div id="projectTabs" class="projectRow"></div>
+    <div id="projectError" role="alert"></div>
+    <div id="projectBody"></div>
+  </dialog>
+  <dialog id="debateDialog" aria-labelledby="debateTitle">
+    <div class="projectRow"><h3 id="debateTitle">副脑质疑与复查</h3><button type="button" id="debateClose">关闭</button></div>
+    <div id="debateError" role="alert"></div>
+    <div id="debateBody"></div>
+  </dialog>
   <script src="/assets/host3-app.js"></script>
+  <script type="module" src="/assets/partner.js"></script>
   <script type="module" src="/assets/orb-state.mjs"></script>
   <script type="module" src="/assets/aurora-fx.mjs"></script>
   <script type="module" src="/assets/aurora-vision.mjs"></script>

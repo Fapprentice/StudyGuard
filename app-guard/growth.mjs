@@ -9,6 +9,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { isAutomaticRecord } from './daily-activity.mjs';
 import {
   latestMtimeOfTarget,
   inspectLocalOutputDelta,
@@ -161,9 +162,10 @@ export function deviceSession(session, nowMs) {
 export function deviceTask(q, project, page, nowMs) {
   const activeSession = deviceSession(q.activeSession, nowMs);
   const target = focusTarget(q.main, page?.url ?? '', page?.title ?? '');
-  const resume = !activeSession && (!target || target.basis === 'only') && project?.nextConcreteStep;
+  const planned = q.main.find(t => t.id === q.nextTaskId);
+  const resume = !activeSession && !planned && (!target || target.basis === 'only') && project?.nextConcreteStep;
   const main = q.main.filter(t => !t.doneToday && (!t.status || t.status === 'active'));
-  const task = activeSession || target?.task || main.find(t => t.id !== 'main_default_1') || main[0];
+  const task = activeSession || (q.activeSession?.pausedAt && q.activeSession) || planned || target?.task || main.find(t => t.id !== 'main_default_1') || main[0];
   const context = resume || !task ? project : null;
   const title = context?.title || task?.title || '';
   return {
@@ -199,6 +201,8 @@ export function createGrowthEngine({
   nowFn = () => new Date(),
   log = () => {},
   stateDb = null,
+  readFocusSec = null,
+  partner = null,
 }) {
   const profilePath = path.join(dataDir, 'profile.json');
   const questsPath = path.join(dataDir, 'quests.json');
@@ -332,6 +336,13 @@ export function createGrowthEngine({
         shop: Array.isArray(raw.shop) ? raw.shop : defaultQuests(today).shop,
         shopLog: Array.isArray(raw.shopLog) ? raw.shopLog.slice(0, 40) : [],
       };
+      // Historical Git records carried a synthetic 25-minute duration.
+      for (const art of q.artifacts) {
+        if (art?.evidenceType !== 'git_commit') continue;
+        delete art.estMin;
+        delete art.durationMin;
+        if (art.receipt?.input) art.receipt.input.durationMin = 0;
+      }
       // 旧版本活动会话兼容迁移：为升级前遗留的无 sessionId 活动会话补齐稳定 sessionId 并回写
       let migratedLegacySession = false;
       if (q.activeSession && q.activeSession.questId && !q.activeSession.sessionId) {
@@ -1015,7 +1026,7 @@ export function createGrowthEngine({
     return true;
   }
 
-  function startSession(questId, { validSec = 0, durationMin, source = 'user', decisionCheck, decisionClaimId } = {}) {
+  function startSession(questId, { validSec = 0, durationMin, source = 'user', directStart = false, decisionCheck, decisionClaimId } = {}) {
     if (source !== 'user' && source !== 'automatic') throw new TypeError('invalid session source');
     // Never repair or replace missing data on the protected execution path.
     const guarded = decisionCheck !== undefined || decisionClaimId !== undefined;
@@ -1025,6 +1036,12 @@ export function createGrowthEngine({
     }
     const before = guarded ? readFileSync(questsPath, 'utf8') : null;
     const q = guarded ? JSON.parse(before) : loadQuests();
+    if (source === 'automatic' && partner) {
+      const agenda = partner.next(q);
+      if (agenda?.rest || agenda?.selected?.basis === 'upcoming' || (agenda?.selected && agenda.selected.task.id !== questId)) {
+        return {ok:false, error:'automatic_focus_blocked'};
+      }
+    }
     if (source === 'automatic' && (q.activeSession || loadProfile().rules.autopilot === false ||
         q.sessionStarts.some(row => Date.parse(row.startedAt) > nowFn().getTime() - 3600_000))) {
       return { ok: false, error: 'automatic_focus_blocked' };
@@ -1066,6 +1083,7 @@ export function createGrowthEngine({
     // expiry and is committed by the same atomic JSON rename as activeSession.
     q.sessionStarts.push({
       sessionId: session.sessionId, startedAt: session.startedAt, source,
+      ...(directStart === true && source === 'user' && !guarded ? {manualTaskId:item.id} : {}),
       ...(guarded ? { decisionClaimHash, decisionTimerOnly: true, estMin } : {}),
     });
     q.activeSession = session;
@@ -1113,6 +1131,7 @@ export function createGrowthEngine({
       active.endAt = new Date(prevEndMs + deltaMs).toISOString();
     }
     active.pausedMs = Math.max(0, Number(active.pausedMs) || 0) + deltaMs;
+    active.resumedAt = new Date(nowMs).toISOString();
     delete active.pausedAt;
     saveQuests(q);
     return { ok: true, paused: false, session: active };
@@ -1841,7 +1860,7 @@ export function createGrowthEngine({
 
   function computeInsights(quests, profile) {
     const now = nowFn();
-    const verified = (quests.artifacts || []).filter((a) => a.status !== 'dismissed' && a.status !== 'revoked');
+    const verified = (quests.artifacts || []).filter(a => a.status === 'verified' && !isAutomaticRecord(a));
     const dayCounts = {};
     const attrGains = {};
     for (const a of verified) {
@@ -1912,6 +1931,8 @@ export function createGrowthEngine({
     return {
       streak,
       activeDays7,
+      autoRecords7: quests.artifacts.filter(a => a.status === 'verified' && isAutomaticRecord(a)
+        && last7Days.some(d => d.date === ymd(new Date(a.ts)))).length,
       totalArtifacts: verified.length,
       freezeShields: { available: shieldsLeft, used: shieldsUsed, earned: earnedShields },
       last7Days,
@@ -2062,7 +2083,7 @@ export function createGrowthEngine({
       }
       return art.receipt;
     }
-    const isPurePassive = Boolean(art && (art.autoSettled || art.evidenceType === 'ambient_auto'));
+    const isPurePassive = isAutomaticRecord(art);
     for (const key of ['validSec', 'durationMin', 'estMin']) {
       if (art[key] !== undefined && (!Number.isFinite(art[key]) || art[key] < 0)) {
         throw new RangeError('invalid legacy artifact ' + key);
@@ -2461,7 +2482,7 @@ export function createGrowthEngine({
   function computeChronobiology(quests, activeSession) {
     const now = nowFn();
     const curHour = now.getHours();
-    const verified = (quests.artifacts || []).filter((a) => a && a.status !== 'revoked' && a.status !== 'dismissed');
+    const verified = quests.artifacts.filter(a => a.status === 'verified' && a.evidenceType !== 'git_commit');
     const buckets = CIRCADIAN_SLOTS.map((s) => ({ ...s, count: 0, score: 0 }));
 
     const nowMsForDecay = now.getTime();
@@ -2490,29 +2511,18 @@ export function createGrowthEngine({
       ? slots.slice().sort((a, b) => b.score - a.score)[0]
       : null;
 
-    // 90 分钟超日节律（Basic Rest-Activity Cycle）连续专注负荷估算
-    const nowMs = now.getTime();
-    const recentWindowMs = 105 * 60_000;
-    let continuousFocusMin = 0;
-    for (const a of verified) {
-      const tMs = Date.parse(a.ts || '');
-      if (!Number.isFinite(tMs)) continue;
-      if (nowMs - tMs >= 0 && nowMs - tMs <= recentWindowMs) {
-        continuousFocusMin += Math.max(10, Math.min(45, Number(a.estMin) || 20));
-      }
+    const running = activeSession && !activeSession.pausedAt && !activeSession.decisionTimerOnly
+      && Date.parse(activeSession.endAt) > now.getTime();
+    const seconds = running && readFocusSec ? readFocusSec(Date.parse(activeSession.resumedAt || activeSession.startedAt)) : null;
+    if (seconds !== null && (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > 86400)) {
+      throw new RangeError('invalid measured focus');
     }
-    if (activeSession && activeSession.startedAt) {
-      const sMs = Date.parse(activeSession.startedAt);
-      if (Number.isFinite(sMs) && nowMs > sMs) {
-        continuousFocusMin += Math.min(90, Math.round((nowMs - sMs) / 60_000));
-      }
-    }
-    continuousFocusMin = Math.min(180, continuousFocusMin);
+    const continuousFocusMin = seconds === null ? 0 : Math.floor(seconds / 60);
     const ultradianAlert = continuousFocusMin >= 80;
     const isGoldenNow = !!(goldenSlot && goldenSlot.id === currentSlot.id && maxScore >= 2);
 
     const advice = ultradianAlert
-      ? `超日节律提醒：近 1.5 小时累计高强度推进约 ${continuousFocusMin} 分钟，建议离屏 10 分钟，让大脑完成海马体神经重放与记忆固化。`
+      ? `本轮连续有效专注 ${continuousFocusMin} 分钟，建议离屏 10 分钟。`
       : isGoldenNow
         ? `当前正处于你的实证黄金时段（${goldenSlot.label} ${goldenSlot.id}），建议直接攻坚最硬核的主线或试炼节点。`
         : goldenSlot
@@ -2650,7 +2660,7 @@ export function createGrowthEngine({
     for (const a of verified) {
       const tMs = Date.parse(a.ts || '');
       if (!Number.isFinite(tMs)) continue;
-      if (ymd(new Date(tMs)) === today) todayCount++;
+      if (a.status === 'verified' && !isAutomaticRecord(a) && ymd(new Date(tMs)) === today) todayCount++;
       if (nowMs - tMs >= 0 && nowMs - tMs <= 7 * 86400_000) {
         exp7d += Math.max(0, Number(a.rewardExp) || 0);
       }
@@ -2716,7 +2726,7 @@ export function createGrowthEngine({
     const mainTop = (quests.main || [])[0] || null;
     const activeTrial = (quests.trials || []).find((t) => t && t.status !== 'cleared') || null;
 
-    if (quests.activeSession) {
+    if (quests.activeSession && !chronobiology.ultradianAlert) {
       return {
         action: 'continue_session',
         title: `继续推进「${quests.activeSession.title}」`,
@@ -2736,7 +2746,7 @@ export function createGrowthEngine({
         action: 'breathing_reset',
         title: '60 秒生理叹息神经重置',
         reason: (chronobiology && chronobiology.ultradianAlert)
-          ? '超日节律已近 90 分钟阈值，1 分钟双吸长呼重置可显著加速海马体记忆固化。'
+          ? '本轮连续有效专注已达 80 分钟，建议先暂停休息。'
           : (relapseRadar && relapseRadar.level === 'critical'
             ? `心魔风险升至 ${relapseRadar.hazardScore}%（${(relapseRadar.triggers || []).join(' · ')}），先用 60 秒生理叹息稳住神经张力。`
             : (dopamineBaseline && dopamineBaseline.state === 'overstimulated'
@@ -2872,7 +2882,9 @@ export function createGrowthEngine({
       if (!Number.isFinite(ms)) continue;
       const daysAgo = (nowMs - ms) / 86400_000;
       if (daysAgo < 0 || daysAgo > 28) continue;
-      const dur = Math.max(5, Math.min(90, Number(a.durationMin || a.estMin) || 20));
+      const measured = a.receipt?.input?.validSec;
+      if (a.evidenceType === 'git_commit' || !Number.isFinite(measured) || measured <= 0) continue;
+      const dur = measured / 60;
       total28Min += dur;
       if (daysAgo <= 7) acute7Min += dur;
     }
@@ -3067,8 +3079,6 @@ export function createGrowthEngine({
       trustTier: 'verified',
       trustLabel: 'Git 提交实证自动结算',
       note: `[${cleanHash.slice(0, 7)}] ${cleanMsg}`,
-      estMin: 25,
-      durationMin: 25,
       rewardExp,
       rewardMin,
       rewardCoins,
@@ -3084,7 +3094,7 @@ export function createGrowthEngine({
       mainTop.lastNote = `最新代码提交 [${cleanHash.slice(0, 7)}] ${cleanMsg.slice(0, 50)}`;
       mainTop.updatedAt = nowFn().toISOString();
     }
-    pushFeed(q, p, `检测到真实 Git 提交「${cleanMsg}」｜+${rewardExp} ${targetAttr.name} EXP · +${rewardMin} 分预算 · +${rewardCoins} 成长币`, 'reward');
+    pushFeed(q, p, `检测到 Git 提交「${cleanMsg}」｜+${rewardExp} ${targetAttr.name} EXP · +${rewardCoins} 成长币`, 'reward');
     saveQuests(q);
     const trialMatch = proposeTrialMatch(cleanMsg, artifact.id, 'git_commit');
     return { ok: true, settled: true, eventId, rewardExp, rewardMin, rewardCoins, coins: totalCoins, artifact, attrResult, trialMatch };
@@ -3239,7 +3249,7 @@ export function createGrowthEngine({
       (nowMs - sleepMeasuredMs) <= 18 * 3600_000
     ));
     const sleepPassed = sleepFresh && Number.isFinite(sleepHours) && sleepHours >= 6.5;
-    const todayVerified = (q.artifacts || []).filter((a) => a && a.status === 'verified' && a.ts && ymd(new Date(a.ts)) === today).length;
+    const todayVerified = (q.artifacts || []).filter((a) => a && !isAutomaticRecord(a) && a.status === 'verified' && a.ts && ymd(new Date(a.ts)) === today).length;
     const softCapMin = (p.rules && p.rules.budgetSoftCapMin) || 180;
     let runningRemainMin = remainMin;
 
@@ -4256,9 +4266,9 @@ export function createGrowthEngine({
     const now = nowFn();
     const hour = now.getHours();
     const today = ymd(now);
-    const todayArtifacts = (quests.artifacts || []).filter(
-      (a) => a && a.status === 'verified' && a.ts && ymd(new Date(a.ts)) === today
-    );
+    const records = quests.artifacts.filter(a => a.status === 'verified' && a.ts && ymd(new Date(a.ts)) === today);
+    const todayArtifacts = records.filter(a => !isAutomaticRecord(a));
+    const autoCount = records.length - todayArtifacts.length;
     const mainTop = (quests.main || [])[0] || null;
     const remainMin = quotaSummary && quotaSummary.remainMin != null ? quotaSummary.remainMin : null;
     const vCode = (vitalState && vitalState.code) || 'unavailable';
@@ -4288,7 +4298,7 @@ export function createGrowthEngine({
     let body = '';
     if (style === 'sharp-coach') {
       if (todayArtifacts.length > 0) {
-        body = `${prefix} ${stateTag}今日已拿下 ${todayArtifacts.length} 轮实证产出${remainMin != null ? `，余量 ${remainMin} 分` : ''}。别松懈，趁势推进下一段。`;
+        body = `${prefix} ${stateTag}今日已拿下 ${todayArtifacts.length} 条实证产出${remainMin != null ? `，余量 ${remainMin} 分` : ''}。别松懈，趁势推进下一段。`;
       } else {
         body = `${prefix} ${stateTag}${mainTop ? `别在入口犹豫，立刻开启「${mainTop.title}」拿下今天第一条战果。` : '先立下今天最硬核的一条主线。'}`;
       }
@@ -4311,14 +4321,15 @@ export function createGrowthEngine({
           : `${prefix} ${stateTag}今晚尚未留下成长成果${mainTop ? `，花 10 分钟推进「${mainTop.title}」即可保住连击（当前 ${insights.streak || 0} 天）` : ''}。`;
     } else {
       body = todayArtifacts.length > 0
-        ? `${prefix} ${stateTag}今日已推进 ${todayArtifacts.length} 轮，近 7 日节奏 ${insights.activeDays7 || 0}/7 天${remainMin != null ? `，余量 ${remainMin} 分` : ''}。`
+        ? `${prefix} ${stateTag}今日留下 ${todayArtifacts.length} 条成果，近 7 日节奏 ${insights.activeDays7 || 0}/7 天${remainMin != null ? `，余量 ${remainMin} 分` : ''}。`
         : `${prefix} ${stateTag}${mainTop ? '今日主线待启动，开始专注后将同步手表倒计时。' : '今日尚未设定主线，可先点击「新主线」设定今日目标。'}`;
     }
 
     return {
       phase,
       heading,
-      body,
+      body: autoCount ? `今日自动记录 ${autoCount} 条。${body}` : body,
+      autoCount,
       todayCount: todayArtifacts.length,
       date: today,
     };
@@ -4384,12 +4395,19 @@ export function createGrowthEngine({
     const archetype = computeHostArchetype({ profile, quests, chronobiology, insights });
     const cognitiveFingerprint = computeCognitiveFingerprint({ quests, profile, calibration, chronobiology, insights });
     const dopamineBaseline = computeDopamineBaseline({ quotaSummary, attentionCoherence, todayAutoStats, quests, today: todayKey });
-    const target = profile.rules.autopilot !== false && focusTarget(quests.main, studyPage?.url ?? '', studyPage?.title ?? '');
+    const agenda = partner?.next(quests);
+    const match = profile.rules.autopilot !== false && focusTarget(quests.main, studyPage?.url ?? '', studyPage?.title ?? '');
+    const planned = agenda?.selected;
+    const target = planned || match;
+    const nextTask = target?.task || quests.main.find(t => !t.doneToday && (!t.status || t.status === 'active') && t.id !== 'main_default_1');
+    const conflict = Boolean(planned && match && match.task.id !== planned.task.id);
+    const canAutoStart = !agenda?.rest && !conflict && match && (!planned ||
+      (planned.basis !== 'upcoming' && match.basis !== 'only'));
     if (target && (!Number.isInteger(target.task.estMin) || target.task.estMin < 1 || target.task.estMin > 180)) {
       throw new TypeError('invalid focus task duration');
     }
     const nextBestAction = computeNextBestAction({
-      quests: target ? { ...quests, main: [target.task] } : quests,
+      quests: nextTask ? { ...quests, main: [nextTask] } : quests,
       vitalState,
       flowChannel,
       chronobiology,
@@ -4488,8 +4506,8 @@ export function createGrowthEngine({
       shopLog: (quests.shopLog || []).slice(0, 15),
       todayAutoStats,
       nextBestAction,
-      focusPlan: target ? {
-        questId: target.task.id, basis: target.basis,
+      focusPlan: canAutoStart ? {
+        questId: target.task.id, basis: match.basis,
         durationMin: Math.min(target.task.estMin, nextBestAction.action === 'start_main'
           ? nextBestAction.durationMin : flowChannel.recommendedMin),
       } : null,
@@ -4503,6 +4521,9 @@ export function createGrowthEngine({
       quota: quotaSummary || null,
       quests: {
         date: quests.date,
+        nextTaskId: nextTask?.id,
+        agenda: agenda ? {day:agenda.day, revision:agenda.revision, conflict, rest:agenda.rest,
+          basis:planned?.basis, start:planned?.slot?.start, end:planned?.slot?.end} : null,
         main: quests.main,
         daily: quests.daily,
         events: quests.events,
@@ -4599,6 +4620,7 @@ export function createGrowthEngine({
     searchArtifacts,
     resolveReview,
     getDashboard,
+    partner,
     loadQuests,
   };
 }

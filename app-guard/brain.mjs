@@ -86,7 +86,7 @@ function formatContext(v = {}) {
   L.push(`额度：已用 ${Math.round(Number(v.usedMin) || 0)} 分 / 共 ${Math.round(Number(v.totalMin) || 0)} 分，剩 ${Math.round(Number(v.remainMin) || 0)} 分`);
 
   const ent = Math.round(Number(v.entertainMin) || 0);
-  if (ent > 0) L.push(`娱乐页面：${ent} 分钟（双倍计费）`);
+  if (ent > 0) L.push(`娱乐页面：${ent} 分钟（按设置计费）`);
 
   if (v.level) L.push(`等级：${v.level}${v.title ? `（${v.title}）` : ''}，经验 ${Math.round(v.exp || 0)} / ${Math.round(v.need || 0)}`);
   if (Number(v.streak) > 0) L.push(`连击：${Math.round(v.streak)} 天`);

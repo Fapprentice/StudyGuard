@@ -120,3 +120,20 @@ test('core plan locks once per local day, ignores prior and automatic output and
   assert.throws(() => activity.release('not-a-date'), /invalid release time/);
   assert.throws(() => activity.release(new Date(Date.now() + 60_000).toISOString()), /invalid release time/);
 });
+
+test('PC charge details separate elapsed time, weighted usage and actual debits once per sample', t => {
+  const {activity,now}=fixture(t);
+  const charge = {app:'game',kind:'app',mult:2,usedSec:8,debitedSec:3};
+  const sample = {start:now-4000,end:now,entertainment:true,artifacts:[],charge,
+    quota:{epoch:1,monthKey:'2026-12',usedSec:8,remainSec:0}};
+  activity.sample(sample);
+  activity.sample(sample);
+  assert.deepEqual(activity.todayCharges().charges,[{...charge,hour:23,epoch:1,durationMs:4000}]);
+  assert.equal(activity.recent(1)[0].pcSec,4);
+  assert.throws(()=>activity.sample({...sample,entertainment:false}),/invalid PC charge/);
+  assert.throws(()=>activity.sample({...sample,charge:{...charge,debitedSec:9}}),/invalid PC charge/);
+  t.mock.timers.tick(4000);
+  activity.sample({...sample,start:now,end:now+4000,charge:null,entertainment:false,unknownPage:true});
+  assert.equal(activity.todayCharges().unknownPageSec,4);
+  assert.equal(activity.recent(1)[0].pcSec,4);
+});

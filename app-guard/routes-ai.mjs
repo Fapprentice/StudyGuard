@@ -1,5 +1,6 @@
 import { verifiedWatchSleepHours } from './watch.mjs';
 import { dayOf } from './validtime.mjs';
+import { FEYNMAN_LIMIT } from './quota2.mjs';
 import path from 'node:path';
 import { computeCausalInsights, gradeFeynmanOffline } from './causal-insights.mjs';
 import {
@@ -176,7 +177,7 @@ export async function handleAiRoutes(req, res, {
     const skipId = String(u.searchParams.get('skipId') || '').trim();
     const q = GROWTH.loadQuests();
     const candidates = (q.artifacts || [])
-      .filter((a) => a && a.status !== 'revoked' && String(a.note || '').trim().length >= 12)
+      .filter((a) => a && a.status === 'verified' && String(a.note || '').trim().length >= 12)
       .sort((a, b) => {
         const aDue = a.nextRecallAt && Date.parse(a.nextRecallAt) <= Date.now() ? 1 : 0;
         const bDue = b.nextRecallAt && Date.parse(b.nextRecallAt) <= Date.now() ? 1 : 0;
@@ -247,7 +248,7 @@ export async function handleAiRoutes(req, res, {
       question,
       checkpoints,
       rewardMin: 10,
-      dailyLimit: 4,
+      dailyLimit: FEYNMAN_LIMIT,
     }, cors);
   }
 
@@ -263,20 +264,11 @@ export async function handleAiRoutes(req, res, {
 
     const q = GROWTH.loadQuests();
     const art = artifactId
-      ? (q.artifacts || []).find((a) => a && a.id === artifactId)
-      : (q.artifacts || []).find((a) => a && a.status !== 'revoked' && String(a.note || '').trim().length >= 12);
+      ? (q.artifacts || []).find((a) => a && a.id === artifactId && a.status === 'verified')
+      : (q.artifacts || []).find((a) => a && a.status === 'verified' && String(a.note || '').trim().length >= 12);
     if (!art) return sendJson(res, 404, { ok: false, error: '未找到对应学习成果卡片' }, cors);
 
-    const todayPrefix = dayOf();
-    const countFeynmanToday = () => {
-      const ledgerRecent = QUOTA2 && typeof QUOTA2.listEvents === 'function' ? QUOTA2.listEvents(200) : [];
-      return ledgerRecent.filter((e) => {
-        if (!e || e.source !== 'feynman_unlock' || !e.ts) return false;
-        const ms = Date.parse(e.ts);
-        return Number.isFinite(ms) ? dayOf(ms) === todayPrefix : String(e.ts).startsWith(todayPrefix);
-      }).length;
-    };
-    if (countFeynmanToday() >= 4) {
+    if (QUOTA2.feynmanCount() >= FEYNMAN_LIMIT) {
       return sendJson(res, 429, { ok: false, error: '今日「费曼考题换娱乐」已达上限（4/4 次），请通过推进主线获取额度。' }, cors);
     }
 
@@ -291,8 +283,8 @@ export async function handleAiRoutes(req, res, {
           checkpoints: Array.isArray(art.quizCheckpoints) ? art.quizCheckpoints : [],
           userAnswer: answer,
         }, fetchOpts(false));
-      } catch {
-        grade = null;
+      } catch (error) {
+        console.warn('[feynman] using offline grading:', error.message);
       }
     }
     if (!grade) {
@@ -305,28 +297,32 @@ export async function handleAiRoutes(req, res, {
     }
     if (!grade.ok) return sendJson(res, 400, grade, cors);
 
+    const current = GROWTH.loadQuests().artifacts.find(a => a.id === art.id);
+    if (!current || current.status !== 'verified' || current.note !== art.note) {
+      return sendJson(res, 409, { ok: false, error: '成果已变更，请重新选题' }, cors);
+    }
     let unlockedMin = 0;
     let recall = null;
     if (Array.isArray(grade.missing) && grade.missing.length && typeof GROWTH.recordArtifactMissedCheckpoints === 'function') {
       GROWTH.recordArtifactMissedCheckpoints(art.id, grade.missing);
     }
-    const usedBeforeCredit = countFeynmanToday();
-    if (grade.passed && usedBeforeCredit >= 4) {
+    const usedBeforeCredit = QUOTA2.feynmanCount();
+    if (grade.passed && usedBeforeCredit >= FEYNMAN_LIMIT) {
       return sendJson(res, 429, { ok: false, error: '今日「费曼考题换娱乐」已达上限（4/4 次），请通过推进主线获取额度。' }, cors);
     }
     if (grade.passed) {
       recall = GROWTH.completeRecall(art.id, { remembered: true });
-      if (QUOTA2 && typeof QUOTA2.addEarned === 'function') {
-        unlockedMin = QUOTA2.addEarned(rewardMin, {
-          eventId: `feynman_unlock:${art.id}:${todayPrefix}:${usedBeforeCredit + 1}`,
-          source: 'feynman_unlock',
-        });
-        if (unlockedMin > 0 && typeof quotaAudit === 'function') {
-          quotaAudit('earn_quest', unlockedMin, `费曼考题解锁娱乐：${art.questTitle}`);
-        }
+      if (!recall.ok) return sendJson(res, 409, { ok: false, error: recall.error }, cors);
+      unlockedMin = QUOTA2.addEarned(rewardMin, {
+        eventId: ['feynman_unlock', art.id, dayOf(), usedBeforeCredit + 1].join(':'),
+        source: 'feynman_unlock',
+      });
+      if (unlockedMin !== rewardMin) {
+        return sendJson(res, 503, { ok: false, passed: true, unlockedMin, error: '核验通过，额度未到账，请重试' }, cors);
       }
+      if (typeof quotaAudit === 'function') quotaAudit('earn_quest', unlockedMin, '费曼考题解锁娱乐：' + art.questTitle);
       GROWTH.addAttributeExp(art.attrId || 'focus', 20, `费曼考题解锁通关：${art.questTitle}`);
-      emitSystemPulse('feynman_unlock', `费曼解锁通关「${art.questTitle}」（${grade.score}分）→ 已放行 +${unlockedMin || rewardMin} 分钟娱乐额度`, { priority: 'high' });
+      emitSystemPulse('feynman_unlock', `费曼解锁通关「${art.questTitle}」（${grade.score}分）→ 已放行 +${unlockedMin} 分钟娱乐额度`, { priority: 'high' });
       if (WATCH && typeof WATCH.publishQuota === 'function') WATCH.publishQuota(QUOTA2).catch((error) => HEALTH.recordError('watch', error, '手表额度发布'));
     }
     return sendJson(res, 200, {
@@ -335,7 +331,7 @@ export async function handleAiRoutes(req, res, {
       grade,
       recall,
       unlockedMin,
-      remainingToday: Math.max(0, 4 - (usedBeforeCredit + (grade.passed ? 1 : 0))),
+      remainingToday: FEYNMAN_LIMIT - QUOTA2.feynmanCount(),
     }, cors);
   }
 

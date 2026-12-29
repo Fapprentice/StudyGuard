@@ -2,6 +2,7 @@
 // pagestate.json 使用 writeFileAtomic 原子落盘，防止进程强杀时截断。
 
 import { statSync } from 'node:fs';
+import { modelCfgOf } from './brain.mjs';
 import {
   classifyPage,
   setOverride as setPageOverride,
@@ -180,45 +181,40 @@ export function createPageEngine(deps) {
     return withFreshness(best);
   }
 
-  function appMultiplierOf(proc) {
-    const chargeCfg = getChargeCfg();
-    const dft = Number(chargeCfg.default);
-    const dftMult = dft > 0 ? dft : 1;
-    if (chargeCfg.enabled === false) return dftMult;
-    const n = norm(proc.name);
-    if (!n) return dftMult;
-    for (const r of chargeCfg.rules || []) {
-      const mult = Number(r.mult);
-      if (!(mult > 0)) continue;
-      for (const m of [...(r.match || []), ...(r.aliases || [])]) {
-        const k = norm(m);
-        if (k && (n === k || (r.exact === false && n.includes(k)))) return mult;
-      }
-    }
-    return dftMult;
-  }
-
-  function isChargeGame(proc) {
-    if (isBrowserProc(proc.name, getPageCfg())) return false;
-    return appMultiplierOf(proc) >= 2;
-  }
-
-  function weightOf(proc) {
-    const app = appMultiplierOf(proc);
+  // One foreground observation drives charging, enforcement and activity statistics.
+  function foregroundUsage(rows) {
+    if (!Array.isArray(rows)) throw new TypeError('expected process rows');
+    const foreground = rows.find(row => row.fg);
+    const result = { foreground, page: null, kind: null, mult: 0 };
+    if (!foreground) return result;
+    const name = norm(foreground.name);
     const pageCfg = getPageCfg();
-    if (pageCfg.enabled === false) return app;
-    if (!isBrowserProc(proc.name, pageCfg)) return app;
-    const pg = readPage(proc.name);
-    if (!pg || !pg.fresh) return app;
-    const w = pageCfg.weights || {};
-    const v = w[pg.tier];
-    return v == null ? app : Number(v);
-  }
-
-  function pageMultiplierOf(counting) {
-    let m = 0;
-    for (const r of counting) m = Math.max(m, weightOf(r));
-    return m;
+    let mult;
+    if (isBrowserProc(name, pageCfg)) {
+      if (pageCfg.enabled === false) return result;
+      const pg = readPage(name);
+      if (!pg?.fresh || pg.visible !== true || norm(pg.browser) !== name || !['study','neutral','entertain'].includes(pg.tier)) {
+        result.kind = 'unknown';
+        return result;
+      }
+      result.page = pg;
+      if (pg.tier !== 'entertain') return result;
+      result.kind = 'page';
+      mult = pageCfg.weights.entertain;
+    } else {
+      const charge = getChargeCfg();
+      if (charge.enabled === false || !name) return result;
+      const rule = charge.rules.find(r => [...(r.match || []), ...(r.aliases || [])].some(m => {
+        const key = norm(m);
+        return key && (name === key || (r.exact === false && name.includes(key)));
+      }));
+      if (!rule) return result;
+      result.kind = 'app';
+      mult = rule.mult;
+    }
+    if (!Number.isFinite(mult) || mult < 0) throw new RangeError('invalid entertainment multiplier');
+    if (foreground.counting) result.mult = mult;
+    return result;
   }
 
   async function handlePage(body) {
@@ -298,7 +294,7 @@ export function createPageEngine(deps) {
 
   function endpointSignature(t2Obj) {
     const r = resolveT2({ t2: t2Obj || {} });
-    return JSON.stringify({ provider: r.provider, bases: r.bases });
+    return JSON.stringify({ provider: r.provider, protocol: r.protocol, bases: r.bases });
   }
 
   function setPageModel(body = {}) {
@@ -322,6 +318,9 @@ export function createPageEngine(deps) {
     raw.page = raw.page || {};
     if (raw.page.t2 !== undefined && (!raw.page.t2 || typeof raw.page.t2 !== 'object' || Array.isArray(raw.page.t2))) {
       return { ok: false, msg: '配置文件 page.t2 结构无效，拒绝覆盖原配置' };
+    }
+    for (const key of ['enabled', 'clearKey']) {
+      if (body[key] !== undefined && typeof body[key] !== 'boolean') return { ok: false, msg: key + ' 必须是布尔值' };
     }
     const prevT2 = Object.assign({}, raw.page.t2 || {});
     const t2 = Object.assign({}, prevT2);
@@ -360,6 +359,13 @@ export function createPageEngine(deps) {
 
     if (resolveT2({ t2 }).local) return { ok: false, msg: '本地模型已禁用，请选择接入的 Agent 或云端模型' };
 
+    // 副脑可能只配置了密钥，实际地址沿用 page.t2。
+    for (const brain of [raw.system?.brain, raw.brain]) {
+      if (!brain?.apiKey) continue;
+      const before = modelCfgOf({ t2: prevT2 }, brain).t2;
+      const after = modelCfgOf({ t2 }, brain).t2;
+      if (endpointSignature(before) !== endpointSignature(after)) brain.apiKey = '';
+    }
     raw.page.t2 = t2;
     try {
       writeFileAtomic(cfgPath, JSON.stringify(raw, null, 2), 'utf8');
@@ -420,10 +426,7 @@ export function createPageEngine(deps) {
     resetAttentionResidue,
     readCurrentPages,
     readPage,
-    appMultiplierOf,
-    isChargeGame,
-    weightOf,
-    pageMultiplierOf,
+    foregroundUsage,
     handlePage,
     handleVote,
     pageModelInfo,

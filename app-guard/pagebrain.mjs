@@ -147,7 +147,7 @@ export const DEFAULT_PAGE_CFG = {
   staleSec: 150,
   // 命中缓存后允许复用多久
   cacheMin: 45,
-  weights: { study: 0, neutral: 1, entertain: 2 },
+  weights: { study: 0, neutral: 0, entertain: 1 },
   t2: {
     enabled: true,
     provider: 'deepseek', // 云端默认；没有 API Key 时回退 T0/T1，不启动本地模型
@@ -542,7 +542,7 @@ function postJsonViaHttpProxy(targetUrl, headers, payloadStr, timeoutMs, proxyUr
   });
 }
 
-export async function postJson(url, headers, body, timeoutMs, proxyUrl = '') {
+export async function postJson(url, headers, body, timeoutMs, proxyUrl = '', redirect = 'follow') {
   const effectiveProxy = !isLocalEndpointUrl(url)
     ? String(proxyUrl || process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '').trim()
     : '';
@@ -559,7 +559,7 @@ export async function postJson(url, headers, body, timeoutMs, proxyUrl = '') {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
-      const res = await fetch(url, { method: 'POST', headers, body: payloadStr, signal: ac.signal });
+      const res = await fetch(url, { method: 'POST', headers, body: payloadStr, signal: ac.signal, redirect });
       text = await res.text();
       ok = res.ok;
       status = res.status;
@@ -768,6 +768,28 @@ function extractText(protocol, json) {
     raw = (ch.message && ch.message.content) || ch.text || '';
   }
   return stripThinkingTags(raw);
+}
+
+// 摄像头仅调用本机主端点，不跟随重定向，不走代理、备用端点或 Agent。
+export async function analyzeCameraFrame(r, message, image, isActive) {
+  if (!r.enabled || !r.model || !r.local || r.provider === 'agent' || !['ollama', 'openai'].includes(r.protocol)) {
+    throw new Error('请启用本机 Ollama 或 OpenAI 兼容视觉模型');
+  }
+  const req = buildRequest(r, r.baseUrl, message, 520);
+  const url = new URL(req.url);
+  if (!['http:', 'https:'].includes(url.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+    throw new Error('摄像头仅支持本机回环端点');
+  }
+  const user = req.body.messages[0];
+  if (r.protocol === 'ollama') user.images = [image.split(',')[1]];
+  else user.content = [{ type: 'text', text: message }, { type: 'image_url', image_url: { url: image } }];
+  return runWithLocalLlmGate(async () => {
+    if (!isActive()) throw new Error('AI 插件已停用');
+    const result = await postJson(url.href, req.headers, req.body, 40000, '', 'error');
+    const reply = extractText(r.protocol, result);
+    if (!reply) throw new Error('本机视觉模型未返回结果');
+    return reply;
+  }, { priority: 'interactive' });
 }
 
 function parseTier(text) {

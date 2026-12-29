@@ -20,6 +20,7 @@ import {
   encodeOrbSignal,
   decodeOrbSignal,
   applyOrbState,
+  drawOrbFilaments,
 } from './ui-modules/orb-state.mjs';
 
 test('HUD duration slider keeps task default and rejects invalid stops', () => {
@@ -595,6 +596,10 @@ test('副脑光球统一状态机：优先级一致、跨窗信号租约过期�
   assert.equal(hudEl.dataset.orb, 'focus');
   assert.equal(applyOrbState([rootEl, hudEl], 'focus'), false);
   assert.throws(() => applyOrbState(rootEl, 'bad'), RangeError);
+  assert.throws(() => drawOrbFilaments(null, 0, 0, 0), TypeError);
+  assert.throws(() => drawOrbFilaments({ clearRect() {} }, NaN, 0, 0), TypeError);
+  assert.throws(() => drawOrbFilaments({ clearRect() {} }, 0, 0, 0, { size: 0 }), RangeError);
+  assert.throws(() => drawOrbFilaments({ clearRect() {} }, 0, 0, 0, { step: 0 }), RangeError);
 
   const host3Html = readFileSync(new URL('./host3.html', import.meta.url), 'utf8');
   const hudHtml = readFileSync(new URL('./hud.html', import.meta.url), 'utf8');

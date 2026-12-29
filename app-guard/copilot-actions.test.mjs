@@ -322,3 +322,40 @@ test('copilot full-system actions: KB, growth, UI/device controls, vision captur
   assert.match(lastMsgs[1].content[0].text, /在座/);
   assert.match(lastMsgs[1].content[0].text, /112/);
 });
+
+test('only explicit camera requests reach loopback vision without redirects or remote fallback', async t => {
+  assert.equal(extractAiAction('<<ACTION:{"type":"capture_vision","args":{}}>>').action, null);
+  const frame = 'data:image/jpeg;base64,AAAA';
+  const config = { enabled: true, local: true, protocol: 'openai', model: 'test', baseUrl: 'http://127.0.0.1:3456/v1' };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, options });
+    const message = { content: '本机识图成功' };
+    return Response.json(url.endsWith('/api/chat') ? { message } : { choices: [{ message }] });
+  });
+  const call = async overrides => {
+    let status;
+    await handleCopilotRoutes({ method: 'POST' }, {
+      writeHead(code) { status = code; }, end() {},
+    }, {
+      url: '/api/growth/chat', originOk: () => true, CAMERA_STATE: { enabled: true },
+      readBody: async () => ({ imageSource: 'camera', imageDataUrl: frame, localOnly: true, ...overrides }),
+      resolveT2: () => config, modelCfgOf: () => ({}),
+    });
+    return status;
+  };
+  assert.equal(await call({ cloudRevision: 'stale' }), 400);
+  assert.equal(await call({ agentRevision: 'stale' }), 400);
+  assert.equal(await call({ localOnly: false }), 400);
+  assert.equal(await call({}), 200);
+  assert.equal(calls[0].options.redirect, 'error');
+  assert.equal(JSON.parse(calls[0].options.body).messages[0].content[1].image_url.url, frame);
+  config.protocol = 'ollama';
+  assert.equal(await call({}), 200);
+  assert.deepEqual(JSON.parse(calls[1].options.body).messages[0].images, ['AAAA']);
+  for (const url of ['http://192.168.1.2', 'https://remote.invalid', 'https://localhost.example.org']) {
+    config.baseUrl = url;
+    assert.equal(await call({}), 502);
+  }
+  assert.equal(calls.length, 2);
+});

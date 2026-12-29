@@ -318,7 +318,7 @@ export async function handleSystemRoutes(req, res, {
       });
       const ledger = modules.find(m => m.id === 'quota_ledger');
       const balanced = qSum.usedSec === qSum.usedPcSec + qSum.usedMobileSec && qSum.usedPcSec >= 0
-        && qSum.usedMobileSec >= 0 && qSum.remainSec === Math.max(0, qSum.totalSec - qSum.usedSec);
+        && qSum.usedMobileSec >= 0 && qSum.remainSec === qSum.netSec + qSum.overrunSec - qSum.usedSec;
       if (!balanced || qSum.lastWriteError) {
         ledger.status = 'error';
         ledger.errorReason = qSum.lastWriteError || '额度分项与余额不一致';

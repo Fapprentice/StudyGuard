@@ -1,5 +1,6 @@
 // StudyGuard 4.0 · v2 历史学习账本与任务进度辅助模块（从 guard.mjs 拆出）
 import { writeFileSync } from 'node:fs';
+import { writeFileAtomicUtf8 } from './http-utils.mjs';
 
 export function normTaskItem(x) {
   if (!x || typeof x !== 'object') return null;
@@ -69,7 +70,7 @@ export function createLegacyTaskStore({
   function writeStudy(s) {
     const previous = readJson(studyPath, {});
     const next = { ...previous, ...s };
-    writeFileSync(studyPath, JSON.stringify(next, null, 2));
+    writeFileAtomicUtf8(studyPath, JSON.stringify(next, null, 2));
   }
 
   function readTasks() {
