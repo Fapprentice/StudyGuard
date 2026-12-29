@@ -115,4 +115,8 @@ test('core plan locks once per local day, ignores prior and automatic output and
   assert.throws(()=>activity.sample({...sample,state:{...sample.state,focusSec:2}}),/focus/);
   t.mock.timers.tick(10000);
   assert.equal(activity.lockPlan(['a'],main).ok,true);
+
+  assert.throws(() => createDailyActivity(null), /store/);
+  assert.throws(() => activity.release('not-a-date'), /invalid release time/);
+  assert.throws(() => activity.release(new Date(Date.now() + 60_000).toISOString()), /invalid release time/);
 });

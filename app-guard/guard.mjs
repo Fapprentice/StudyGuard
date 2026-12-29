@@ -23,13 +23,17 @@
 //   node guard.mjs --pagecheck            页面判定的实时倍率
 
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, mkdirSync, copyFileSync, readdirSync, unlinkSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, mkdirSync, copyFileSync, unlinkSync, renameSync } from 'node:fs';
 function writeFileAtomic(filePath, data, enc = 'utf8') {
-  mkdirSync(path.dirname(filePath), { recursive: true });
   let payload = data;
   if (typeof CFG_PATH !== 'undefined' && filePath === CFG_PATH && typeof payload === 'string' && typeof protectCfgJsonText === 'function') {
     payload = protectCfgJsonText(payload);
   }
+  if (enc === 'utf8' && typeof payload === 'string') {
+    writeFileAtomicUtf8(filePath, payload);
+    return;
+  }
+  mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   writeFileSync(tmp, payload, enc);
   renameSync(tmp, filePath);
@@ -67,7 +71,7 @@ import { createObsidianBridge } from './obsidian-bridge.mjs';
 import { createHealthMonitor } from './health-monitor.mjs';
 import { createSecretStore } from './secret-store.mjs';
 import { handleIntegrationRoutes } from './routes-integration.mjs';
-import { readJsonBody } from './http-utils.mjs';
+import { isAllowedLoopbackHost, readJsonBody, writeFileAtomicUtf8 } from './http-utils.mjs';
 import { handleGrowthRoutes } from './routes-growth.mjs';
 import { createCloudChat, CloudInputError } from './cloud-chat.mjs';
 import { createAiDispatcher, createJournal, createMeter } from './ai-router.mjs';
@@ -171,17 +175,13 @@ function unprotectCfgSecrets(obj) {
   return hadPlain;
 }
 function protectCfgJsonText(jsonText) {
-  try {
-    const obj = JSON.parse(jsonText);
-    for (const holder of secretKeyHolders(obj)) {
-      if (isRawSecretKey(holder.apiKey)) {
-        holder.apiKey = SECRET_STORE.encryptString(holder.apiKey);
-      }
+  const obj = JSON.parse(jsonText);
+  for (const holder of secretKeyHolders(obj)) {
+    if (isRawSecretKey(holder.apiKey)) {
+      holder.apiKey = SECRET_STORE.encryptString(holder.apiKey);
     }
-    return JSON.stringify(obj, null, 2);
-  } catch {
-    return jsonText;
   }
+  return JSON.stringify(obj, null, 2);
 }
 
 let cfg = JSON.parse(readFileSync(CFG_PATH, 'utf8'));
@@ -754,6 +754,8 @@ const {
   mergeCharge,
   setCfg: (next) => { cfg = next; },
   onCfgSaved: (mtimeMs) => { cfgStamp = mtimeMs; },
+  unprotectCfgSecrets,
+  isAiEnabled: activeAiOn,
   norm,
   readJson,
   writeFileAtomic,
@@ -2237,6 +2239,7 @@ const {
   exchangeRatioNow,
   penaltyRatioNow,
   quotaAudit,
+  isAiEnabled: activeAiOn,
   log,
 });
 
@@ -2493,7 +2496,13 @@ let lastTick = 0;
 let quotaWinAt = 0;
 
 async function snapshot() {
-  const raw = await runProbe('snap');
+  let raw;
+  try {
+    raw = await runProbe('snap');
+  } catch (err) {
+    log('PROBE-ERR', 'snap', (err && err.message) || String(err));
+    return null;
+  }
   if (!raw || !Array.isArray(raw.procs)) return null;
   const rows = raw.procs.map((p) => {
     const why = classify(p, { protectNames: PROTECT_NAMES, allowNames: ALLOW_NAMES, allowPaths: ALLOW_PATHS, autoSystem: AUTO_SYSTEM, winDir: WIN_DIR, systemNames: SYSTEM_NAMES });
@@ -2616,6 +2625,7 @@ async function quotaScan(report = false) {
   // 「在学」= 学习页在前台、专注会话/专注模式（无计费分心进程）、或前台学习/开发/阅读应用；
   // 若已接入本地视觉感知/毫米波在座雷达且确认宿主在座、无违规娱乐进程、未刷手机，支持「纸质书/手写演算」离线在座有效续计。
   const chargeable = counting.filter((r) => weightOf(r) > 0);
+  let pendingActivitySample = null;
   if (dt > 0 && !paused) {
     const foreground = snap.rows.find(row => row.fg);
     const cpg = foreground && isBrowserProc(foreground.name, PAGE) ? readPage(foreground.name) : null;
@@ -2656,12 +2666,27 @@ async function quotaScan(report = false) {
     const entertainment = !idle && Boolean(foreground && (isChargeGame(foreground)
       || (cpg?.fresh && cpg.visible !== false && cpg.tier === 'entertain')));
     if (todayStr(now) === todayStr()) {
-      ACTIVITY.sample({start: previous, end: now, entertainment,
+      pendingActivitySample = {
+        start: previous,
+        end: now,
+        entertainment,
         artifacts: quests.artifacts,
         state: VALIDT.measurement(),
-        quota: QUOTA2.summary()});
+        quota: QUOTA2.summary(),
+      };
     }
   }
+
+  const flushActivitySample = () => {
+    if (!pendingActivitySample) return;
+    const sampleData = pendingActivitySample;
+    pendingActivitySample = null;
+    try {
+      ACTIVITY.sample(sampleData);
+    } catch (err) {
+      log('ACTIVITY-SAMPLE-ERR', '', (err && err.message) || String(err));
+    }
+  };
 
   const remain = totalSec - st.usedSec;
 
@@ -2672,11 +2697,13 @@ async function quotaScan(report = false) {
       const kr = await killAll(pids);
       log('FOCUS-KILL', counting.slice(0, 5).map((r) => r.name).join('、'), `结束 ${kr.ok}/${kr.total} 个进程${kr.fail ? "｜失败:" + kr.firstErr : ""}`);
     }
+    flushActivitySample();
     notifierTick().catch(() => {});
     return { st, remain };
   }
 
   if (developerPaused) {
+    flushActivitySample();
     notifierTick().catch(() => {});
     return { st, remain };
   }
@@ -2698,6 +2725,7 @@ async function quotaScan(report = false) {
       } catch (error) {
         log('QUOTA-GENTLE-WARN', '', (error && error.message) || String(error));
       }
+      flushActivitySample();
       notifierTick().catch(() => {});
       return { st, remain };
     }
@@ -2747,6 +2775,7 @@ async function quotaScan(report = false) {
     }
   }
 
+  flushActivitySample();
   notifierTick().catch(() => {});
 
   return { st, remain };
@@ -3352,14 +3381,7 @@ function startUi(port) {
         return res.end(JSON.stringify({ ok: false, error: 'lan_forbidden' }));
       }
     } else {
-      const rawHost = String(req.headers.host || '').trim().toLowerCase();
-      const allowedLoopbackHosts = new Set([
-        `127.0.0.1:${port}`,
-        `localhost:${port}`,
-        `[::1]:${port}`,
-        ...(Number(port) === 80 ? ['127.0.0.1', 'localhost', '[::1]'] : []),
-      ]);
-      if (!allowedLoopbackHosts.has(rawHost)) {
+      if (!isAllowedLoopbackHost(req.headers.host, port)) {
         res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
         return res.end(JSON.stringify({ ok: false, error: 'forbidden_host' }));
       }
@@ -3775,7 +3797,7 @@ function startUi(port) {
     }
 
     if ((url.startsWith('/api/growth/') || url.startsWith('/api/memory/')) && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH: activeWatch(), OBSIDIAN: activeObsidian(), SENSOR_BUS, CAMERA_STATE: activeCameraState(), MEMORY_STORE, embedText: activeAiOn() ? embedMemoryText : async () => null, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText: activeAiOn() ? chatText : null, aiDispatch: activeAiOn() ? AI_DISPATCH : null, quotaAudit, flushValidStudy: settleValidStudy, log })) return;
-    if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency') && await handleCopilotRoutes(req, res, { cloudChat: activeAiOn() ? cloudChat : null, cliAgents: activeAiOn() ? CLI_AGENTS : null, aiDispatch: activeAiOn() ? AI_DISPATCH : null, journal: COPILOT_JOURNAL, pendingActions: COPILOT_PENDING_ACTIONS, MEMORY_STORE, embedText: activeAiOn() ? embedMemoryText : async () => null, CAMERA_STATE: activeCameraState(), OBSIDIAN: activeObsidian(), isLoopback, url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH: activeWatch(), SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText: activeAiOn() ? chatText : null, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext: activeObsidian() ? buildFullObsidianContext : () => '', isSubstantiveNote, log })) return;
+    if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency' || url === '/api/ledger/pause/end') && await handleCopilotRoutes(req, res, { cloudChat: activeAiOn() ? cloudChat : null, cliAgents: activeAiOn() ? CLI_AGENTS : null, aiDispatch: activeAiOn() ? AI_DISPATCH : null, journal: COPILOT_JOURNAL, pendingActions: COPILOT_PENDING_ACTIONS, MEMORY_STORE, embedText: activeAiOn() ? embedMemoryText : async () => null, CAMERA_STATE: activeCameraState(), OBSIDIAN: activeObsidian(), isLoopback, url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH: activeWatch(), SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText: activeAiOn() ? chatText : null, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext: activeObsidian() ? buildFullObsidianContext : () => '', isSubstantiveNote, log })) return;
 
     if (url === '/api/ledger/adjust' && req.method === 'POST') {
       if (!originOk(req, port)) {
@@ -4046,6 +4068,10 @@ function startUi(port) {
     }
 
     if (url === '/api/page/model/test' && req.method === 'POST') {
+      if (!activeAiOn()) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+        return res.end(JSON.stringify({ ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }));
+      }
       const body = await readBody(req);
       const r = await testPageModel(body);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
@@ -4112,6 +4138,10 @@ function startUi(port) {
 
     // 试写一句：不落盘、不进消息队列，纯粹看这个人格此刻会说什么
     if (url === '/api/system/brain/test' && req.method === 'POST') {
+      if (!activeAiOn()) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+        return res.end(JSON.stringify({ ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }));
+      }
       const body = await readBody(req);
       const b = { ...(SYS.brain || DEFAULT_BRAIN), ...(body && body.brain ? body.brain : {}) };
       const savedBase = String((SYS.brain || {}).baseUrl || '').replace(/\/+$/, '');

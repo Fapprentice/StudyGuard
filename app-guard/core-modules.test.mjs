@@ -318,6 +318,15 @@ test('ui-csp: host3 and hud contain zero inline event handlers and strict script
   ]) {
     const modSrc = readFileSync(path.join(process.cwd(), 'app-guard/ui-modules', modName), 'utf8');
     assert.equal(inlineHandlerRe.test(modSrc), false, `${modName} must not contain inline on*= handlers`);
+    // Every literal document.getElementById('...') in Aurora ES modules must exist in host3.html or be created inside that module
+    const idRe = /document\.getElementById\(\s*['"]([A-Za-z0-9_-]+)['"]\s*\)/g;
+    let m;
+    while ((m = idRe.exec(modSrc))) {
+      const id = m[1];
+      const inHtml = host3Html.includes(`id="${id}"`) || host3Html.includes(`id='${id}'`);
+      const inModTemplate = modSrc.includes(`id="${id}"`) || modSrc.includes(`id='${id}'`);
+      assert.equal(inHtml || inModTemplate, true, `${modName} references missing DOM id #${id}`);
+    }
   }
   assert.equal(guardSrc.includes("script-src-attr 'unsafe-inline'"), false, 'HOST3_CSP must not allow unsafe-inline script attributes');
 });

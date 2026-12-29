@@ -18,8 +18,10 @@ export function verifyPasswordHash(pwd, storedHash) {
   if (s.startsWith('pbkdf2$')) {
     const parts = s.split('$');
     if (parts.length !== 4) return false;
-    const iters = Math.max(10000, Math.min(500000, Number(parts[1]) || 100000));
+    const iters = Number(parts[1]);
+    if (!Number.isInteger(iters) || iters < 10000 || iters > 500000) return false;
     const expected = Buffer.from(parts[3], 'hex');
+    if (!expected.length) return false;
     const actual = pbkdf2Sync(String(pwd || ''), parts[2], iters, expected.length, 'sha256');
     return expected.length === actual.length && timingSafeEqual(expected, actual);
   }
@@ -227,10 +229,6 @@ export function createDevAuth(deps) {
     setPassword,
     devStatus,
     unlockDeveloper,
-    setDeveloperPause,
-    resetDeveloperQuota,
-    resetDeveloperMonthQuota,
-    resetDeveloperTasksAndAchievements,
     handleDevRoutes,
   };
 }

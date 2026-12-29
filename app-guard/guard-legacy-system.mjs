@@ -42,6 +42,9 @@ export function createLegacySystem(deps) {
   if (!deps.quota2 || typeof deps.quota2.summary !== 'function' || typeof deps.quota2.addEarned !== 'function') {
     throw new TypeError('createLegacySystem requires a valid quota2 dependency');
   }
+  if (deps.isAiEnabled !== undefined && typeof deps.isAiEnabled !== 'function') {
+    throw new TypeError('createLegacySystem isAiEnabled must be a function');
+  }
   const {
     sysLoad,
     sysSave,
@@ -63,6 +66,7 @@ export function createLegacySystem(deps) {
     exchangeRatioNow,
     penaltyRatioNow,
     quotaAudit,
+    isAiEnabled = () => true,
     log,
   } = deps;
 
@@ -127,6 +131,8 @@ export function createLegacySystem(deps) {
     if (loot.kind === 'minute') {
       st.taskMin = (st.taskMin || 0) + loot.value;
       writeState(st);
+      const got = quota2.addEarned(loot.value, { source: 'legacy_box' });
+      if (got > 0) quotaAudit('earn_box', got, `开箱奖励：${loot.name}`);
       applied = `额度 +${loot.value} 分钟`;
     } else if (loot.kind === 'item') {
       s.items[loot.item] = (s.items[loot.item] || 0) + (loot.n || 1);
@@ -397,7 +403,7 @@ export function createLegacySystem(deps) {
       return last;
     };
 
-    if (B.enabled === false) {
+    if (B.enabled === false || !isAiEnabled()) {
       emitFallback(fresh);
       if (force) { pruneSeen(s); sysSave(s); }
       return s.inbox.filter((x) => Number(x.id) > before);
@@ -523,29 +529,38 @@ export function createLegacySystem(deps) {
   }
 
   function setSysConfig(body = {}) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      const err = new TypeError('系统配置请求体必须是 JSON 对象');
+      err.statusCode = 400;
+      throw err;
+    }
     const cfg = getCfg();
     const cur = cfg.system || {};
     const next = JSON.parse(JSON.stringify(cur));
-    const clamp = (v, lo, hi, dflt) => {
+    const requireNumberInRange = (v, lo, hi, field) => {
       const n = Number(v);
-      return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : dflt;
+      if (typeof v === 'boolean' || v === null || v === '' || !Number.isFinite(n) || n < lo || n > hi) {
+        const err = new RangeError(`配置项 ${field} 必须是 ${lo}~${hi} 之间的有限数值`);
+        err.statusCode = 400;
+        throw err;
+      }
+      return n;
     };
     if (body.enabled !== undefined) next.enabled = !!body.enabled;
-    if (body.boxEvery !== undefined) next.boxEvery = Math.round(clamp(body.boxEvery, 0, 20, 3));
+    if (body.boxEvery !== undefined) next.boxEvery = Math.round(requireNumberInRange(body.boxEvery, 0, 20, 'boxEvery'));
     if (body.crit && body.crit.chance !== undefined) {
-      next.crit = { ...(next.crit || {}), chance: clamp(body.crit.chance, 0, 1, 0.15) };
+      next.crit = { ...(next.crit || {}), chance: requireNumberInRange(body.crit.chance, 0, 1, 'crit.chance') };
     }
     if (body.notify) {
       const n = { ...(next.notify || {}) };
-      const def = DEFAULT_SYS.notify;
       for (const k of ['enabled', 'taunt']) {
         if (body.notify[k] !== undefined) n[k] = !!body.notify[k];
       }
       for (const k of ['morningHour', 'noonHour', 'eveningHour', 'lateHour', 'quietStart', 'quietEnd']) {
-        if (body.notify[k] !== undefined) n[k] = Math.round(clamp(body.notify[k], 0, 23, def[k]));
+        if (body.notify[k] !== undefined) n[k] = Math.round(requireNumberInRange(body.notify[k], 0, 23, `notify.${k}`));
       }
       for (const k of ['entertainWarnMin', 'entertainRepeatMin', 'quotaWarnPct', 'tauntEveryMin']) {
-        if (body.notify[k] !== undefined) n[k] = Math.round(clamp(body.notify[k], 1, 600, def[k]));
+        if (body.notify[k] !== undefined) n[k] = Math.round(requireNumberInRange(body.notify[k], 1, 600, `notify.${k}`));
       }
       next.notify = n;
     }
@@ -559,16 +574,16 @@ export function createLegacySystem(deps) {
       }
       if (bb.clearKey) b.apiKey = '';
       else if (bb.apiKey) b.apiKey = String(bb.apiKey);
-      for (const [k, lo, hi, d] of [
-        ['timeoutMs', 3000, 60000, 20000],
-        ['maxTokens', 60, 600, 200],
-        ['minGapSec', 30, 3600, 300],
-        ['idleHours', 1, 24, 4],
-        ['maxPerHour', 1, 30, 6],
+      for (const [k, lo, hi] of [
+        ['timeoutMs', 3000, 60000],
+        ['maxTokens', 60, 600],
+        ['minGapSec', 30, 3600],
+        ['idleHours', 1, 24],
+        ['maxPerHour', 1, 30],
       ]) {
-        if (bb[k] !== undefined) b[k] = Math.round(clamp(bb[k], lo, hi, d));
+        if (bb[k] !== undefined) b[k] = Math.round(requireNumberInRange(bb[k], lo, hi, `brain.${k}`));
       }
-      if (bb.temperature !== undefined) b.temperature = clamp(bb.temperature, 0, 1.5, 0.85);
+      if (bb.temperature !== undefined) b.temperature = requireNumberInRange(bb.temperature, 0, 1.5, 'brain.temperature');
       next.brain = b;
     }
     cfg.system = next;

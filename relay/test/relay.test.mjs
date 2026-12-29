@@ -412,9 +412,11 @@ test('relay: queued remote command survives restart and is re-delivered until ac
 });
 
 
-test('relay: trustProxy isolates client IPs and authFailLimit throttles brute-force scanners', async () => {
+test('relay: trustProxy isolates client IPs, ignores spoofed X-Real-IP under x-forwarded-for mode, and validates header option', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-relay-proxy-'));
   const db = openDb(path.join(dir, 'relay.db'));
+  assert.throws(() => createRelay({ db, deviceTokens: new Map(), pcToken: PC_TOKEN, trustProxy: true, trustProxyHeader: 'x-evil' }), /Invalid trustProxyHeader/);
+
   const server = createRelay({
     db,
     deviceTokens: new Map([[DEVICE, DEVICE_TOKEN]]),
@@ -425,29 +427,49 @@ test('relay: trustProxy isolates client IPs and authFailLimit throttles brute-fo
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    // Attacker IP triggers 2 auth failures -> 3rd request gets 429 auth_throttled
-    const f1 = await fetch(`${base}/v1/health?device=${DEVICE}`, { headers: { 'x-real-ip': '203.0.113.9' } });
-    assert.equal(f1.status, 401);
-    const f2 = await fetch(`${base}/v1/health?device=${DEVICE}`, { headers: { 'x-real-ip': '203.0.113.9' } });
-    assert.equal(f2.status, 401);
-    const f3 = await fetch(`${base}/v1/health?device=${DEVICE}`, { headers: { 'x-real-ip': '203.0.113.9' } });
-    assert.equal(f3.status, 429);
-    assert.equal((await f3.json()).error, 'auth_throttled');
-
-    // Legitimate user IP behind proxy is NOT affected by attacker's throttle
-    const legit = await fetch(`${base}/healthz`, { headers: { 'x-real-ip': '198.51.100.2' } });
-    assert.equal(legit.status, 200);
-
-    // Spoofing leftmost X-Forwarded-For cannot bypass auth throttle when proxy appends real IP on the right
-    const x1 = await fetch(`${base}/v1/health?device=${DEVICE}`, { headers: { 'x-forwarded-for': '10.0.0.1, 203.0.113.42' } });
+    // Default trustProxyHeader is x-forwarded-for: spoofed leftmost X-Forwarded-For AND rotating X-Real-IP cannot bypass throttle
+    const x1 = await fetch(`${base}/v1/health?device=${DEVICE}`, {
+      headers: { 'x-forwarded-for': '10.0.0.1, 203.0.113.42', 'x-real-ip': '198.51.100.10' },
+    });
     assert.equal(x1.status, 401);
-    const x2 = await fetch(`${base}/v1/health?device=${DEVICE}`, { headers: { 'x-forwarded-for': '10.0.0.2, 203.0.113.42' } });
+    const x2 = await fetch(`${base}/v1/health?device=${DEVICE}`, {
+      headers: { 'x-forwarded-for': '10.0.0.2, 203.0.113.42', 'x-real-ip': '198.51.100.11' },
+    });
     assert.equal(x2.status, 401);
-    const x3 = await fetch(`${base}/v1/health?device=${DEVICE}`, { headers: { 'x-forwarded-for': '10.0.0.3, 203.0.113.42' } });
+    const x3 = await fetch(`${base}/v1/health?device=${DEVICE}`, {
+      headers: { 'x-forwarded-for': '10.0.0.3, 203.0.113.42', 'x-real-ip': '198.51.100.12' },
+    });
     assert.equal(x3.status, 429);
     assert.equal((await x3.json()).error, 'auth_throttled');
+
+    // Legitimate user IP behind proxy is NOT affected by attacker's throttle
+    const legit = await fetch(`${base}/healthz`, { headers: { 'x-forwarded-for': '198.51.100.2' } });
+    assert.equal(legit.status, 200);
   } finally {
     await new Promise((r) => server.close(r));
+  }
+
+  // Explicit trustProxyHeader: 'x-real-ip' works when proxy explicitly strips/sets X-Real-IP
+  const realIpServer = createRelay({
+    db,
+    deviceTokens: new Map([[DEVICE, DEVICE_TOKEN]]),
+    pcToken: PC_TOKEN,
+    trustProxy: true,
+    trustProxyHeader: 'x-real-ip',
+    authFailLimit: 2,
+  });
+  await new Promise((r) => realIpServer.listen(0, '127.0.0.1', r));
+  const realBase = `http://127.0.0.1:${realIpServer.address().port}`;
+  try {
+    const f1 = await fetch(`${realBase}/v1/health?device=${DEVICE}`, { headers: { 'x-real-ip': '203.0.113.9' } });
+    assert.equal(f1.status, 401);
+    const f2 = await fetch(`${realBase}/v1/health?device=${DEVICE}`, { headers: { 'x-real-ip': '203.0.113.9' } });
+    assert.equal(f2.status, 401);
+    const f3 = await fetch(`${realBase}/v1/health?device=${DEVICE}`, { headers: { 'x-real-ip': '203.0.113.9' } });
+    assert.equal(f3.status, 429);
+    assert.equal((await f3.json()).error, 'auth_throttled');
+  } finally {
+    await new Promise((r) => realIpServer.close(r));
     db.close();
     rmSync(dir, { recursive: true, force: true });
   }

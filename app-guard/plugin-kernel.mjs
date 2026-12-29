@@ -1,19 +1,12 @@
 // StudyGuard 微内核插件注册表与路由总线
 // 统一管理可选能力插件的注册、启停持久化、HTTP 路由门控与生命周期回收。
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { sendJson } from './http-utils.mjs';
+import { sendJson, writeFileAtomicUtf8 } from './http-utils.mjs';
 
 const VALID_ID_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
 const VALID_CATEGORIES = new Set(['sensor', 'ai', 'integration']);
-
-function writeAtomic(filePath, content) {
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, content, 'utf8');
-  renameSync(tmp, filePath);
-}
 
 function readPersistedState(statePath) {
   if (!existsSync(statePath)) return {};
@@ -50,7 +43,7 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
     for (const [id, entry] of plugins.entries()) {
       out[id] = { enabled: entry.enabled };
     }
-    writeAtomic(statePath, JSON.stringify(out, null, 2));
+    writeFileAtomicUtf8(statePath, JSON.stringify(out, null, 2));
   }
 
   function register(plugin) {
@@ -93,6 +86,7 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
       uiSlots: Array.isArray(plugin.uiSlots) ? plugin.uiSlots.map(String) : [],
       enabled,
       active: false,
+      epoch: 0,
       plugin,
     };
     plugins.set(id, entry);
@@ -133,7 +127,7 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
     return entry.plugin.service ?? null;
   }
 
-  function setEnabled(id, enabled) {
+  function applyEnabled(id, enabled) {
     if (typeof enabled !== 'boolean') {
       throw new TypeError('setEnabled requires a boolean enabled flag');
     }
@@ -142,6 +136,7 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
       const prevEnabled = entry.enabled;
       const prevActive = entry.active;
       entry.enabled = enabled;
+      entry.epoch += 1;
       try {
         if (activated) {
           if (enabled && !entry.active) {
@@ -154,18 +149,38 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
         }
         saveState();
       } catch (err) {
+        let restoredActive = prevActive;
         if (activated && enabled && !prevActive && entry.active && typeof entry.plugin.onDisable === 'function') {
-          try { entry.plugin.onDisable(); } catch (rollbackErr) { console.error(`[plugin-kernel] rollback onDisable failed for ${entry.id}:`, rollbackErr); }
+          try {
+            entry.plugin.onDisable();
+            restoredActive = false;
+          } catch (rollbackErr) {
+            console.error(`[plugin-kernel] rollback onDisable failed for ${entry.id}:`, rollbackErr);
+            restoredActive = true;
+          }
+        } else if (activated && !enabled && prevActive && !entry.active && typeof entry.plugin.onEnable === 'function') {
+          try {
+            entry.plugin.onEnable();
+            restoredActive = true;
+          } catch (rollbackErr) {
+            console.error(`[plugin-kernel] rollback onEnable failed for ${entry.id}:`, rollbackErr);
+            restoredActive = false;
+          }
         }
         entry.enabled = prevEnabled;
-        entry.active = prevActive;
+        entry.active = restoredActive;
+        entry.epoch += 1;
         throw err;
       }
       if (typeof onChange === 'function') {
         onChange({ id: entry.id, enabled: entry.enabled, capabilities: capabilities() });
       }
     }
-    return describeEntrySync(entry);
+    return entry;
+  }
+
+  function setEnabled(id, enabled) {
+    return describeEntrySync(applyEnabled(id, enabled));
   }
 
   function reload() {
@@ -175,6 +190,7 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
       const nextEnabled = saved ? saved.enabled : (entry.plugin.defaultEnabled !== undefined ? entry.plugin.defaultEnabled : true);
       if (entry.enabled !== nextEnabled) {
         entry.enabled = nextEnabled;
+        entry.epoch += 1;
         if (activated) {
           if (nextEnabled && !entry.active) {
             if (typeof entry.plugin.onEnable === 'function') entry.plugin.onEnable();
@@ -256,7 +272,9 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
         return true;
       }
       if (typeof entry.plugin.handleRoute === 'function') {
-        const handled = await entry.plugin.handleRoute(req, res, ctx);
+        const reqEpoch = entry.epoch;
+        const isPluginActive = () => entry.enabled && entry.epoch === reqEpoch;
+        const handled = await entry.plugin.handleRoute(req, res, { ...ctx, isPluginActive });
         if (handled) return true;
       }
     }
@@ -291,7 +309,7 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
         sendJson(res, 400, { ok: false, error: 'invalid_plugin_toggle', msg: '无效的插件 ID 或开关状态' }, headers);
         return true;
       }
-      setEnabled(id, body.enabled);
+      applyEnabled(id, body.enabled);
       const items = await listAsync();
       const updated = items.find((p) => p.id === id) || null;
       sendJson(res, 200, {

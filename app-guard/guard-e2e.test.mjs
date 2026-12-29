@@ -121,6 +121,8 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
       ['POST', '/api/camera/pulse', JSON.stringify({ enabled: true, present: true })],
       ['GET', '/api/ai/cloud-chat', undefined],
       ['GET', '/api/ai/cli-agents', undefined],
+      ['POST', '/api/page/model/test', JSON.stringify({})],
+      ['POST', '/api/system/brain/test', JSON.stringify({})],
     ]) {
       const r = await fetch(`${base}${endpoint}`, {
         method,
@@ -266,6 +268,25 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
       body: JSON.stringify({ ids: [createdQ.item.id] }),
     });
     assert.equal(lock2.status, 400);
+
+    // 6) Short rest does not inflate emergency releaseCount, and /api/ledger/pause/end resumes billing early
+    const restRes = await fetch(`${base}/api/ledger/emergency`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ kind: 'short_rest', minutes: 5, reason: '短时无计费休整' }),
+    });
+    assert.equal(restRes.status, 200);
+    const restJson = await restRes.json();
+    assert.equal(restJson.kind, 'short_rest');
+    assert.equal(restJson.quota.paused, true);
+
+    const endPauseRes = await fetch(`${base}/api/ledger/pause/end`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: '{}',
+    });
+    assert.equal(endPauseRes.status, 200);
+    assert.equal((await endPauseRes.json()).quota.paused, false);
   } finally {
     const exited = new Promise((resolve) => {
       if (proc.exitCode !== null || proc.killed) return resolve();

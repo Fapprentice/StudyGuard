@@ -1,3 +1,25 @@
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+let atomicSeq = 0;
+
+export function writeFileAtomicUtf8(filePath, content) {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  atomicSeq += 1;
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${atomicSeq}.tmp`;
+  writeFileSync(tmp, content, 'utf8');
+  renameSync(tmp, filePath);
+}
+
+export function isAllowedLoopbackHost(rawHost, port) {
+  const host = String(rawHost || '').trim().toLowerCase();
+  if (!host) return false;
+  if (host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`) {
+    return true;
+  }
+  return Number(port) === 80 && (host === '127.0.0.1' || host === 'localhost' || host === '[::1]');
+}
+
 export function sendJson(res, status, obj, cors = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
   res.end(JSON.stringify(obj));

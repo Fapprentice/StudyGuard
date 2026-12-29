@@ -812,7 +812,7 @@
         ledger.close();
         const r = await api('/api/ledger/emergency', {
           method: 'POST',
-          body: JSON.stringify({ minutes, reason: '短时无计费休整' }),
+          body: JSON.stringify({ kind: 'short_rest', minutes, reason: '短时无计费休整' }),
         });
         if (!r || !r.ok) {
           showToast(r?.msg || r?.error || '开启休整失败');
@@ -2580,13 +2580,19 @@
     };
 
     window.togglePauseQuota = async () => {
-      const paused = STATE && STATE.quota && STATE.quota.paused;
-      const r = await api('/api/action', { method: 'POST', body: JSON.stringify(paused ? { type: 'resume' } : { type: 'pause', minutes: 30 }) });
-      if (!r || !r.ok) {
-        showToast(r?.msg || r?.error || '手动暂停已锁定，请使用「应急放行」或「费曼换娱乐」');
+      const paused = Boolean(STATE && STATE.quota && STATE.quota.paused);
+      if (paused) {
+        const r = await api('/api/ledger/pause/end', { method: 'POST', body: '{}' });
+        if (!r || !r.ok) {
+          showToast(r?.msg || r?.error || '恢复计费失败');
+          return;
+        }
+        showToast('已提前结束休整/放行，恢复正常计费');
+        await refresh();
         return;
       }
-      await refresh();
+      showToast('如需短时无计费休整或应急放行，请在时间钱包中选择');
+      await window.openLedgerModal();
     };
     document.getElementById('pauseBtn').onclick = window.togglePauseQuota;
     document.getElementById('emergencyBtn').onclick = async () => {

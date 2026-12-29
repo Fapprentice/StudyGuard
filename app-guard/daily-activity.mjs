@@ -34,6 +34,9 @@ export function validInterval(start, end, now) {
 }
 
 export function createDailyActivity(store) {
+  if (!store || typeof store.getJson !== 'function' || typeof store.setJson !== 'function' || typeof store.transaction !== 'function') {
+    throw new TypeError('createDailyActivity requires a store with getJson, setJson, and transaction');
+  }
   function update(day, change) {
     const key = 'activity:' + day;
     const stored = store.getJson(key);

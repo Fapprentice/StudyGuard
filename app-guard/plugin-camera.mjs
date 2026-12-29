@@ -66,24 +66,63 @@ export function createCameraPlugin({ sensorBus, emitSystemPulse }) {
       return url === '/api/camera/pulse' && method === 'POST';
     },
 
-    async handleRoute(req, res, { port, cors, originOk, readBody }) {
+    async handleRoute(req, res, { port, cors, originOk, readBody, isPluginActive = null }) {
       if (!originOk(req, port)) {
         sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
         return true;
       }
       const body = await readBody(req);
+      if (typeof isPluginActive === 'function' && !isPluginActive()) {
+        sendJson(res, 503, {
+          ok: false,
+          error: 'plugin_disabled',
+          pluginId: 'vision-camera',
+          msg: '能力插件「摄像头视觉感知」当前已关闭，请在插件管理中启用。',
+        }, cors);
+        return true;
+      }
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         sendJson(res, 400, { ok: false, error: 'invalid_payload', msg: '请求体必须是 JSON 对象' }, cors);
         return true;
       }
-      const active = body.enabled !== false;
-      const rawLuma = body.ambientLuma === undefined || body.ambientLuma === null ? 120 : Number(body.ambientLuma);
-      const rawAway = body.awaySec === undefined || body.awaySec === null ? 0 : Number(body.awaySec);
+      if (body.enabled !== undefined && typeof body.enabled !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: 'invalid_payload', msg: 'enabled 必须是布尔值' }, cors);
+        return true;
+      }
+      if (body.present !== undefined && typeof body.present !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: 'invalid_payload', msg: 'present 必须是布尔值' }, cors);
+        return true;
+      }
+      const active = body.enabled === undefined ? true : body.enabled;
+      let awaySec = 0;
+      if (body.awaySec !== undefined && body.awaySec !== null) {
+        if (typeof body.awaySec !== 'number' || !Number.isFinite(body.awaySec) || body.awaySec < 0) {
+          sendJson(res, 400, { ok: false, error: 'invalid_payload', msg: 'awaySec 必须是非负有限数值' }, cors);
+          return true;
+        }
+        awaySec = Math.round(body.awaySec);
+      }
+      let ambientLuma = 120;
+      if (body.ambientLuma !== undefined && body.ambientLuma !== null) {
+        if (typeof body.ambientLuma !== 'number' || !Number.isFinite(body.ambientLuma) || body.ambientLuma < 0 || body.ambientLuma > 255) {
+          sendJson(res, 400, { ok: false, error: 'invalid_payload', msg: 'ambientLuma 必须是 0~255 之间的有限数值' }, cors);
+          return true;
+        }
+        ambientLuma = Math.round(body.ambientLuma);
+      }
+      let postureHint = 'normal';
+      if (body.postureHint !== undefined && body.postureHint !== null) {
+        if (!['normal', 'too_close', 'dark_room'].includes(body.postureHint)) {
+          sendJson(res, 400, { ok: false, error: 'invalid_payload', msg: 'postureHint 仅允许 normal / too_close / dark_room' }, cors);
+          return true;
+        }
+        postureHint = body.postureHint;
+      }
       cameraState.enabled = active;
-      cameraState.present = Boolean(body.present);
-      cameraState.awaySec = Number.isFinite(rawAway) ? Math.max(0, Math.round(rawAway)) : 0;
-      cameraState.ambientLuma = Number.isFinite(rawLuma) ? Math.max(0, Math.min(255, Math.round(rawLuma))) : 120;
-      cameraState.postureHint = ['normal', 'too_close', 'dark_room'].includes(body.postureHint) ? body.postureHint : 'normal';
+      cameraState.present = active ? Boolean(body.present) : false;
+      cameraState.awaySec = awaySec;
+      cameraState.ambientLuma = ambientLuma;
+      cameraState.postureHint = postureHint;
       cameraState.updatedAt = Date.now();
 
       if (!active) {

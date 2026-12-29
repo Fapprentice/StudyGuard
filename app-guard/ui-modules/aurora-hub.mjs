@@ -1,26 +1,4 @@
-// Pure Aurora native dialogs: AI Hub (Local AI / Cloud AI / CLI Agents / Backup) & Feynman Unlock
-
-async function apiJson(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-    ...opts,
-  });
-  const text = await res.text();
-  let data = null;
-  if (text) {
-    try { data = JSON.parse(text); } catch { data = null; }
-  }
-  if (!res.ok) {
-    return (data && typeof data === 'object' && data.ok === false)
-      ? data
-      : { ok: false, error: (data && (data.error || data.msg)) || `HTTP ${res.status}` };
-  }
-  return data && typeof data === 'object' ? data : { ok: true };
-}
-
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
+// Pure Aurora native dialogs: AI Hub (Local AI / Cloud AI / CLI Agents / Backup / Plugins) & Feynman Unlock
 
 function toast(msg, ms = 2200) {
   if (typeof window.showToast === 'function') window.showToast(msg, ms);
@@ -39,12 +17,14 @@ function downloadJson(filename, obj) {
 }
 
 function initAuroraHub() {
+  const core = window.__sgCore;
   const hubDlg = document.getElementById('aiHubDlg');
   const hubBody = document.getElementById('aiHubBody');
   const hubTabs = document.getElementById('aiHubTabs');
   const feynmanDlg = document.getElementById('feynmanUnlockDlg');
   const feynmanBody = document.getElementById('feynmanUnlockBody');
-  if (!hubDlg || !hubBody || !hubTabs) return;
+  if (!core || !hubDlg || !hubBody || !hubTabs) return;
+  const { api: apiJson, esc } = core;
 
   let activeTab = 'localai';
 
@@ -70,7 +50,7 @@ function initAuroraHub() {
     const cfg = rt.config || {};
     const running = Boolean(rt.reachable || rt.running);
     const modelLabel = rt.activeModel || rt.configuredModel || '未配置模型';
-    const baseUrl = rt.baseUrl || '';
+    const baseUrl = rt.endpoint || rt.baseUrl || '';
     const argsStr = Array.isArray(cfg.args) ? cfg.args.join(' ') : '';
     hubBody.innerHTML = `
       <div class="aurora-hub-card">
@@ -193,6 +173,7 @@ function initAuroraHub() {
           <label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" id="hubScopeTasks" style="width:auto;" ${scopes.has('tasks') ? 'checked' : ''} /> 允许携带主线与额度状态</label>
           <label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" id="hubScopeNotes" style="width:auto;" ${scopes.has('notes') ? 'checked' : ''} /> 允许携带相关笔记摘录</label>
           <label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" id="hubScopeMemory" style="width:auto;" ${scopes.has('memory') ? 'checked' : ''} /> 允许携带长期记忆与上下文</label>
+          <label style="display:flex;align-items:center;gap:5px;margin:0;"><input type="checkbox" id="hubScopeModules" style="width:auto;" ${scopes.has('modules') ? 'checked' : ''} /> 允许模块（周报/拆解/费曼）协同调用</label>
         </div>
         <div class="aurora-hub-actions">
           <button type="button" class="primary" id="hubCloudSave">保存设置</button>
@@ -216,6 +197,12 @@ function initAuroraHub() {
       if (document.getElementById('hubScopeTasks').checked) nextScopes.push('tasks');
       if (document.getElementById('hubScopeNotes').checked) nextScopes.push('notes');
       if (document.getElementById('hubScopeMemory').checked) nextScopes.push('memory');
+      if (document.getElementById('hubScopeModules').checked) nextScopes.push('modules');
+      for (const extraScope of scopes) {
+        if (!['tasks', 'notes', 'memory', 'modules'].includes(extraScope) && !nextScopes.includes(extraScope)) {
+          nextScopes.push(extraScope);
+        }
+      }
       const dailyLimit = Math.max(0, Math.min(10000, Math.round(Number(document.getElementById('hubCloudDailyLimit').value) || 0)));
       return {
         action,
@@ -232,14 +219,22 @@ function initAuroraHub() {
     document.getElementById('hubCloudSave').onclick = async () => {
       const desiredMode = document.getElementById('hubCloudMode').value;
       let r = await apiJson('/api/ai/cloud-chat', { method: 'POST', body: JSON.stringify(collectCloud('save')) });
+      let modeErr = '';
       if (r && r.ok !== false && r.enabled && desiredMode && desiredMode !== r.mode) {
         const mr = await apiJson('/api/ai/cloud-chat', {
           method: 'POST',
           body: JSON.stringify({ action: 'mode', mode: desiredMode, revision: r.revision }),
         });
         if (mr && mr.ok !== false) r = mr;
+        else modeErr = (mr && (mr.error || mr.msg)) || '模式切换失败';
       }
-      toast(r.ok === false ? (r.error || '保存失败') : '云端 AI 设置已保存');
+      if (r.ok === false) {
+        toast(r.error || '保存失败');
+      } else if (modeErr) {
+        toast(`配置已保存，但副脑模式切换失败：${modeErr}`);
+      } else {
+        toast('云端 AI 设置已保存');
+      }
       if (r && r.ok !== false) window.dispatchEvent(new CustomEvent('sg:cloud-change', { detail: r }));
       window.refreshCloudBadge?.();
       await renderCloudTab();

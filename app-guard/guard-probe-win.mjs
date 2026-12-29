@@ -16,12 +16,12 @@ export function createWinProbe({ probePath, lockwinPath, log }) {
   }
 
   function listProcs() {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       execFile('tasklist', ['/FO', 'CSV', '/NH'], { maxBuffer: 32 * 1024 * 1024, windowsHide: true },
         (err, stdout) => {
           if (err) {
             log('PROBE-TASKLIST-ERR', '', (err && err.message) || String(err));
-            return resolve([]);
+            return reject(err);
           }
           const out = [];
           const re = /^"([^"]+)","(\d+)"/gm;
@@ -49,8 +49,16 @@ export function createWinProbe({ probePath, lockwinPath, log }) {
   const probeQueue = [];
   let probeActive = null;
 
-  let exitBound = true;
-  function disposeProbeWorker() {
+  let exitBound = false;
+  function ensureExitHook() {
+    if (!exitBound) {
+      exitBound = true;
+      process.once('exit', disposeProbeWorker);
+    }
+  }
+
+  function disposeProbeWorker(target = null) {
+    if (target && probeWorker !== target) return;
     if (exitBound) {
       exitBound = false;
       process.off('exit', disposeProbeWorker);
@@ -71,19 +79,20 @@ export function createWinProbe({ probePath, lockwinPath, log }) {
     }
   }
 
-  process.once('exit', disposeProbeWorker);
-
   function flushProbeQueue() {
     if (probeActive || !probeQueue.length) return;
     if (!probeWorker || probeWorker.exitCode !== null || probeWorker.killed) {
-      probeWorker = spawn(
+      const child = spawn(
         'powershell.exe',
         ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', probePath, '-Loop'],
         { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] },
       );
-      probeWorker.unref();
-      probeWorker.stdout.setEncoding('utf8');
-      probeWorker.stdout.on('data', (chunk) => {
+      probeWorker = child;
+      ensureExitHook();
+      child.unref();
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        if (probeWorker !== child) return;
         probeBuf += chunk;
         let idx;
         while ((idx = probeBuf.indexOf('\n')) >= 0) {
@@ -104,34 +113,38 @@ export function createWinProbe({ probePath, lockwinPath, log }) {
           flushProbeQueue();
         }
       });
-      probeWorker.on('error', (err) => {
+      child.on('error', (err) => {
+        if (probeWorker !== child) return;
         log('PROBE-WORKER', '', (err && err.message) || String(err));
-        disposeProbeWorker();
+        disposeProbeWorker(child);
       });
-      probeWorker.on('exit', () => {
-        if (probeWorker) disposeProbeWorker();
+      child.on('exit', () => {
+        if (probeWorker !== child) return;
+        disposeProbeWorker(child);
       });
     }
+    const activeChild = probeWorker;
     const next = probeQueue.shift();
     probeActive = next;
     next.timer = setTimeout(() => {
+      if (probeWorker !== activeChild) return;
       log('PROBE-TIMEOUT', next.what, 'persistent worker timed out');
-      disposeProbeWorker();
+      disposeProbeWorker(activeChild);
     }, 15000);
     try {
-      probeWorker.stdin.write(`${next.what}\n`);
+      activeChild.stdin.write(`${next.what}\n`);
     } catch (err) {
       log('PROBE-WRITE', '', (err && err.message) || String(err));
-      disposeProbeWorker();
+      disposeProbeWorker(activeChild);
     }
   }
 
   function runProbe(what) {
+    if (!existsSync(probePath)) {
+      log('PROBE-MISSING', String(what || ''), `probe script not found: ${probePath}`);
+      return Promise.reject(new Error(`probe script not found: ${probePath}`));
+    }
     return new Promise((resolve) => {
-      if (!existsSync(probePath)) {
-        log('PROBE-MISSING', String(what || ''), `probe script not found: ${probePath}`);
-        return resolve(null);
-      }
       probeQueue.push({ what, resolve, timer: null });
       flushProbeQueue();
     });
@@ -175,7 +188,6 @@ export function createWinProbe({ probePath, lockwinPath, log }) {
 
   return {
     listProcs,
-    killProc,
     killAll,
     runProbe,
     disposeProbeWorker,

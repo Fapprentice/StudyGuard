@@ -1,12 +1,7 @@
 // 能力插件：多引擎 AI 与本地模型中枢（ai-engine）
 // 托管 /api/ai/cloud-chat、/api/ai/cli-agents 及 /api/ai/* 门控；关闭插件时停止托管/本机模型进程。
 
-import { sendJson } from './http-utils.mjs';
-
-function isAllowedLoopbackHost(rawHost, port) {
-  const host = String(rawHost || '').trim().toLowerCase();
-  return host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`;
-}
+import { isAllowedLoopbackHost, sendJson } from './http-utils.mjs';
 
 export function createAiHubPlugin({
   localAiRuntime,
@@ -80,7 +75,13 @@ export function createAiHubPlugin({
     },
 
     async handleRoute(req, res, ctx) {
-      const { url, port, cors, isLoopback, originOk, readBody } = ctx;
+      const { url, port, cors, isLoopback, originOk, readBody, isPluginActive = null } = ctx;
+      const sendDisabled = (headers) => sendJson(res, 503, {
+        ok: false,
+        error: 'plugin_disabled',
+        pluginId: 'ai-engine',
+        msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。',
+      }, headers);
       if (url === '/api/ai/cloud-chat') {
         const headers = { ...cors, 'Cache-Control': 'no-store' };
         if (!isLoopback || !originOk(req, port) || !isAllowedLoopbackHost(req.headers && req.headers.host, port)) {
@@ -96,7 +97,12 @@ export function createAiHubPlugin({
             sendJson(res, 403, { ok: false, error: '请从本机设置面板操作' }, headers);
             return true;
           }
-          const result = await cloudChat.run(await readBody(req, 96000));
+          const body = await readBody(req, 96000);
+          if (typeof isPluginActive === 'function' && !isPluginActive()) {
+            sendDisabled(headers);
+            return true;
+          }
+          const result = await cloudChat.run(body);
           sendJson(res, 200, result, headers);
           return true;
         } catch (err) {
@@ -124,7 +130,12 @@ export function createAiHubPlugin({
             sendJson(res, 403, { ok: false, error: '请从本机设置面板操作' }, headers);
             return true;
           }
-          const result = await cliAgents.run(await readBody(req, 64000));
+          const body = await readBody(req, 64000);
+          if (typeof isPluginActive === 'function' && !isPluginActive()) {
+            sendDisabled(headers);
+            return true;
+          }
+          const result = await cliAgents.run(body);
           sendJson(res, 200, result, headers);
           return true;
         } catch (err) {

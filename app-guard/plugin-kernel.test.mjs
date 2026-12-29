@@ -23,6 +23,7 @@ import { handleSystemRoutes, buildModuleHealthList } from './routes-system.mjs';
 import { handleGrowthRoutes } from './routes-growth.mjs';
 import { handleCopilotRoutes } from './routes-copilot.mjs';
 import { gradeFeynmanOffline } from './causal-insights.mjs';
+import { isAllowedLoopbackHost } from './http-utils.mjs';
 
 function mockRes() {
   const out = { status: 0, headers: {}, body: '' };
@@ -754,6 +755,262 @@ test('disabled plugins: system, growth, and copilot routes degrade cleanly witho
     });
     assert.equal(rFeynmanVerify.out.status, 200);
     assert.equal(JSON.parse(rFeynmanVerify.out.body).offline, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('review regressions: symmetric rollback, camera TOCTOU/validation, page-engine decryption, agent-jobs throw, dev-auth lockout, legacy box/config, probe reject', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-review-regressions-'));
+  try {
+    // 1) Symmetric rollback on saveState() failure when disabling an active plugin
+    const roDir = path.join(dir, 'ro-kernel');
+    mkdirSync(roDir, { recursive: true });
+    let enCount = 0;
+    let disCount = 0;
+    const kRoll = createPluginKernel({ dataDir: roDir });
+    kRoll.register({
+      id: 'sym-test',
+      name: '对称回滚测试',
+      category: 'sensor',
+      onEnable() { enCount += 1; },
+      onDisable() { disCount += 1; },
+    });
+    assert.equal(enCount, 1);
+    // Replace plugins.json with a directory so renameSync fails atomically
+    mkdirSync(path.join(roDir, 'plugins.json'), { recursive: true });
+    assert.throws(() => kRoll.setEnabled('sym-test', false));
+    assert.equal(disCount, 1);
+    assert.equal(enCount, 2, 'disable rollback must invoke onEnable() symmetrically');
+    assert.equal(kRoll.isEnabled('sym-test'), true);
+    kRoll.dispose();
+
+    // 2) Camera TOCTOU mid-flight disable race + strict payload validation
+    const camDir = path.join(dir, 'cam');
+    mkdirSync(camDir, { recursive: true });
+    const bus = createSensorBus({ dataDir: camDir });
+    const kCam = createPluginKernel({ dataDir: camDir });
+    const camPlugin = createCameraPlugin({ sensorBus: bus, emitSystemPulse: () => {} });
+    kCam.register(camPlugin);
+
+    // Reject string "false", negative awaySec, out-of-range ambientLuma, invalid postureHint
+    for (const badBody of [
+      { enabled: 'false', present: true },
+      { enabled: true, present: 'yes' },
+      { enabled: true, present: true, awaySec: -1 },
+      { enabled: true, present: true, ambientLuma: 300 },
+      { enabled: true, present: true, postureHint: 'slouching' },
+    ]) {
+      const rBad = mockRes();
+      await kCam.route({ method: 'POST' }, rBad, {
+        url: '/api/camera/pulse',
+        port: 39100,
+        cors: {},
+        originOk: () => true,
+        readBody: async () => badBody,
+      });
+      assert.equal(rBad.out.status, 400);
+    }
+
+    // Mid-flight disable while readBody is pending returns 503 and does NOT re-register pc-camera
+    let releaseBody;
+    const rRace = mockRes();
+    const racePromise = kCam.route({ method: 'POST' }, rRace, {
+      url: '/api/camera/pulse',
+      port: 39100,
+      cors: {},
+      originOk: () => true,
+      readBody: () => new Promise((resolve) => { releaseBody = resolve; }),
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    kCam.setEnabled('vision-camera', false);
+    releaseBody({ enabled: true, present: true, ambientLuma: 100, awaySec: 0 });
+    await racePromise;
+    assert.equal(rRace.out.status, 503);
+    assert.equal(JSON.parse(rRace.out.body).error, 'plugin_disabled');
+    assert.equal(bus.listDevices().devices.some((d) => d.deviceId === 'pc-camera'), false);
+    kCam.dispose();
+
+    // 3) guard-page-engine setPageModel decrypts disk secrets, rejects corrupt config, and blocks testPageModel when AI disabled
+    const peDir = path.join(dir, 'page-engine');
+    mkdirSync(peDir, { recursive: true });
+    const peCfgPath = path.join(peDir, 'config.json');
+    const peStatePath = path.join(peDir, 'pagestate.json');
+    writeFileSync(peCfgPath, JSON.stringify({
+      brain: { apiKey: 'enc:v1:brain_cipher' },
+      page: { t2: { provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', apiKey: 'enc:v1:t2_cipher' } },
+    }, null, 2), 'utf8');
+    let memCfg = null;
+    let memPage = { enabled: true, t2: {} };
+    let aiEnabled = false;
+    const pe = createPageEngine({
+      pageStatePath: peStatePath,
+      cfgPath: peCfgPath,
+      getPageCfg: () => memPage,
+      setPageCfg: (next) => { memPage = next; },
+      getChargeCfg: () => ({ default: 1 }),
+      setChargeCfg: () => {},
+      mergeCharge: (c) => c || {},
+      setCfg: (next) => { memCfg = next; },
+      onCfgSaved: () => {},
+      unprotectCfgSecrets: (obj) => {
+        if (obj.brain?.apiKey === 'enc:v1:brain_cipher') obj.brain.apiKey = 'plain-brain-key';
+        if (obj.page?.t2?.apiKey === 'enc:v1:t2_cipher') obj.page.t2.apiKey = 'plain-t2-key';
+      },
+      isAiEnabled: () => aiEnabled,
+      norm: (s) => String(s || '').toLowerCase(),
+      readJson: (p, _d, strict) => {
+        const raw = readFileSync(p, 'utf8');
+        if (strict) return JSON.parse(raw);
+        return JSON.parse(raw);
+      },
+      writeFileAtomic: (p, data) => writeFileSync(p, data, 'utf8'),
+      getValidTime: () => ({ summary: () => ({ validSec: 0 }) }),
+      getGrowth: () => ({ autoForgeDistractionProtocol: () => null }),
+      emitSystemPulse: () => {},
+      log: () => {},
+    });
+    const saveRes = pe.setPageModel({ model: 'gpt-4.1-mini' });
+    assert.equal(saveRes.ok, true);
+    assert.equal(memCfg.brain.apiKey, 'plain-brain-key');
+    assert.equal(memPage.t2.apiKey, 'plain-t2-key');
+    const testBlocked = await pe.testPageModel({});
+    assert.equal(testBlocked.ok, false);
+    assert.equal(testBlocked.error, 'plugin_disabled');
+    // Corrupt config must not be overwritten
+    writeFileSync(peCfgPath, '{corrupt', 'utf8');
+    const badCfgRes = pe.setPageModel({ model: 'gpt-4.1' });
+    assert.equal(badCfgRes.ok, false);
+    assert.equal(readFileSync(peCfgPath, 'utf8'), '{corrupt');
+
+    // 4) guard-agent-jobs throws on write failure (never returns fake ok)
+    const jobs = createAgentJobQueue({
+      dataDir: dir,
+      readJson: () => ({}),
+      writeFileAtomic: () => { throw new Error('disk full'); },
+      todayStr: () => '2026-12-29',
+      dateOffset: () => '2026-12-30',
+      getTaskCfg: () => ({}),
+      getTaskDefault: () => ({}),
+      readDailyPlan: () => ({}),
+      writeDailyPlan: () => {},
+      expireDailyRandomTask: () => {},
+      normalizedTaskText: (s) => s,
+      readTasks: () => ({ date: '2026-12-29', items: [] }),
+      hasLegacyTaskPlan: () => false,
+      dailyTaskForRole: () => null,
+      dailyPlanStatus: () => 'idle',
+      publishDailyTasks: () => ({ ok: true }),
+      sysLoad: () => ({ inbox: [] }),
+      sysSave: () => {},
+      pushMsg: () => {},
+      log: () => {},
+    });
+    assert.throws(() => jobs.submitJob('classify', { key: 'k1', prompt: 'p' }), /disk full/);
+
+    // 5) guard-dev-auth rejects corrupt PBKDF2 iterations & enforces lockout after 5 failures
+    assert.equal(verifyPasswordHash('secret123', 'pbkdf2$bad$salt$deadbeef'), false);
+    assert.equal(verifyPasswordHash('secret123', 'pbkdf2$999$salt$deadbeef'), false);
+    const devCfgPath = path.join(dir, 'dev-cfg.json');
+    const devCfg = { passwordHash: hashPasswordSalted('correct-pass') };
+    writeFileSync(devCfgPath, JSON.stringify(devCfg), 'utf8');
+    const devAuth = createDevAuth({
+      getCfg: () => devCfg,
+      cfgPath: devCfgPath,
+      dataDir: dir,
+      taskPlanPath: path.join(dir, 'task-plan.json'),
+      quota2: { summary: () => ({ remainMin: 60 }), resetPool: () => ({ remainMin: 100 }), startPause: () => {}, endPause: () => {} },
+      writeFileAtomic: (p, data) => writeFileSync(p, data, 'utf8'),
+      onCfgSaved: () => {},
+      readState: () => ({ usedSec: 0 }),
+      writeState: () => {},
+      writeTasks: () => {},
+      resetSys: () => {},
+      todayStr: () => '2026-12-29',
+      quotaAudit: () => {},
+      log: () => {},
+    });
+    for (let i = 0; i < 5; i++) assert.equal(devAuth.unlockDeveloper({ password: 'wrong' }).ok, false);
+    const locked = devAuth.unlockDeveloper({ password: 'correct-pass' });
+    assert.equal(locked.ok, false);
+    assert.match(locked.msg, /次数过多/);
+
+    // 6) guard-legacy-system setSysConfig rejects invalid numeric inputs (no silent clamp)
+    const legCfgPath = path.join(dir, 'leg-cfg.json');
+    const legCfg = { system: {} };
+    let boxEarned = 0;
+    const legacy = createLegacySystem({
+      sysLoad: () => ({ inbox: [], counters: {}, items: {} }),
+      sysSave: () => {},
+      getCfg: () => legCfg,
+      cfgPath: legCfgPath,
+      onCfgSaved: () => {},
+      getSys: () => ({ loot: [{ key: 'min12', w: 100, kind: 'minute', value: 12, name: '幸运时间' }] }),
+      setSys: () => {},
+      mergeSys: (x) => x,
+      getCharge: () => ({}),
+      getPage: () => ({}),
+      quota2: { summary: () => ({}), addEarned: (m) => { boxEarned += m; return m; } },
+      writeFileAtomic: (p, data) => writeFileSync(p, data, 'utf8'),
+      todayStr: () => '2026-12-29',
+      readState: () => ({}),
+      writeState: () => {},
+      readStudy: () => ({}),
+      readTasks: () => ({ items: [] }),
+      exchangeRatioNow: () => ({ ratio: 2 }),
+      penaltyRatioNow: () => ({ active: false }),
+      quotaAudit: () => {},
+      isAiEnabled: () => false,
+      log: () => {},
+    });
+    const stMock = { taskMin: 0 };
+    const boxRes = legacy.sysOpenBox({ counters: {}, items: {}, inbox: [], seen: {}, seq: 0 }, stMock, 'test');
+    assert.equal(boxRes.kind, 'minute');
+    assert.equal(boxEarned, 12);
+    assert.throws(() => legacy.setSysConfig({ boxEvery: 'NaN' }), RangeError);
+    assert.throws(() => legacy.setSysConfig({ crit: { chance: 5 } }), RangeError);
+
+    // 7) guard-probe-win runProbe rejects when probePath does not exist
+    const probe = createWinProbe({ probePath: path.join(dir, 'missing-probe.ps1'), lockwinPath: 'lock.ps1', log: () => {} });
+    await assert.rejects(() => probe.runProbe('snap'), /probe script not found/);
+
+    // 8) createAutopilotLoop.start rejects invalid intervalMs (< 1000) & isAllowedLoopbackHost strictness
+    const noop = () => {};
+    const autoLoop = createAutopilotLoop({
+      dataDir: dir,
+      todayStr: () => '2026-12-29',
+      readPage: () => null,
+      decisionContext: () => ({}),
+      activeWatch: () => ({ status: () => ({}) }),
+      activeCameraState: () => ({}),
+      getAttentionCoherence: () => ({}),
+      settleValidStudy: noop,
+      emitSystemPulse: noop,
+      publishWatchQuota: noop,
+      quotaAudit: noop,
+      getLastIdleMs: () => 0,
+      getIntervalMs: () => 4000,
+      validTime: {},
+      growth: {},
+      quota2: {},
+      activity: {},
+      health: {},
+      sensorBus: {},
+      log: noop,
+    });
+    assert.throws(() => autoLoop.start(0), RangeError);
+    assert.throws(() => autoLoop.start(500), RangeError);
+    assert.equal(isAllowedLoopbackHost('127.0.0.1', 80), true);
+    assert.equal(isAllowedLoopbackHost('LOCALHOST:39100', 39100), true);
+    assert.equal(isAllowedLoopbackHost('[::1]:39100', 39100), true);
+    assert.equal(isAllowedLoopbackHost('127.0.0.1', 39100), false);
+    assert.equal(isAllowedLoopbackHost('evil.example:39100', 39100), false);
+
+    // 9) guard.mjs protectCfgJsonText must not silently fall back to plaintext on encryption error
+    const guardSrc = readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'guard.mjs'), 'utf8');
+    const protectBlock = guardSrc.match(/function protectCfgJsonText\(jsonText\)\s*\{[\s\S]*?\n\}/);
+    assert.ok(protectBlock, 'protectCfgJsonText definition must exist');
+    assert.equal(/catch\b/.test(protectBlock[0]), false, 'protectCfgJsonText must throw instead of falling back to plaintext');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

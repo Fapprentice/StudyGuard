@@ -53,21 +53,29 @@ export function createRelay({
   maxBody = 262144,
   rateLimitPerMin = 180,
   trustProxy = false,
+  trustProxyHeader = 'x-forwarded-for',
   authFailLimit = 15,
   log = () => {},
 }) {
+  const proxyHeader = String(trustProxyHeader || 'x-forwarded-for').trim().toLowerCase();
+  if (proxyHeader !== 'x-forwarded-for' && proxyHeader !== 'x-real-ip') {
+    throw new TypeError(`Invalid trustProxyHeader: ${trustProxyHeader}`);
+  }
   const rateBuckets = new Map();
   const authFailBuckets = new Map();
   const resolveClientIp = (req) => {
     if (trustProxy) {
-      const realIp = String(req.headers['x-real-ip'] || '').trim();
-      if (realIp) return realIp.slice(0, 64);
-      const xffParts = String(req.headers['x-forwarded-for'] || '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const xff = xffParts.at(-1) || '';
-      if (xff) return xff.slice(0, 64);
+      if (proxyHeader === 'x-real-ip') {
+        const realIp = String(req.headers['x-real-ip'] || '').trim();
+        if (realIp) return realIp.slice(0, 64);
+      } else {
+        const xffParts = String(req.headers['x-forwarded-for'] || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const xff = xffParts.at(-1) || '';
+        if (xff) return xff.slice(0, 64);
+      }
     }
     return String((req.socket && req.socket.remoteAddress) || 'unknown');
   };
@@ -540,6 +548,7 @@ export function relayFromEnv(env = process.env) {
     clockSkewSec,
     maxBody: Math.max(1024, Number(env.RELAY_MAX_BODY) || 262144),
     trustProxy: env.RELAY_TRUST_PROXY === '1' || env.RELAY_TRUST_PROXY === 'true',
+    trustProxyHeader: env.RELAY_TRUST_PROXY_HEADER || 'x-forwarded-for',
     log: (...a) => console.log(new Date().toISOString(), ...a),
   });
   return { server, db, port: Number(env.RELAY_PORT) || 8787, host: env.RELAY_HOST || '127.0.0.1', retentionDays, clockSkewSec };

@@ -2,16 +2,10 @@
 // 独立于守护核心业务，仅负责外部客户端配置文件备份写入与扩展目录同步。
 
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-
-function writeTextAtomic(filePath, content) {
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, content, 'utf8');
-  renameSync(tmp, filePath);
-}
+import { writeFileAtomicUtf8 as writeTextAtomic } from './http-utils.mjs';
 
 const MCP_NAME = 'study-guard';
 const DSH_MCP_BEGIN = '# === StudyGuard MCP BEGIN ===';
@@ -441,7 +435,6 @@ export function createExtMcpInstaller({ mcpPath, extSrc, dataDir, getAgent, log 
 
   return {
     extDir,
-    extSrc,
     mcpPath,
     copyToClip,
     mcpTargets,
@@ -450,7 +443,6 @@ export function createExtMcpInstaller({ mcpPath, extSrc, dataDir, getAgent, log 
     mcpDshBlock,
     mcpStatus,
     installMcp,
-    extBrowsers,
     extStatus,
     noteExtPing,
     ensureExtFiles,

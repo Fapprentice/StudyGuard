@@ -106,6 +106,27 @@ export function createAutopilotLoop(deps) {
     return { enabled, blockMin, validSec, progressPct, remainingMin, reviewAllowed };
   }
 
+  function pollGitCommit(dash, autopilotOn) {
+    const watchRepo = String((dash.profile && dash.profile.sensors && dash.profile.sensors.watchRepo) || '').trim();
+    const isSafeLocalRepo = watchRepo && !/^(\\\\|\/\/)/.test(watchRepo) && path.isAbsolute(watchRepo) && existsSync(watchRepo) && (() => { try { return statSync(watchRepo).isDirectory(); } catch { return false; } })();
+    if (!autopilotOn || !isSafeLocalRepo) return;
+    const synergyMult = (dash.activeBuffs && dash.activeBuffs.expMultiplier) || 1;
+    execFile('git', ['-C', watchRepo, 'log', '-1', '--format=%H%n%s'], { encoding: 'utf8', timeout: 2000, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) return;
+      const [hash, message] = String(stdout).trim().split(/\r?\n/);
+      if (!hash) return;
+      const gr = growth.settleGitCommit({ hash, message: message || '代码提交', synergyMult, remainMin: (quota2.summary() || {}).remainMin });
+      if (gr && gr.settled) {
+        if (gr.rewardMin > 0) {
+          const got = quota2.addEarned(gr.rewardMin, { eventId: gr.eventId, source: 'git_commit', meta: { hash } });
+          if (got > 0) quotaAudit('earn_quest', got, `Git 提交自动结算：${message || hash.slice(0, 7)}`, { eventId: gr.eventId });
+        }
+        publishWatchQuota();
+        emitSystemPulse('git_commit', `✦ 检测到真实代码提交「${String(message || '').slice(0, 26)}」· +${gr.rewardExp} EXP / +${gr.rewardMin} 分 / +${gr.rewardCoins || 0} 币`, { priority: 'high' });
+      }
+    });
+  }
+
   function tick() {
     try {
       const watchSvc = activeWatch();
@@ -196,25 +217,7 @@ export function createAutopilotLoop(deps) {
         }
       }
 
-      const watchRepo = String((dash.profile && dash.profile.sensors && dash.profile.sensors.watchRepo) || '').trim();
-      const isSafeLocalRepo = watchRepo && !/^(\\\\|\/\/)/.test(watchRepo) && path.isAbsolute(watchRepo) && existsSync(watchRepo) && (() => { try { return statSync(watchRepo).isDirectory(); } catch { return false; } })();
-      if (autopilotOn && isSafeLocalRepo) {
-        const synergyMult = (dash.activeBuffs && dash.activeBuffs.expMultiplier) || 1;
-        execFile('git', ['-C', watchRepo, 'log', '-1', '--format=%H%n%s'], { encoding: 'utf8', timeout: 2000, windowsHide: true }, (err, stdout) => {
-          if (err || !stdout) return;
-          const [hash, message] = String(stdout).trim().split(/\r?\n/);
-          if (!hash) return;
-          const gr = growth.settleGitCommit({ hash, message: message || '代码提交', synergyMult, remainMin: (quota2.summary() || {}).remainMin });
-          if (gr && gr.settled) {
-            if (gr.rewardMin > 0) {
-              const got = quota2.addEarned(gr.rewardMin, { eventId: gr.eventId, source: 'git_commit', meta: { hash } });
-              if (got > 0) quotaAudit('earn_quest', got, `Git 提交自动结算：${message || hash.slice(0, 7)}`, { eventId: gr.eventId });
-            }
-            publishWatchQuota();
-            emitSystemPulse('git_commit', `✦ 检测到真实代码提交「${String(message || '').slice(0, 26)}」· +${gr.rewardExp} EXP / +${gr.rewardMin} 分 / +${gr.rewardCoins || 0} 币`, { priority: 'high' });
-          }
-        });
-      }
+      pollGitCommit(dash, autopilotOn);
 
       if (autopilotOn) {
         const watchTimeFor = (key) => {

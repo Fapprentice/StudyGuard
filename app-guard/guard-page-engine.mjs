@@ -33,13 +33,16 @@ export function createPageEngine(deps) {
   }
   const requiredFns = [
     'getPageCfg', 'setPageCfg', 'getChargeCfg', 'setChargeCfg', 'mergeCharge',
-    'setCfg', 'onCfgSaved', 'norm', 'readJson', 'writeFileAtomic',
+    'setCfg', 'onCfgSaved', 'unprotectCfgSecrets', 'norm', 'readJson', 'writeFileAtomic',
     'getValidTime', 'getGrowth', 'emitSystemPulse', 'log',
   ];
   for (const name of requiredFns) {
     if (typeof deps[name] !== 'function') {
       throw new TypeError(`createPageEngine requires function dependency: ${name}`);
     }
+  }
+  if (deps.isAiEnabled !== undefined && typeof deps.isAiEnabled !== 'function') {
+    throw new TypeError('createPageEngine isAiEnabled must be a function');
   }
 
   const {
@@ -52,6 +55,8 @@ export function createPageEngine(deps) {
     mergeCharge,
     setCfg,
     onCfgSaved,
+    unprotectCfgSecrets,
+    isAiEnabled = () => true,
     norm,
     readJson,
     writeFileAtomic,
@@ -221,9 +226,12 @@ export function createPageEngine(deps) {
     if (pageCfg.enabled === false) {
       return { ok: true, tier: 'neutral', layer: 'OFF', reasons: ['页面分类已关闭'] };
     }
+    const effectivePageCfg = isAiEnabled()
+      ? pageCfg
+      : { ...pageCfg, t2: { ...(pageCfg.t2 || {}), enabled: false } };
     let r;
     try {
-      r = await classifyPage(body, pageCfg);
+      r = await classifyPage(body, effectivePageCfg);
     } catch (e) {
       r = { tier: 'neutral', score: 0, layer: 'ERR', reasons: ['判定出错：' + String(e.message || e)], host: '' };
     }
@@ -289,7 +297,20 @@ export function createPageEngine(deps) {
   }
 
   function setPageModel(body = {}) {
-    const raw = readJson(cfgPath, {});
+    let raw;
+    try {
+      raw = readJson(cfgPath, null, true);
+    } catch (e) {
+      return { ok: false, msg: '读取配置失败，拒绝覆盖原配置：' + String(e.message || e) };
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, msg: '配置文件结构无效，拒绝覆盖原配置' };
+    }
+    try {
+      unprotectCfgSecrets(raw);
+    } catch (e) {
+      return { ok: false, msg: '解密现有配置密钥失败：' + String(e.message || e) };
+    }
     raw.page = raw.page || {};
     const t2 = Object.assign({}, raw.page.t2 || {});
     const previousProvider = t2.provider;
@@ -315,11 +336,16 @@ export function createPageEngine(deps) {
     setPageCfg(nextPage);
     setChargeCfg(mergeCharge(raw.charge));
     log('PAGE-MODEL', String(t2.provider || ''), `${t2.model || '(预设默认)'}`);
-    if (nextPage.enabled !== false) warmupT2(nextPage).catch(() => {});
+    if (nextPage.enabled !== false && isAiEnabled()) {
+      warmupT2(nextPage).catch((err) => log('PAGE-WARMUP-WARN', '', (err && err.message) || String(err)));
+    }
     return { ok: true, msg: '已保存，下一次灰区页面就用新模型' };
   }
 
   async function testPageModel(body = {}) {
+    if (!isAiEnabled()) {
+      return { ok: false, error: 'plugin_disabled', err: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' };
+    }
     const pageCfg = getPageCfg();
     const patch = Object.assign({}, body.t2 || body || {});
     const savedBase = String((pageCfg.t2 || {}).baseUrl || '').replace(/\/+$/, '');
@@ -346,7 +372,6 @@ export function createPageEngine(deps) {
     recordAttentionTier,
     getAttentionCoherence,
     resetAttentionResidue,
-    readPageDb,
     readCurrentPages,
     readPage,
     appMultiplierOf,

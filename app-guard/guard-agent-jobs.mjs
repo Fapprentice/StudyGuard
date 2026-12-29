@@ -106,7 +106,7 @@ export function createAgentJobQueue(deps) {
   }
 
   function writeJobs(j) {
-    try { writeFileAtomic(JOB_PATH, JSON.stringify(j, null, 2)); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+    writeFileAtomic(JOB_PATH, JSON.stringify(j, null, 2));
   }
 
   function pruneJobs(j) {
@@ -156,7 +156,7 @@ export function createAgentJobQueue(deps) {
   }
 
   function writeAgentVerdict(d) {
-    try { writeFileAtomic(AGENT_VERDICT_PATH, JSON.stringify(d, null, 2)); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+    writeFileAtomic(AGENT_VERDICT_PATH, JSON.stringify(d, null, 2));
   }
 
   function answerJob(id, ans = {}) {
@@ -331,12 +331,9 @@ export function createAgentJobQueue(deps) {
     recordAgentPoll,
     readJobs,
     writeJobs,
-    pruneJobs,
     submitJob,
     pendingJobs,
     answerJob,
-    readAgentVerdict,
-    writeAgentVerdict,
     agentBridge,
   };
 }

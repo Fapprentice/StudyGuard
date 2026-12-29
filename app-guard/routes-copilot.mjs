@@ -1,6 +1,5 @@
 ﻿// StudyGuard 4.0 · 副脑对话、费曼追问与 SSE 实时脉冲路由（从 guard.mjs 拆出）
-import { writeFileSync } from 'node:fs';
-import { sendJson } from './http-utils.mjs';
+import { isAllowedLoopbackHost, sendJson, writeFileAtomicUtf8 } from './http-utils.mjs';
 import { BudgetExceededError, needsDepth, sensitive } from './ai-router.mjs';
 import {
   ACTION_PROMPT_GUIDE,
@@ -221,13 +220,8 @@ export async function handleCopilotRoutes(req, res, {
     }
 
     // 副脑高风险动作二次确认接口（仅接受本机页面显式确认，令牌一次性有效）
-  const isAllowedLocalHost = (rawHost) => {
-    const h = String(rawHost || '').trim().toLowerCase();
-    return h === `127.0.0.1:${port}` || h === `localhost:${port}` || h === `[::1]:${port}`;
-  };
-
     if (url === '/api/growth/copilot/confirm' && req.method === 'POST') {
-      if (!isLoopback || !originOk(req, port) || !req.headers.origin || !isAllowedLocalHost(req.headers.host) ||
+      if (!isLoopback || !originOk(req, port) || !req.headers.origin || !isAllowedLoopbackHost(req.headers.host, port) ||
           !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
         return sendJson(res, 403, { ok: false, error: '只接受本机副脑确认操作' }, cors);
       }
@@ -273,7 +267,7 @@ export async function handleCopilotRoutes(req, res, {
       let cloud;
       let agentState;
       if ('cloudRevision' in body) {
-        if (!isLoopback || !req.headers.origin || !isAllowedLocalHost(req.headers.host) ||
+        if (!isLoopback || !req.headers.origin || !isAllowedLoopbackHost(req.headers.host, port) ||
             !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) return sendJson(res,403,{ok:false,error:'请从本机副脑操作'},cors);
         if (!cloudChat || typeof cloudChat.status !== 'function') {
           return sendJson(res, 503, { ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }, cors);
@@ -283,7 +277,7 @@ export async function handleCopilotRoutes(req, res, {
           return sendJson(res,400,{ok:false,error:'请核对当前模式及问题长度（最多 16000 字）'},cors);
       }
       if ('agentRevision' in body) {
-        if (!isLoopback || !req.headers.origin || !isAllowedLocalHost(req.headers.host) ||
+        if (!isLoopback || !req.headers.origin || !isAllowedLoopbackHost(req.headers.host, port) ||
             !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) return sendJson(res,403,{ok:false,error:'请从本机副脑操作'},cors);
         if (!cliAgents || typeof cliAgents.status !== 'function') {
           return sendJson(res, 503, { ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }, cors);
@@ -624,19 +618,40 @@ export async function handleCopilotRoutes(req, res, {
     if (url === '/api/ledger/emergency' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
-      const minutes = Math.max(5, Math.min(30, Math.round(Number(body.minutes) || 15)));
-      const reason = String(body.reason || '应急事务处理').trim();
-      writeFileSync(UNLOCK_PATH, JSON.stringify({
+      const isShortRest = body && body.kind === 'short_rest';
+      const maxMin = isShortRest ? 10 : 30;
+      const defaultMin = isShortRest ? 5 : 15;
+      const minutes = Math.max(5, Math.min(maxMin, Math.round(Number(body && body.minutes) || defaultMin)));
+      const reason = String((body && body.reason) || (isShortRest ? '短时无计费休整' : '应急事务处理')).trim();
+      writeFileAtomicUtf8(UNLOCK_PATH, JSON.stringify({
         until: new Date(Date.now() + minutes * 60000).toISOString(),
         minutes,
         reason,
-        emergency: true,
+        emergency: !isShortRest,
+        shortRest: isShortRest,
         at: new Date().toISOString(),
       }, null, 2));
-      QUOTA2.startPause({ durationMin: minutes, scope: 'consume', reason: `emergency:${reason}` });
-      quotaAudit('emergency_pause', 0, `应急放行 ${minutes} 分钟：${reason}`, { minutes, reason });
-      log('EMERGENCY-EXIT', '', `${minutes} 分钟｜${reason}`);
-      return sendJson(res, 200, { ok: true, minutes, reason, quota: QUOTA2.summary() }, cors);
+      QUOTA2.startPause({ durationMin: minutes, scope: 'consume', reason: `${isShortRest ? 'short_rest' : 'emergency'}:${reason}` });
+      if (isShortRest) {
+        quotaAudit('short_rest_pause', 0, `短时休整 ${minutes} 分钟：${reason}`, { minutes, reason });
+        log('SHORT-REST', '', `${minutes} 分钟｜${reason}`);
+      } else {
+        quotaAudit('emergency_pause', 0, `应急放行 ${minutes} 分钟：${reason}`, { minutes, reason });
+        log('EMERGENCY-EXIT', '', `${minutes} 分钟｜${reason}`);
+      }
+      return sendJson(res, 200, { ok: true, kind: isShortRest ? 'short_rest' : 'emergency', minutes, reason, quota: QUOTA2.summary() }, cors);
+    }
+
+    if (url === '/api/ledger/pause/end' && req.method === 'POST') {
+      if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
+      writeFileAtomicUtf8(UNLOCK_PATH, JSON.stringify({
+        until: null,
+        at: new Date().toISOString(),
+      }, null, 2));
+      QUOTA2.endPause({ scope: 'consume' });
+      quotaAudit('pause_end', 0, '提前结束休整/放行，恢复计费');
+      log('PAUSE-END', '', '界面提前恢复计费');
+      return sendJson(res, 200, { ok: true, quota: QUOTA2.summary() }, cors);
     }
 
     // 30 秒 AI 费曼微追问：出题（复用本机已配置的 deepseek-flash，离线自动降级本地启发问题）

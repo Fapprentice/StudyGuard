@@ -8,7 +8,7 @@ function initAuroraVoice() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const hasMediaRec = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
   const home = deskEl('Mic');
-  const desk = document.getElementById('desk');
+  const desk = document.getElementById('aurora');
   if ((!SR && !hasMediaRec) || !home || !desk) return;
   home.hidden = false;
   const input = deskEl('Input');
