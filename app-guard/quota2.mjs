@@ -324,6 +324,7 @@ export function createQuota2({
     const endMs = toMs(endIso);
     const prevPauses = (q.pauseIntervals || []).map((it) => ({ ...it }));
     let closed = 0;
+    const closedPauses = [];
     for (const it of q.pauseIntervals || []) {
       const isOpen = it.endAt == null || toMs(it.endAt) > endMs;
       if (!isOpen) continue;
@@ -331,14 +332,15 @@ export function createQuota2({
       if (scope && it.scope !== scope) continue;
       if (reason && it.reason !== reason) continue;
       if (excludeReason && it.reason === excludeReason) continue;
+      closedPauses.push({ ...it });
       it.endAt = endIso;
       closed++;
     }
-    if (!closed) return { ok: true, closed: 0 };
+    if (!closed) return { ok: true, closed: 0, closedPauses: [] };
     const wr = write();
     if (!wr.ok) {
       q.pauseIntervals = prevPauses;
-      return { ok: false, error: wr.error, closed: 0 };
+      return { ok: false, error: wr.error, closed: 0, closedPauses: [] };
     }
     appendEventLog({
       ts: endIso,
@@ -348,7 +350,37 @@ export function createQuota2({
       id,
       scope,
     });
-    return { ok: true, closed };
+    return { ok: true, closed, closedPauses };
+  }
+
+  function restorePauses(pauses = []) {
+    if (!Array.isArray(pauses) || !pauses.length) return { ok: true, restored: 0 };
+    const q = p();
+    const prevPauses = (q.pauseIntervals || []).map((it) => ({ ...it }));
+    let restored = 0;
+    for (const orig of pauses) {
+      if (!orig || !orig.id) continue;
+      const existing = (q.pauseIntervals || []).find((it) => it && it.id === orig.id);
+      if (existing) {
+        existing.endAt = orig.endAt ?? null;
+        restored += 1;
+      } else {
+        q.pauseIntervals = [...(q.pauseIntervals || []), { ...orig }].slice(-MAX_PAUSE_HISTORY);
+        restored += 1;
+      }
+    }
+    if (!restored) return { ok: true, restored: 0 };
+    const wr = write();
+    if (!wr.ok) {
+      q.pauseIntervals = prevPauses;
+      return { ok: false, error: wr.error, restored: 0 };
+    }
+    return { ok: true, restored };
+  }
+
+  function hasEventId(eventId) {
+    if (!eventId) return false;
+    return p().seenEventIds.includes(String(eventId));
   }
 
   // 剩余秒（可能是负数被截到 0）
@@ -675,8 +707,8 @@ export function createQuota2({
 
   return {
     conf, rollIfNeeded, remainSec, remainMin,
-    applyEvent, addEarned, addBonusMin, addPenaltyMin, addAdjustmentSec, consumeSec,
-    startPause, endPause, isPaused, activePauses,
+    applyEvent, addEarned, addBonusMin, addPenaltyMin, addAdjustmentSec, consumeSec, hasEventId,
+    startPause, endPause, restorePauses, isPaused, activePauses,
     flush, reload, summary, resetPool, listEvents,
     state: () => p(),
   };

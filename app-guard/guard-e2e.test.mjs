@@ -281,8 +281,10 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
     assert.equal(restJson.quota.paused, true);
 
     const healthAfterRest = await (await fetch(`${base}/api/system/health`, { headers: { Origin: base } })).json();
-    const todayAct = Array.isArray(healthAfterRest.activity) ? healthAfterRest.activity[0] : null;
-    assert.equal(todayAct ? (todayAct.releaseCount || 0) : 0, 0, 'short_rest must not increment releaseCount');
+    assert.equal(Array.isArray(healthAfterRest.activity) && healthAfterRest.activity.length > 0, true, 'health must include today activity');
+    const todayAct = healthAfterRest.activity[0];
+    assert.equal(typeof todayAct.releaseCount, 'number', 'activity[0].releaseCount must be a number');
+    assert.equal(todayAct.releaseCount, 0, 'short_rest must not increment releaseCount');
 
     // Ends only short_rest while dev_pause from step 4 remains active
     const endShortRestRes = await fetch(`${base}/api/ledger/pause/end`, {

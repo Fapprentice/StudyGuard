@@ -275,6 +275,24 @@ export function createLocalAiRuntime({
     };
   }
 
+  function terminateChild(child, targetPid) {
+    if (managedChild === child) {
+      managedChild = null;
+      managedPid = null;
+      managedStartedAt = '';
+    }
+    if (platform === 'win32' && targetPid) {
+      const killer = spawnFn('taskkill', ['/PID', String(targetPid), '/T', '/F'], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      if (killer && typeof killer.unref === 'function') killer.unref();
+    } else if (child && typeof child.kill === 'function') {
+      child.kill('SIGTERM');
+    }
+  }
+
   function assertActive(isActive) {
     if (typeof isActive === 'function' && !isActive()) {
       const err = new Error('能力插件「多引擎 AI 与本地模型」当前已关闭，已中止启动');
@@ -308,8 +326,9 @@ export function createLocalAiRuntime({
     if (effectiveCwd) spawnOpts.cwd = effectiveCwd;
 
     const child = spawnFn(runtimeCfg.executable, runtimeCfg.args, spawnOpts);
+    const spawnedPid = child && typeof child.pid === 'number' ? child.pid : null;
     managedChild = child;
-    managedPid = child && typeof child.pid === 'number' ? child.pid : null;
+    managedPid = spawnedPid;
     managedStartedAt = nowFn().toISOString();
 
     let stderrBuf = '';
@@ -344,10 +363,10 @@ export function createLocalAiRuntime({
 
     const status = await getStatus(mcfg);
     if (typeof isActive === 'function' && !isActive()) {
-      await stop(null, { managedOnly: true });
+      terminateChild(child, spawnedPid);
       assertActive(isActive);
     }
-    return { ok: true, started: true, pid: managedPid, status };
+    return { ok: true, started: true, pid: spawnedPid, status };
   }
 
   async function stop(mcfg = null, { managedOnly = false } = {}) {

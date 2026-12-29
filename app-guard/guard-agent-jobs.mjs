@@ -106,9 +106,21 @@ export function createAgentJobQueue(deps) {
     if (j.items !== undefined && !Array.isArray(j.items)) {
       throw new Error('Agent 任务队列 items 字段无效，拒绝覆盖');
     }
+    if (j.seq !== undefined && (typeof j.seq !== 'number' || !Number.isSafeInteger(j.seq) || j.seq < 0)) {
+      throw new Error('Agent 任务队列 seq 字段无效，拒绝覆盖');
+    }
+    const items = Array.isArray(j.items) ? j.items : [];
+    let maxExistingId = 0;
+    for (const item of items) {
+      const m = item && typeof item.id === 'string' ? /^j(\d+)$/.exec(item.id) : null;
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isSafeInteger(n) && n > maxExistingId) maxExistingId = n;
+      }
+    }
     return {
-      seq: Number(j.seq) || 0,
-      items: Array.isArray(j.items) ? j.items : [],
+      seq: Math.max(j.seq === undefined ? 0 : j.seq, maxExistingId),
+      items,
     };
   }
 
@@ -294,11 +306,14 @@ export function createAgentJobQueue(deps) {
       const title = String(ans.title || '').slice(0, 40);
       const body = String(ans.body || '').slice(0, 220);
       if (!title && !body) return { ok: false, msg: '得给一句 title 或 body' };
+      const createdDay = typeof it.at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(it.at)
+        ? it.at.slice(0, 10)
+        : todayStr();
       const s = sysLoad();
       pushMsg(s, {
         kind: 'say',
         tone: 'info',
-        dedupe: `job:${it.id}:${todayStr()}`,
+        dedupe: `job:${it.id}:${createdDay}`,
         title: title || '系统',
         body: body || '',
       });

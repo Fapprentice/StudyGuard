@@ -129,6 +129,10 @@ function initAuroraVoice() {
       else if (speech) speech.stop();
       return;
     }
+    if (!hasMediaRec) {
+      startBrowserSpeech();
+      return;
+    }
     busy = true;
     const mySeq = sessionSeq;
     const draft = input.value;

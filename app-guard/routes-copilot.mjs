@@ -13,7 +13,7 @@ import {
 const FALLBACK_PENDING_ACTIONS = createPendingActionStore();
 
 export async function handleCopilotRoutes(req, res, {
-  cloudChat, cliAgents = null, isLoopback, aiDispatch = null, journal = null, pendingActions = null, MEMORY_STORE = null, embedText = null, CAMERA_STATE = null, OBSIDIAN = null,
+  cloudChat, cliAgents = null, isLoopback, aiDispatch = null, isAiPluginActive = null, journal = null, pendingActions = null, MEMORY_STORE = null, embedText = null, CAMERA_STATE = null, OBSIDIAN = null,
   url,
   port,
   cors,
@@ -39,6 +39,10 @@ export async function handleCopilotRoutes(req, res, {
   isSubstantiveNote,
   log,
 }) {
+    const aiActive = () => (typeof isAiPluginActive === 'function' ? isAiPluginActive() : true);
+    const activeEmbedText = typeof embedText === 'function'
+      ? (text) => (aiActive() ? embedText(text) : Promise.resolve(null))
+      : null;
     // AI 系统教练：结合宿主属性与当前手表精力状态，将大目标拆解为 2-3 条今日可落地的小主线
     if (url === '/api/growth/ai/decompose' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
@@ -78,8 +82,8 @@ export async function handleCopilotRoutes(req, res, {
       let usedAi = false;
       try {
         const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-        const hasLocal = typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
-        const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
+        const hasLocal = aiActive() && typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+        const canDispatch = aiActive() && Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
         if (hasLocal || canDispatch) {
           const attrListStr = attrs.map((a) => `${a.id}(${a.name})`).join(', ');
           const decomposeMessages = [
@@ -241,7 +245,7 @@ export async function handleCopilotRoutes(req, res, {
         return sendJson(res, 200, { ok: true, executed: false, reply: '已取消操作，未改动任何数据。' }, cors);
       }
       const result = prepareOrExecuteAction({ type: entry.type, args: entry.args }, {
-        GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MEMORY_STORE, embedText, pendingStore,
+        GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MEMORY_STORE, embedText: activeEmbedText, pendingStore,
         emitSystemPulse, getAttentionCoherence, quotaAudit, log, confirmed: true,
       });
       if (!result.ok) {
@@ -270,7 +274,7 @@ export async function handleCopilotRoutes(req, res, {
       if ('cloudRevision' in body) {
         if (!isLoopback || !req.headers.origin || !isAllowedLoopbackHost(req.headers.host, port) ||
             !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) return sendJson(res,403,{ok:false,error:'请从本机副脑操作'},cors);
-        if (!cloudChat || typeof cloudChat.status !== 'function') {
+        if (!aiActive() || !cloudChat || typeof cloudChat.status !== 'function') {
           return sendJson(res, 503, { ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }, cors);
         }
         cloud = cloudChat.status();
@@ -280,7 +284,7 @@ export async function handleCopilotRoutes(req, res, {
       if ('agentRevision' in body) {
         if (!isLoopback || !req.headers.origin || !isAllowedLoopbackHost(req.headers.host, port) ||
             !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) return sendJson(res,403,{ok:false,error:'请从本机副脑操作'},cors);
-        if (!cliAgents || typeof cliAgents.status !== 'function') {
+        if (!aiActive() || !cliAgents || typeof cliAgents.status !== 'function') {
           return sendJson(res, 503, { ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }, cors);
         }
         agentState = cliAgents.status();
@@ -296,7 +300,7 @@ export async function handleCopilotRoutes(req, res, {
       let longTermMemories = [];
       if (MEMORY_STORE) {
         if (typeof MEMORY_STORE.searchMemoriesHybrid === 'function') {
-          longTermMemories = await MEMORY_STORE.searchMemoriesHybrid(message, { limit: 4, embedFn: embedText });
+          longTermMemories = await MEMORY_STORE.searchMemoriesHybrid(message, { limit: 4, embedFn: activeEmbedText });
         } else if (typeof MEMORY_STORE.searchMemories === 'function') {
           longTermMemories = MEMORY_STORE.searchMemories(message, { limit: 4 });
         }
@@ -324,7 +328,7 @@ export async function handleCopilotRoutes(req, res, {
       let pendingAction = null;
       let memorySaved = null;
       const actionCtx = {
-        GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MEMORY_STORE, embedText, pendingStore, dash,
+        GROWTH, QUOTA2, VALIDT, WATCH, OBSIDIAN, MEMORY_STORE, embedText: activeEmbedText, pendingStore, dash,
         emitSystemPulse, getAttentionCoherence, quotaAudit, log, confirmed: false,
       };
       const detAction = rawImage ? null : detectDeterministicAction(message, {
@@ -387,7 +391,7 @@ export async function handleCopilotRoutes(req, res, {
       let agentName = '';
 
       const tryLocal = async (reason) => {
-        if (typeof chatText !== 'function') return false;
+        if (!aiActive() || typeof chatText !== 'function') return false;
         try {
           const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
           const localEndpoint = mcfg?.local && mcfg.provider !== 'agent' && mcfg.protocol !== 'agent';
@@ -497,6 +501,7 @@ export async function handleCopilotRoutes(req, res, {
       };
 
       const tryCloud = async (reason) => {
+        if (!aiActive()) return false;
         const answer = await cloudChat.infer(cloud, buildScopedMessages(cloud.scopes));
         cleanAiReply = answer;
         reply = `${prefix} ${answer}`;
@@ -507,6 +512,7 @@ export async function handleCopilotRoutes(req, res, {
       };
 
       const tryCliAgent = async (reason) => {
+        if (!aiActive()) return false;
         const out = await cliAgents.infer(agentState, buildScopedMessages(agentState.scopes, { toolPolicy: agentState.toolPolicy || 'none' }));
         cleanAiReply = out.reply;
         reply = `${prefix} ${out.reply}`;
@@ -622,7 +628,10 @@ export async function handleCopilotRoutes(req, res, {
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return sendJson(res, 400, { ok: false, error: 'invalid_body', msg: '请求体必须是 JSON 对象' }, cors);
       }
-      const kind = body.kind === undefined ? 'emergency' : String(body.kind);
+      if (body.kind !== undefined && typeof body.kind !== 'string') {
+        return sendJson(res, 400, { ok: false, error: 'invalid_kind', msg: 'kind 必须是字符串（emergency 或 short_rest）' }, cors);
+      }
+      const kind = body.kind === undefined ? 'emergency' : body.kind;
       if (kind !== 'emergency' && kind !== 'short_rest') {
         return sendJson(res, 400, { ok: false, error: 'invalid_kind', msg: 'kind 只能是 emergency 或 short_rest' }, cors);
       }
@@ -631,14 +640,16 @@ export async function handleCopilotRoutes(req, res, {
       const defaultMin = isShortRest ? 5 : 15;
       let minutes = defaultMin;
       if (body.minutes !== undefined) {
-        const parsedMin = typeof body.minutes === 'number' ? body.minutes : Number(body.minutes);
-        if (
-          typeof body.minutes === 'boolean' || body.minutes === null || body.minutes === ''
-          || !Number.isFinite(parsedMin) || !Number.isInteger(parsedMin) || parsedMin < 5 || parsedMin > maxMin
-        ) {
+        if (typeof body.minutes !== 'number' || !Number.isSafeInteger(body.minutes) || body.minutes < 5 || body.minutes > maxMin) {
           return sendJson(res, 400, { ok: false, error: 'invalid_minutes', msg: `minutes 必须是 5~${maxMin} 的整数` }, cors);
         }
-        minutes = parsedMin;
+        minutes = body.minutes;
+      }
+      const existingNonDev = typeof QUOTA2.activePauses === 'function'
+        ? QUOTA2.activePauses().filter((it) => it && (it.scope === 'consume' || it.scope === 'all') && it.reason !== 'dev_pause')
+        : [];
+      if (existingNonDev.length > 0) {
+        return sendJson(res, 409, { ok: false, error: 'pause_already_active', msg: '当前已有生效中的休整或应急放行，请先结束当前暂停' }, cors);
       }
       const reason = String((body && body.reason) || (isShortRest ? '短时无计费休整' : '应急事务处理')).trim();
       const pauseRes = QUOTA2.startPause({ durationMin: minutes, scope: 'consume', reason: `${kind}:${reason}` });
@@ -657,9 +668,19 @@ export async function handleCopilotRoutes(req, res, {
           at: new Date().toISOString(),
         }, null, 2));
       } catch (err) {
-        if (pauseId) QUOTA2.endPause({ id: pauseId, scope: 'consume', excludeReason: 'dev_pause' });
-        else QUOTA2.endPause({ scope: 'consume', excludeReason: 'dev_pause' });
-        return sendJson(res, 500, { ok: false, error: (err && err.message) || 'unlock_write_failed', msg: '放行凭证落盘失败，已回滚暂停状态' }, cors);
+        const rb = pauseId
+          ? QUOTA2.endPause({ id: pauseId, scope: 'consume', excludeReason: 'dev_pause' })
+          : QUOTA2.endPause({ scope: 'consume', excludeReason: 'dev_pause' });
+        const rollbackFailed = !rb || rb.ok !== true;
+        if (rollbackFailed) {
+          log('PAUSE-ROLLBACK-ERR', '', (rb && rb.error) || 'rollback failed');
+        }
+        return sendJson(res, 500, {
+          ok: false,
+          error: (err && err.message) || 'unlock_write_failed',
+          rollbackFailed,
+          msg: rollbackFailed ? '放行凭证落盘失败且暂停回滚失败' : '放行凭证落盘失败，已回滚暂停状态',
+        }, cors);
       }
       if (isShortRest) {
         quotaAudit('short_rest_pause', 0, `短时休整 ${minutes} 分钟：${reason}`, { minutes, reason, pauseId });
@@ -692,7 +713,9 @@ export async function handleCopilotRoutes(req, res, {
       if (devActive && nonDevActive.length === 0) {
         return sendJson(res, 409, { ok: false, error: 'dev_pause_active', msg: '当前由开发者模式暂停计费，请在开发者设置中恢复' }, cors);
       }
-      const targetId = (storedPauseId && nonDevActive.some((it) => it.id === storedPauseId)) ? storedPauseId : null;
+      const targetId = (storedPauseId && nonDevActive.length === 1 && nonDevActive[0].id === storedPauseId)
+        ? storedPauseId
+        : null;
       const endRes = targetId
         ? QUOTA2.endPause({ id: targetId, scope: 'consume', excludeReason: 'dev_pause' })
         : QUOTA2.endPause({ scope: 'consume', excludeReason: 'dev_pause' });
@@ -705,7 +728,18 @@ export async function handleCopilotRoutes(req, res, {
           at: new Date().toISOString(),
         }, null, 2));
       } catch (err) {
-        return sendJson(res, 500, { ok: false, error: (err && err.message) || 'unlock_write_failed', msg: '清除放行凭证失败' }, cors);
+        let rollbackFailed = false;
+        if (Array.isArray(endRes.closedPauses) && endRes.closedPauses.length && typeof QUOTA2.restorePauses === 'function') {
+          const rb = QUOTA2.restorePauses(endRes.closedPauses);
+          rollbackFailed = !rb || rb.ok !== true;
+          if (rollbackFailed) log('PAUSE-RESTORE-ERR', '', (rb && rb.error) || 'restore failed');
+        }
+        return sendJson(res, 500, {
+          ok: false,
+          error: (err && err.message) || 'unlock_write_failed',
+          rollbackFailed,
+          msg: rollbackFailed ? '清除放行凭证失败且恢复原暂停失败' : '清除放行凭证失败，已恢复原暂停状态',
+        }, cors);
       }
       quotaAudit('pause_end', 0, '提前结束休整/放行，恢复计费', { pauseId: targetId || '' });
       log('PAUSE-END', '', '界面提前恢复计费');
@@ -726,8 +760,8 @@ export async function handleCopilotRoutes(req, res, {
       let usedAi = false;
       try {
         const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-        const hasLocal = typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
-        const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
+        const hasLocal = aiActive() && typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+        const canDispatch = aiActive() && Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
         if (hasLocal || canDispatch) {
           const askMsgs = [
             { role: 'system', content: '你是个人成长系统的费曼微抽查官。只输出 1 个 30 字以内的简短具体追问，用来让学习者用大白话复述核心收获，禁止说教、禁止客套、禁止出多题。' },
@@ -767,8 +801,8 @@ export async function handleCopilotRoutes(req, res, {
       let feedback = '没有可用核验模型，未解锁额外奖励。';
       let offline = false;
       const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-      const hasLocal = typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
-      const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
+      const hasLocal = aiActive() && typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+      const canDispatch = aiActive() && Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
       if (hasLocal || canDispatch) {
         try {
           const verifyMsgs = [

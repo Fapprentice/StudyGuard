@@ -18,6 +18,8 @@ import { createDevAuth, hashPasswordSalted, verifyPasswordHash } from './guard-d
 import { createAgentJobQueue, validateAgentTaskItems } from './guard-agent-jobs.mjs';
 import { createAutopilotLoop } from './guard-autopilot-loop.mjs';
 import { createPageEngine, maskKey } from './guard-page-engine.mjs';
+import { resolveT2 } from './pagebrain.mjs';
+import vm from 'node:vm';
 import { BACKUP_WHITELIST } from './backup-diagnostics.mjs';
 import { handleSystemRoutes, buildModuleHealthList } from './routes-system.mjs';
 import { handleGrowthRoutes } from './routes-growth.mjs';
@@ -1308,6 +1310,11 @@ test('Codex re-review counterexamples: endpoint key isolation, zero-fetch AI dis
     }
 
     // quota2.startPause failure -> 500, no unlock.json, no audit
+    const failingStartQuota = {
+      startPause: () => ({ ok: false, error: 'quota disk full' }),
+      activePauses: () => [],
+      summary: () => ({ paused: false }),
+    };
     const failingQuota = {
       startPause: () => ({ ok: false, error: 'quota disk full' }),
       endPause: () => ({ ok: false, error: 'quota disk full', closed: 0 }),
@@ -1317,7 +1324,7 @@ test('Codex re-review counterexamples: endpoint key isolation, zero-fetch AI dis
     const rFailStart = mockRes();
     await handleCopilotRoutes({ method: 'POST', url: '/api/ledger/emergency', headers: {} }, rFailStart, {
       ...copBase,
-      QUOTA2: failingQuota,
+      QUOTA2: failingStartQuota,
       url: '/api/ledger/emergency',
       readBody: async () => ({ kind: 'short_rest', minutes: 5 }),
     });
@@ -1394,6 +1401,424 @@ test('Codex re-review counterexamples: endpoint key isolation, zero-fetch AI dis
     assert.equal(sysBoxState.counters.boxesOpened, 0);
     assert.equal(stateWrites, 0);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Codex round-3 boundary counterexamples: provider/env key isolation, child-specific kill, copilot epoch guard, jobs seq/midnight dedupe, pause overlap/restore, box recovery & voice SR-only', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-codex-r3-'));
+  const prevOpenAiEnv = process.env.OPENAI_API_KEY;
+  try {
+    // 1) Keeping explicit baseUrl while changing provider clears key AND disables env key fallback; testPageModel baseUrls patch also isolates key
+    process.env.OPENAI_API_KEY = 'sk-env-must-not-leak';
+    const peDir = path.join(dir, 'pe');
+    mkdirSync(peDir, { recursive: true });
+    const peCfgPath = path.join(peDir, 'config.json');
+    let memPage = {
+      enabled: true,
+      t2: { provider: 'deepseek', baseUrl: 'https://proxy.example.com/v1', model: 'deepseek-chat', apiKey: 'sk-old-ds' },
+    };
+    writeFileSync(peCfgPath, JSON.stringify({ page: memPage }), 'utf8');
+    const pe = createPageEngine({
+      pageStatePath: path.join(peDir, 'pagestate.json'),
+      cfgPath: peCfgPath,
+      getPageCfg: () => memPage,
+      setPageCfg: (next) => { memPage = next; },
+      getChargeCfg: () => ({ default: 1 }),
+      setChargeCfg: () => {},
+      mergeCharge: (c) => c || {},
+      setCfg: () => {},
+      onCfgSaved: () => {},
+      unprotectCfgSecrets: () => {},
+      isAiEnabled: () => true,
+      norm: (s) => String(s || '').toLowerCase(),
+      readJson: (p) => JSON.parse(readFileSync(p, 'utf8')),
+      writeFileAtomic: (p, data) => writeFileSync(p, data, 'utf8'),
+      getValidTime: () => ({ summary: () => ({ validSec: 0 }) }),
+      getGrowth: () => ({ autoForgeDistractionProtocol: () => null }),
+      emitSystemPulse: () => {},
+      log: () => {},
+    });
+    const resProv = pe.setPageModel({ provider: 'openai', baseUrl: 'https://proxy.example.com/v1', model: 'gpt-4o-mini' });
+    assert.equal(resProv.ok, true);
+    assert.equal(memPage.t2.apiKey, '');
+    assert.equal(memPage.t2.disableEnvKey, true);
+    assert.equal(resolveT2(memPage).apiKey, '', 'env key fallback must stay disabled after provider/endpoint change');
+
+    // testPageModel with patched baseUrls must NOT leak saved key or env key
+    memPage = {
+      enabled: true,
+      t2: { provider: 'openai', baseUrl: 'https://a.example.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-saved-key' },
+    };
+    const testPatchRes = await pe.testPageModel({ baseUrls: ['https://attacker.example.com/v1'] });
+    assert.equal(testPatchRes.ok, false);
+    assert.match(String(testPatchRes.err || ''), /API Key|密钥/);
+
+    // 2) localAiRuntime.start old request failing isActive on 2nd probe kills ONLY PID 1 and leaves newer PID 2 alive
+    const rtDir = path.join(dir, 'rt-pid');
+    mkdirSync(rtDir, { recursive: true });
+    let nextPid = 1;
+    const killedPids = [];
+    const probeResolvers = [];
+    const rt = createLocalAiRuntime({
+      dataDir: rtDir,
+      platform: 'linux',
+      execFileSyncFn: () => '',
+      spawnFn: () => {
+        const pid = nextPid++;
+        return {
+          pid,
+          exitCode: null,
+          killed: false,
+          kill() {
+            this.killed = true;
+            killedPids.push(pid);
+          },
+          on() {},
+          unref() {},
+        };
+      },
+      fetchFn: () => new Promise((resolve) => {
+        probeResolvers.push(() => resolve({ ok: false, status: 503, text: async () => '' }));
+      }),
+    });
+    rt.saveRuntimeConfig({ executable: 'ollama', args: ['serve'] });
+    let active1 = true;
+    const start1 = rt.start({ baseUrl: 'http://127.0.0.1:11434/v1', local: true }, null, { isActive: () => active1 });
+    await new Promise((r) => setTimeout(r, 10));
+    probeResolvers.shift()(); // resolve start1's 1st probe -> spawns PID 1, enters 2nd probe
+    await new Promise((r) => setTimeout(r, 10));
+    active1 = false; // disable epoch for start1 while its 2nd probe is still pending
+    // Restart runtime as PID 2
+    let active2 = true;
+    const start2 = rt.start({ baseUrl: 'http://127.0.0.1:11434/v1', local: true }, null, { isActive: () => active2 });
+    await new Promise((r) => setTimeout(r, 10));
+    probeResolvers.shift()(); // resolve start1's 2nd probe -> must kill ONLY PID 1!
+    await assert.rejects(() => start1, (err) => err && err.code === 'PLUGIN_DISABLED');
+    await new Promise((r) => setTimeout(r, 10));
+    probeResolvers.shift()(); // resolve start2's 1st probe -> spawns PID 2
+    await new Promise((r) => setTimeout(r, 10));
+    probeResolvers.shift()(); // resolve start2's 2nd probe -> succeeds
+    const res2 = await start2;
+    assert.equal(res2.ok, true);
+    assert.equal(res2.pid, 2);
+    assert.deepEqual(killedPids, [1], 'stale start1 must terminate ONLY PID 1 and never PID 2');
+
+    // 3) routes-copilot /api/growth/feynman/ask skips dispatch if ai-engine disabled while awaiting readBody
+    let dispatchCalls = 0;
+    let copAiActive = true;
+    let releaseAskBody;
+    const rAsk = mockRes();
+    const askP = handleCopilotRoutes({ method: 'POST', url: '/api/growth/feynman/ask', headers: {} }, rAsk, {
+      cloudChat: null,
+      cliAgents: null,
+      isLoopback: true,
+      aiDispatch: {
+        isAvailable: () => true,
+        dispatch: async () => { dispatchCalls += 1; return { text: 'ai question' }; },
+      },
+      isAiPluginActive: () => copAiActive,
+      url: '/api/growth/feynman/ask',
+      port: 39100,
+      cors: {},
+      originOk: () => true,
+      readBody: () => new Promise((resolve) => { releaseAskBody = resolve; }),
+      PAGE: {},
+      cfg: {},
+      resolveT2: () => ({ local: true, baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen' }),
+      modelCfgOf: () => ({}),
+      chatText: async () => { dispatchCalls += 1; return { text: 'ai question' }; },
+      log: () => {},
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    copAiActive = false;
+    releaseAskBody({ title: '测试任务', note: '测试笔记内容' });
+    await askP;
+    assert.equal(rAsk.out.status, 200);
+    assert.equal(JSON.parse(rAsk.out.body).usedAi, false);
+    assert.equal(dispatchCalls, 0);
+
+    // 4) guard-agent-jobs: rejects bad seq, avoids duplicate j1, and dedupes text job across midnight retry
+    const jDir = path.join(dir, 'jobs-r3');
+    mkdirSync(jDir, { recursive: true });
+    const jPath = path.join(jDir, 'jobs.json');
+    let curDay = '2026-12-29';
+    let failOnJobWriteCount = 0;
+    let jobWriteCount = 0;
+    const sysStore = { inbox: [], seen: {}, seq: 0 };
+    const jobsR3 = createAgentJobQueue({
+      dataDir: jDir,
+      readJson: (p, def, strict) => {
+        if (!strict) {
+          try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return def; }
+        }
+        return JSON.parse(readFileSync(p, 'utf8'));
+      },
+      writeFileAtomic: (p, data) => {
+        if (p === jPath) {
+          jobWriteCount += 1;
+          if (failOnJobWriteCount > 0 && jobWriteCount === failOnJobWriteCount) {
+            failOnJobWriteCount = 0;
+            throw new Error('transient jobs write fail');
+          }
+        }
+        writeFileSync(p, data, 'utf8');
+      },
+      todayStr: () => curDay,
+      dateOffset: () => '2026-12-30',
+      getTaskCfg: () => ({}),
+      getTaskDefault: () => ({}),
+      readDailyPlan: () => ({}),
+      writeDailyPlan: () => {},
+      expireDailyRandomTask: () => {},
+      normalizedTaskText: (s) => s,
+      readTasks: () => ({ date: curDay, items: [] }),
+      hasLegacyTaskPlan: () => false,
+      dailyTaskForRole: () => null,
+      dailyPlanStatus: () => 'idle',
+      publishDailyTasks: () => ({ ok: true }),
+      sysLoad: () => structuredClone(sysStore),
+      sysSave: (next) => {
+        sysStore.inbox = next.inbox;
+        sysStore.seen = next.seen;
+        sysStore.seq = next.seq;
+      },
+      pushMsg,
+      log: () => {},
+    });
+    writeFileSync(jPath, JSON.stringify({ seq: 'bad', items: [{ id: 'j1', kind: 'text', status: 'pending', expireAt: Date.now() + 60000 }] }), 'utf8');
+    assert.throws(() => jobsR3.submitJob('text', { key: 'k2', prompt: 'p2' }), /seq/);
+    writeFileSync(jPath, JSON.stringify({ seq: 0, items: [{ id: 'j1', kind: 'text', key: 'k1', status: 'pending', at: '2026-12-29T23:59:50.000Z', expireAt: Date.now() + 60000 }] }), 'utf8');
+    const j2Id = jobsR3.submitJob('text', { key: 'k2', prompt: 'p2' });
+    assert.equal(j2Id, 'j2', 'must respect max existing id and never collide on j1');
+    // Simulate sysSave succeeding then final writeJobs failing right before midnight, then retrying next day
+    failOnJobWriteCount = jobWriteCount + 2;
+    assert.throws(() => jobsR3.answerJob('j1', { title: '跨午夜', body: '只发一次' }), /transient jobs write fail/);
+    assert.equal(sysStore.inbox.length, 1);
+    curDay = '2026-12-30';
+    const retryRes = jobsR3.answerJob('j1', { title: '跨午夜', body: '只发一次' });
+    assert.equal(retryRes.ok, true);
+    assert.equal(sysStore.inbox.length, 1, 'retry after midnight must deduplicate by task creation date');
+
+    // 5) Pause ledger: reject single-element arrays, reject overlapping pause (409), restore pause on unlock clear fail, and restore dev_pause on cfg write fail
+    const pDir = path.join(dir, 'pause-r3');
+    mkdirSync(pDir, { recursive: true });
+    const uPath = path.join(pDir, 'unlock.json');
+    const qR3 = createQuota2({ file: path.join(pDir, 'monthly.json') });
+    const pBase = {
+      cloudChat: null,
+      cliAgents: null,
+      isLoopback: true,
+      port: 39100,
+      cors: {},
+      originOk: () => true,
+      UNLOCK_PATH: uPath,
+      QUOTA2: qR3,
+      quotaAudit: () => {},
+      log: () => {},
+    };
+    const rArrKind = mockRes();
+    await handleCopilotRoutes({ method: 'POST', url: '/api/ledger/emergency', headers: {} }, rArrKind, {
+      ...pBase,
+      url: '/api/ledger/emergency',
+      readBody: async () => ({ kind: ['short_rest'], minutes: 5 }),
+    });
+    assert.equal(rArrKind.out.status, 400);
+    const rArrMin = mockRes();
+    await handleCopilotRoutes({ method: 'POST', url: '/api/ledger/emergency', headers: {} }, rArrMin, {
+      ...pBase,
+      url: '/api/ledger/emergency',
+      readBody: async () => ({ kind: 'short_rest', minutes: [5] }),
+    });
+    assert.equal(rArrMin.out.status, 400);
+
+    const rFirst = mockRes();
+    await handleCopilotRoutes({ method: 'POST', url: '/api/ledger/emergency', headers: {} }, rFirst, {
+      ...pBase,
+      url: '/api/ledger/emergency',
+      readBody: async () => ({ kind: 'short_rest', minutes: 5 }),
+    });
+    assert.equal(rFirst.out.status, 200);
+    const rOverlap = mockRes();
+    await handleCopilotRoutes({ method: 'POST', url: '/api/ledger/emergency', headers: {} }, rOverlap, {
+      ...pBase,
+      url: '/api/ledger/emergency',
+      readBody: async () => ({ kind: 'short_rest', minutes: 5 }),
+    });
+    assert.equal(rOverlap.out.status, 409);
+    assert.equal(JSON.parse(rOverlap.out.body).error, 'pause_already_active');
+
+    // Blocking unlock.json during /api/ledger/pause/end restores the closed pause
+    rmSync(uPath, { force: true });
+    mkdirSync(uPath, { recursive: true });
+    const rEndUnlockFail = mockRes();
+    await handleCopilotRoutes({ method: 'POST', url: '/api/ledger/pause/end', headers: {} }, rEndUnlockFail, {
+      ...pBase,
+      url: '/api/ledger/pause/end',
+      readBody: async () => ({}),
+    });
+    assert.equal(rEndUnlockFail.out.status, 500);
+    assert.equal(qR3.summary().paused, true, 'failed unlock clear must restore closed pause');
+    rmSync(uPath, { recursive: true, force: true });
+    qR3.endPause({ scope: 'consume' });
+
+    // dev-auth setDeveloperPause(false) restores dev_pause if config write fails
+    const devCfgPath = path.join(pDir, 'dev-cfg.json');
+    const devCfg = { passwordHash: hashPasswordSalted('pass1234'), developer: { quotaPaused: false } };
+    writeFileSync(devCfgPath, JSON.stringify(devCfg), 'utf8');
+    let failDevWrite = false;
+    const devAuth = createDevAuth({
+      getCfg: () => devCfg,
+      cfgPath: devCfgPath,
+      dataDir: pDir,
+      taskPlanPath: path.join(pDir, 'task-plan.json'),
+      quota2: qR3,
+      writeFileAtomic: (p, data) => {
+        if (failDevWrite) throw new Error('cfg disk full');
+        writeFileSync(p, data, 'utf8');
+      },
+      onCfgSaved: () => {},
+      readState: () => ({ usedSec: 0 }),
+      writeState: () => {},
+      writeTasks: () => {},
+      resetSys: () => {},
+      todayStr: () => '2026-12-29',
+      quotaAudit: () => {},
+      log: () => {},
+    });
+    assert.equal(devAuth.unlockDeveloper({ password: 'pass1234' }).ok, true);
+    const rDevPauseOn = mockRes();
+    await devAuth.handleDevRoutes({ method: 'POST', url: '/api/dev/quota/pause' }, rDevPauseOn, {
+      url: '/api/dev/quota/pause',
+      port: 39100,
+      cors: {},
+      originOk: () => true,
+      readBody: async () => ({ paused: true }),
+    });
+    assert.equal(rDevPauseOn.out.status, 200);
+    assert.equal(qR3.summary().paused, true);
+    failDevWrite = true;
+    await assert.rejects(() => devAuth.handleDevRoutes({ method: 'POST', url: '/api/dev/quota/pause' }, mockRes(), {
+      url: '/api/dev/quota/pause',
+      port: 39100,
+      cors: {},
+      originOk: () => true,
+      readBody: async () => ({ paused: false }),
+    }), /cfg disk full/);
+    assert.equal(qR3.summary().paused, true, 'dev_pause must be restored if config write fails on unpause');
+    assert.equal(devCfg.developer.quotaPaused, true);
+
+    // 6) guard-legacy-system sysOpenBox recovers across writeState failure & final sysSave failure without double-crediting
+    const boxDir = path.join(dir, 'box-r3');
+    mkdirSync(boxDir, { recursive: true });
+    const qBox = createQuota2({ file: path.join(boxDir, 'monthly.json') });
+    const beforeMin = qBox.summary().remainMin;
+    let persistedSys = { counters: { boxesOpened: 0 }, items: {}, inbox: [], seen: {}, seq: 0 };
+    let persistedSt = { taskMin: 0 };
+    let failWriteStateOnce = true;
+    let failFinalSysSaveOnce = true;
+    let sysSaveCalls = 0;
+    const legRec = createLegacySystem({
+      sysLoad: () => structuredClone(persistedSys),
+      sysSave: (next) => {
+        sysSaveCalls += 1;
+        if (failFinalSysSaveOnce && !next.pendingBox) {
+          failFinalSysSaveOnce = false;
+          throw new Error('final sysSave failed');
+        }
+        persistedSys = structuredClone(next);
+      },
+      getCfg: () => ({ system: {} }),
+      cfgPath: path.join(boxDir, 'cfg.json'),
+      onCfgSaved: () => {},
+      getSys: () => ({ loot: [{ key: 'min12', w: 100, kind: 'minute', value: 12, name: '幸运时间' }] }),
+      setSys: () => {},
+      mergeSys: (x) => x,
+      getCharge: () => ({}),
+      getPage: () => ({}),
+      quota2: qBox,
+      writeFileAtomic: () => {},
+      todayStr: () => '2026-12-29',
+      readState: () => structuredClone(persistedSt),
+      writeState: (next) => {
+        if (failWriteStateOnce) {
+          failWriteStateOnce = false;
+          throw new Error('state write failed');
+        }
+        persistedSt = structuredClone(next);
+      },
+      readStudy: () => ({}),
+      readTasks: () => ({ items: [] }),
+      exchangeRatioNow: () => ({ ratio: 2 }),
+      penaltyRatioNow: () => ({ active: false }),
+      quotaAudit: () => {},
+      isAiEnabled: () => false,
+      log: () => {},
+    });
+    // Attempt 1: quota2 succeeds, writeState fails
+    assert.throws(() => legRec.sysOpenBox(structuredClone(persistedSys), structuredClone(persistedSt), 't'), /state write failed/);
+    assert.equal(qBox.summary().remainMin, beforeMin + 12);
+    assert.equal(persistedSt.taskMin, 0);
+    // Attempt 2: skips duplicate quota2 credit, writeState succeeds, final sysSave fails
+    assert.throws(() => legRec.sysOpenBox(structuredClone(persistedSys), structuredClone(persistedSt), 't'), /final sysSave failed/);
+    assert.equal(qBox.summary().remainMin, beforeMin + 12);
+    assert.equal(persistedSt.taskMin, 12);
+    // Attempt 3: skips duplicate quota2 & state update, completes cleanly
+    const finalBox = legRec.sysOpenBox(structuredClone(persistedSys), structuredClone(persistedSt), 't');
+    assert.equal(finalBox.kind, 'minute');
+    assert.equal(finalBox.value, 12);
+    assert.equal(qBox.summary().remainMin, beforeMin + 12);
+    assert.equal(persistedSt.taskMin, 12);
+    assert.equal(persistedSys.counters.boxesOpened, 1);
+    assert.equal(persistedSys.inbox.length, 1);
+    assert.equal(persistedSys.pendingBox, undefined);
+    assert.ok(sysSaveCalls >= 3);
+
+    // 7) aurora-voice.mjs when only SpeechRecognition exists starts SR cleanly after panel confirm (no busy deadlock)
+    const voiceSrc = readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'ui-modules', 'aurora-voice.mjs'), 'utf8');
+    let srStarts = 0;
+    let confirmAction = null;
+    const micBtn = { hidden: true, title: '', attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, onclick: null };
+    const inputEl = { value: '', placeholder: '说点什么', readOnly: false, scrollLeft: 0, scrollWidth: 0 };
+    const auroraEl = { dataset: {}, style: { removeProperty() {}, setProperty() {} } };
+    class FakeSR {
+      start() { srStarts += 1; }
+      stop() {}
+      abort() {}
+    }
+    const sandbox = {
+      window: {
+        SpeechRecognition: FakeSR,
+        addEventListener() {},
+        __sgCore: {
+          api: async () => ({ ok: true }),
+          fmtClock: () => '0:00',
+          showToast: () => {},
+          panel: (_title, _lines, actions) => { confirmAction = Object.values(actions)[0]; },
+          orbError: () => {},
+          updateSend: () => {},
+          deskEl: (n) => (n === 'Mic' ? micBtn : inputEl),
+        },
+      },
+      navigator: {},
+      document: {
+        readyState: 'complete',
+        getElementById: (id) => (id === 'aurora' ? auroraEl : null),
+      },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      console,
+    };
+    vm.runInNewContext(voiceSrc, sandbox);
+    assert.equal(micBtn.hidden, false);
+    micBtn.onclick();
+    assert.equal(typeof confirmAction, 'function');
+    confirmAction();
+    assert.equal(srStarts, 1, 'SR-only mode must start SpeechRecognition once without deadlocking on busy=true');
+    assert.equal(auroraEl.dataset.voice, 'listening');
+  } finally {
+    if (prevOpenAiEnv === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAiEnv;
     rmSync(dir, { recursive: true, force: true });
   }
 });

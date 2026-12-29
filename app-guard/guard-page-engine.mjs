@@ -296,6 +296,11 @@ export function createPageEngine(deps) {
     };
   }
 
+  function endpointSignature(t2Obj) {
+    const r = resolveT2({ t2: t2Obj || {} });
+    return JSON.stringify({ provider: r.provider, bases: r.bases });
+  }
+
   function setPageModel(body = {}) {
     let raw;
     try {
@@ -320,21 +325,36 @@ export function createPageEngine(deps) {
     }
     const prevT2 = Object.assign({}, raw.page.t2 || {});
     const t2 = Object.assign({}, prevT2);
-    const previousProvider = t2.provider;
-    const prevResolvedBase = String(resolveT2({ t2: prevT2 }).baseUrl || prevT2.baseUrl || '').trim().replace(/\/+$/, '');
-    const prevExplicitBase = String(prevT2.baseUrl || '').trim().replace(/\/+$/, '');
+    const previousProvider = prevT2.provider;
+    const prevSig = endpointSignature(prevT2);
 
     for (const k of ['enabled', 'provider', 'protocol', 'baseUrl', 'model', 'timeoutMs', 'maxTextChars', 'temperature', 'keepAlive']) {
       if (body[k] !== undefined) t2[k] = body[k];
     }
+    if (body.baseUrls !== undefined) {
+      if (!Array.isArray(body.baseUrls)) {
+        return { ok: false, msg: 'baseUrls 必须是字符串数组' };
+      }
+      t2.baseUrls = body.baseUrls.map((u) => String(u || '').trim()).filter(Boolean);
+    }
     if (body.provider && body.provider !== previousProvider && body.protocol === undefined) t2.protocol = '';
-    const nextResolvedBase = String(resolveT2({ t2 }).baseUrl || t2.baseUrl || '').trim().replace(/\/+$/, '');
-    const nextExplicitBase = String(t2.baseUrl || '').trim().replace(/\/+$/, '');
-    const endpointChanged = Boolean(prevResolvedBase && nextResolvedBase && prevResolvedBase !== nextResolvedBase)
-      || (body.baseUrl !== undefined && prevExplicitBase !== nextExplicitBase);
-    if (body.clearKey) t2.apiKey = '';
-    else if (typeof body.apiKey === 'string' && body.apiKey.trim()) t2.apiKey = body.apiKey.trim();
-    else if (endpointChanged) t2.apiKey = '';
+    const providerChanged = body.provider !== undefined && body.provider !== previousProvider;
+    const baseUrlChanged = body.baseUrl !== undefined && String(prevT2.baseUrl || '').trim().replace(/\/+$/, '') !== String(t2.baseUrl || '').trim().replace(/\/+$/, '');
+    if ((providerChanged || baseUrlChanged) && body.baseUrls === undefined) {
+      delete t2.baseUrls;
+    }
+    const nextSig = endpointSignature(t2);
+    const endpointChanged = prevSig !== nextSig || providerChanged || baseUrlChanged;
+    if (body.clearKey) {
+      t2.apiKey = '';
+      t2.disableEnvKey = true;
+    } else if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+      t2.apiKey = body.apiKey.trim();
+      delete t2.disableEnvKey;
+    } else if (endpointChanged) {
+      t2.apiKey = '';
+      t2.disableEnvKey = true;
+    }
 
     if (resolveT2({ t2 }).local) return { ok: false, msg: '本地模型已禁用，请选择接入的 Agent 或云端模型' };
 
@@ -364,21 +384,24 @@ export function createPageEngine(deps) {
     const savedT2 = (pageCfg && pageCfg.t2 && typeof pageCfg.t2 === 'object' && !Array.isArray(pageCfg.t2)) ? pageCfg.t2 : {};
     const patch = Object.assign({}, body.t2 || body || {});
     if (patch.provider && patch.provider !== savedT2.provider && patch.protocol === undefined) patch.protocol = '';
-    const savedResolvedBase = String(resolveT2({ t2: savedT2 }).baseUrl || savedT2.baseUrl || '').trim().replace(/\/+$/, '');
-    const candidateT2 = Object.assign({}, savedT2, patch);
-    const nextResolvedBase = String(resolveT2({ t2: candidateT2 }).baseUrl || candidateT2.baseUrl || '').trim().replace(/\/+$/, '');
-    const savedBase = String(savedT2.baseUrl || '').trim().replace(/\/+$/, '');
-    const reqBase = String(patch.baseUrl || '').trim().replace(/\/+$/, '');
-    const baseChanged = Boolean(reqBase && savedBase && reqBase !== savedBase)
-      || Boolean(savedResolvedBase && nextResolvedBase && savedResolvedBase !== nextResolvedBase);
-    if (!patch.apiKey) {
-      if (baseChanged) {
-        patch.apiKey = '';
-      } else {
-        delete patch.apiKey;
-      }
+    const providerChanged = patch.provider !== undefined && patch.provider !== savedT2.provider;
+    const baseUrlChanged = patch.baseUrl !== undefined && String(savedT2.baseUrl || '').trim().replace(/\/+$/, '') !== String(patch.baseUrl || '').trim().replace(/\/+$/, '');
+    const mergedT2 = Object.assign({}, savedT2, patch);
+    if ((providerChanged || baseUrlChanged) && patch.baseUrls === undefined) {
+      delete mergedT2.baseUrls;
     }
-    const merged = Object.assign({}, pageCfg, { t2: Object.assign({}, savedT2, patch) });
+    const endpointChanged = endpointSignature(savedT2) !== endpointSignature(mergedT2) || providerChanged || baseUrlChanged;
+    if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) {
+      mergedT2.apiKey = patch.apiKey.trim();
+      delete mergedT2.disableEnvKey;
+    } else if (patch.clearKey || endpointChanged) {
+      mergedT2.apiKey = '';
+      mergedT2.disableEnvKey = true;
+    } else {
+      mergedT2.apiKey = savedT2.apiKey;
+      if (savedT2.disableEnvKey) mergedT2.disableEnvKey = true;
+    }
+    const merged = Object.assign({}, pageCfg, { t2: mergedT2 });
     return await testModel(merged);
   }
 

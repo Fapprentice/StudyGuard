@@ -131,10 +131,15 @@ export async function handleGrowthRoutes(req, res, {
   modelCfgOf,
   chatText,
   aiDispatch = null,
+  isAiPluginActive = null,
   quotaAudit,
   flushValidStudy = null,
   log,
 }) {
+    const aiActive = () => (typeof isAiPluginActive === 'function' ? isAiPluginActive() : true);
+    const activeEmbedText = typeof embedText === 'function'
+      ? (text) => (aiActive() ? embedText(text) : Promise.resolve(null))
+      : null;
     const publishWatchQuota = () => {
       if (WATCH && typeof WATCH.publishQuota === 'function') {
         WATCH.publishQuota(QUOTA2).catch(error => log('WATCH-QUOTA', '', error.message || String(error)));
@@ -183,7 +188,7 @@ export async function handleGrowthRoutes(req, res, {
             ? await MEMORY_STORE.searchMemoriesHybrid(qStr, {
                 limit,
                 category: u.searchParams.get('category') || '',
-                embedFn: typeof embedText === 'function' ? embedText : null,
+                embedFn: activeEmbedText,
               })
             : MEMORY_STORE.searchMemories(qStr, {
                 limit,
@@ -199,8 +204,8 @@ export async function handleGrowthRoutes(req, res, {
       if (url === '/api/memory/add' && req.method === 'POST') {
         try {
           const r = MEMORY_STORE.addMemory(body || {});
-          if (r.ok && r.item && typeof embedText === 'function' && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
-            const vec = await embedText(r.item.summary);
+          if (r.ok && r.item && activeEmbedText && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
+            const vec = await activeEmbedText(r.item.summary);
             if (Array.isArray(vec) && vec.length) MEMORY_STORE.indexMemoryEmbedding(r.item.id, vec);
           }
           return sendJson(res, 200, r, cors);
@@ -211,8 +216,8 @@ export async function handleGrowthRoutes(req, res, {
       if (url === '/api/memory/confirm' && req.method === 'POST') {
         try {
           const r = MEMORY_STORE.confirmMemory(body?.id, { summary: body?.summary });
-          if (r.ok && r.item && body?.summary !== undefined && typeof embedText === 'function' && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
-            const vec = await embedText(r.item.summary);
+          if (r.ok && r.item && body?.summary !== undefined && activeEmbedText && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
+            const vec = await activeEmbedText(r.item.summary);
             if (Array.isArray(vec) && vec.length) MEMORY_STORE.indexMemoryEmbedding(r.item.id, vec);
           }
           return sendJson(res, r.ok ? 200 : 404, r, cors);
@@ -223,8 +228,8 @@ export async function handleGrowthRoutes(req, res, {
       if (url === '/api/memory/correct' && req.method === 'POST') {
         try {
           const r = MEMORY_STORE.correctMemory(body?.id, { summary: body?.summary, reason: body?.reason });
-          if (r.ok && r.item && typeof embedText === 'function' && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
-            const vec = await embedText(r.item.summary);
+          if (r.ok && r.item && activeEmbedText && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
+            const vec = await activeEmbedText(r.item.summary);
             if (Array.isArray(vec) && vec.length) MEMORY_STORE.indexMemoryEmbedding(r.item.id, vec);
           }
           return sendJson(res, r.ok ? 200 : 404, r, cors);
@@ -238,8 +243,8 @@ export async function handleGrowthRoutes(req, res, {
       if (url === '/api/memory/update' && req.method === 'POST') {
         try {
           const r = MEMORY_STORE.updateMemory(body?.id, { summary: body?.summary, locked: body?.locked });
-          if (r.ok && r.item && body?.summary !== undefined && typeof embedText === 'function' && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
-            const vec = await embedText(r.item.summary);
+          if (r.ok && r.item && body?.summary !== undefined && activeEmbedText && typeof MEMORY_STORE.indexMemoryEmbedding === 'function') {
+            const vec = await activeEmbedText(r.item.summary);
             if (Array.isArray(vec) && vec.length) MEMORY_STORE.indexMemoryEmbedding(r.item.id, vec);
           }
           return sendJson(res, r.ok ? 200 : 404, r, cors);
@@ -631,8 +636,8 @@ export async function handleGrowthRoutes(req, res, {
       let usedAi = false;
       try {
         const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-        const hasLocal = typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
-        const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
+        const hasLocal = aiActive() && typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+        const canDispatch = aiActive() && Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
         if (hasLocal || canDispatch) {
           const artsStr = todayArts.map((a) => `「${a.questTitle}」${a.note ? `(${a.note.slice(0, 40)})` : ''}`).join('；') || '今日暂无新留痕';
           const chronicleMsgs = [
@@ -690,8 +695,8 @@ export async function handleGrowthRoutes(req, res, {
       let usedAi = false;
       try {
         const mcfg = resolveT2(modelCfgOf(PAGE, (cfg && cfg.brain) || {}));
-        const hasLocal = typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
-        const canDispatch = Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
+        const hasLocal = aiActive() && typeof chatText === 'function' && Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
+        const canDispatch = aiActive() && Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
         if (hasLocal || canDispatch) {
           const arts = (dash.recentArtifacts || []).slice(0, 6).map((a) => `「${a.questTitle}」`).join('、') || '暂无';
           const arch = dash.archetype || {};

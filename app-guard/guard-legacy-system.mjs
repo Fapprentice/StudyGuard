@@ -125,35 +125,61 @@ export function createLegacySystem(deps) {
   }
 
   function sysOpenBox(s, st, reason = '') {
-    const loot = rollLoot(getSys());
-    const nextBoxSeq = (s.counters.boxesOpened || 0) + 1;
+    let pending = s.pendingBox && typeof s.pendingBox === 'object' ? s.pendingBox : null;
+    if (!pending) {
+      const loot = rollLoot(getSys());
+      const nextBoxSeq = (s.counters.boxesOpened || 0) + 1;
+      pending = {
+        seq: nextBoxSeq,
+        eventId: `legacy_box:${todayStr()}:${nextBoxSeq}`,
+        loot,
+        reason: reason || '完成任务',
+        creditedValue: loot.kind === 'minute' ? Number(loot.value) || 0 : 0,
+      };
+      s.pendingBox = pending;
+      sysSave(s);
+    }
+    const loot = pending.loot;
     let applied = '';
     let creditedValue = loot.value;
     if (loot.kind === 'minute') {
-      const eventId = `legacy_box:${todayStr()}:${nextBoxSeq}`;
-      const got = quota2.addEarned(loot.value, { eventId, source: 'legacy_box' });
-      if (!(got > 0)) {
-        throw new Error('开箱额度入账失败，账本未落盘');
+      const alreadyCredited = typeof quota2.hasEventId === 'function' && quota2.hasEventId(pending.eventId);
+      if (alreadyCredited) {
+        creditedValue = Number(pending.creditedValue || loot.value) || 0;
+      } else {
+        const got = quota2.addEarned(loot.value, { eventId: pending.eventId, source: 'legacy_box' });
+        if (!(got > 0)) {
+          throw new Error('开箱额度入账失败，账本未落盘');
+        }
+        creditedValue = got;
+        pending.creditedValue = got;
       }
-      creditedValue = got;
-      s.counters.boxesOpened = nextBoxSeq;
-      st.taskMin = (st.taskMin || 0) + got;
-      writeState(st);
-      quotaAudit('earn_box', got, `开箱奖励：${loot.name}`, { eventId });
-      applied = `额度 +${got} 分钟`;
+      const appliedEvents = Array.isArray(st.appliedBoxEvents) ? st.appliedBoxEvents : [];
+      if (!appliedEvents.includes(pending.eventId)) {
+        st.taskMin = (st.taskMin || 0) + creditedValue;
+        st.appliedBoxEvents = [...appliedEvents, pending.eventId].slice(-20);
+        writeState(st);
+      }
+      applied = `额度 +${creditedValue} 分钟`;
     } else if (loot.kind === 'item') {
-      s.counters.boxesOpened = nextBoxSeq;
       s.items[loot.item] = (s.items[loot.item] || 0) + (loot.n || 1);
       applied = '已放进背包';
     } else {
-      s.counters.boxesOpened = nextBoxSeq;
       applied = '什么都没抽到';
     }
+    s.counters.boxesOpened = Math.max(s.counters.boxesOpened || 0, pending.seq);
     pushMsg(s, {
-      kind: 'box', tone: loot.kind === 'none' ? 'info' : 'good',
+      kind: 'box',
+      tone: loot.kind === 'none' ? 'info' : 'good',
+      dedupe: pending.eventId,
       title: `开箱 · ${loot.name}`,
-      body: `触发条件：${reason || '完成任务'}。结果：${applied}。`,
+      body: `触发条件：${pending.reason || reason || '完成任务'}。结果：${applied}。`,
     });
+    delete s.pendingBox;
+    sysSave(s);
+    if (loot.kind === 'minute') {
+      quotaAudit('earn_box', creditedValue, `开箱奖励：${loot.name}`, { eventId: pending.eventId });
+    }
     log('BOX', '', `${loot.name}｜${applied}`);
     return { ...loot, value: creditedValue, applied };
   }

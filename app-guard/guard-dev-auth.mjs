@@ -148,7 +148,13 @@ export function createDevAuth(deps) {
       if (prevDev === undefined) delete cfg.developer;
       else cfg.developer = prevDev;
       if (paused && pauseRes && pauseRes.pause && pauseRes.pause.id) {
-        quota2.endPause({ id: pauseRes.pause.id, scope: 'consume', reason: 'dev_pause' });
+        const rb = quota2.endPause({ id: pauseRes.pause.id, scope: 'consume', reason: 'dev_pause' });
+        if (rb && rb.ok === false) log('DEV-PAUSE-ROLLBACK-ERR', '', rb.error || 'endPause rollback failed');
+      } else if (!paused && pauseRes && pauseRes.closed > 0) {
+        const rb = (Array.isArray(pauseRes.closedPauses) && pauseRes.closedPauses.length && typeof quota2.restorePauses === 'function')
+          ? quota2.restorePauses(pauseRes.closedPauses)
+          : quota2.startPause({ durationMin: 0, scope: 'consume', reason: 'dev_pause' });
+        if (rb && rb.ok === false) log('DEV-PAUSE-ROLLBACK-ERR', '', rb.error || 'restore dev_pause failed');
       }
       throw err;
     }

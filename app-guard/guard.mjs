@@ -2894,17 +2894,46 @@ async function handleAction(body) {
 
   if (type === 'pause') {
     const m = Number(body.minutes) || 30;
-    writeFileSync(UNLOCK_PATH, JSON.stringify({
-      until: new Date(Date.now() + m * 60000).toISOString(), minutes: m, at: new Date().toISOString(),
-    }, null, 2));
-    QUOTA2.startPause({ durationMin: m, scope: 'consume', reason: 'manual_pause' });
+    const pauseRes = QUOTA2.startPause({ durationMin: m, scope: 'consume', reason: 'manual_pause' });
+    if (!pauseRes || pauseRes.ok !== true) {
+      return { ok: false, msg: `暂停计费落盘失败：${(pauseRes && pauseRes.error) || '写盘失败'}` };
+    }
+    const pauseId = (pauseRes.pause && pauseRes.pause.id) || '';
+    try {
+      writeFileAtomicUtf8(UNLOCK_PATH, JSON.stringify({
+        until: new Date(Date.now() + m * 60000).toISOString(), minutes: m, pauseId, at: new Date().toISOString(),
+      }, null, 2));
+    } catch (err) {
+      const rb = pauseId
+        ? QUOTA2.endPause({ id: pauseId, scope: 'consume', excludeReason: 'dev_pause' })
+        : QUOTA2.endPause({ scope: 'consume', excludeReason: 'dev_pause' });
+      if (!rb || rb.ok !== true) log('MANUAL-PAUSE-ROLLBACK-ERR', '', (rb && rb.error) || 'rollback failed');
+      return { ok: false, msg: `写入放行凭证失败：${(err && err.message) || String(err)}` };
+    }
     log('MANUAL-PAUSE', '', `${m} 分钟（界面操作）`);
     return { ok: true, msg: `已暂停计费 ${m} 分钟` };
   }
 
   if (type === 'resume') {
-    writeFileSync(UNLOCK_PATH, JSON.stringify({ until: null, at: new Date().toISOString() }, null, 2));
-    QUOTA2.endPause({ scope: 'consume' });
+    const active = QUOTA2.activePauses().filter((it) => it && (it.scope === 'consume' || it.scope === 'all'));
+    const nonDevActive = active.filter((it) => it.reason !== 'dev_pause');
+    const devActive = active.some((it) => it.reason === 'dev_pause');
+    if (devActive && nonDevActive.length === 0) {
+      return { ok: false, error: 'dev_pause_active', msg: '当前由开发者模式暂停计费，请在开发者设置中恢复' };
+    }
+    const endRes = QUOTA2.endPause({ scope: 'consume', excludeReason: 'dev_pause' });
+    if (!endRes || endRes.ok !== true) {
+      return { ok: false, msg: `恢复计费落盘失败：${(endRes && endRes.error) || '写盘失败'}` };
+    }
+    try {
+      writeFileAtomicUtf8(UNLOCK_PATH, JSON.stringify({ until: null, at: new Date().toISOString() }, null, 2));
+    } catch (err) {
+      if (Array.isArray(endRes.closedPauses) && endRes.closedPauses.length) {
+        const rb = QUOTA2.restorePauses(endRes.closedPauses);
+        if (!rb || rb.ok !== true) log('MANUAL-RESUME-ROLLBACK-ERR', '', (rb && rb.error) || 'restore failed');
+      }
+      return { ok: false, msg: `清除放行凭证失败：${(err && err.message) || String(err)}` };
+    }
     return { ok: true, msg: '已恢复计费' };
   }
 
@@ -3771,8 +3800,8 @@ function startUi(port) {
       return res.end(JSON.stringify(r));
     }
 
-    if ((url.startsWith('/api/growth/') || url.startsWith('/api/memory/')) && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH: activeWatch(), OBSIDIAN: activeObsidian(), SENSOR_BUS, CAMERA_STATE: activeCameraState(), MEMORY_STORE, embedText: activeAiOn() ? embedMemoryText : async () => null, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText: activeAiOn() ? chatText : null, aiDispatch: activeAiOn() ? AI_DISPATCH : null, quotaAudit, flushValidStudy: settleValidStudy, log })) return;
-    if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency' || url === '/api/ledger/pause/end') && await handleCopilotRoutes(req, res, { cloudChat: activeAiOn() ? cloudChat : null, cliAgents: activeAiOn() ? CLI_AGENTS : null, aiDispatch: activeAiOn() ? AI_DISPATCH : null, journal: COPILOT_JOURNAL, pendingActions: COPILOT_PENDING_ACTIONS, MEMORY_STORE, embedText: activeAiOn() ? embedMemoryText : async () => null, CAMERA_STATE: activeCameraState(), OBSIDIAN: activeObsidian(), isLoopback, url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH: activeWatch(), SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText: activeAiOn() ? chatText : null, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext: activeObsidian() ? buildFullObsidianContext : () => '', isSubstantiveNote, log })) return;
+    if ((url.startsWith('/api/growth/') || url.startsWith('/api/memory/')) && await handleGrowthRoutes(req, res, { url, port, cors, originOk, isExtOrigin, readBody, GROWTH, QUOTA2, VALIDT, WATCH: activeWatch(), OBSIDIAN: activeObsidian(), SENSOR_BUS, CAMERA_STATE: activeCameraState(), MEMORY_STORE, embedText: activeAiOn() ? embedMemoryText : async () => null, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText: activeAiOn() ? chatText : null, aiDispatch: activeAiOn() ? AI_DISPATCH : null, isAiPluginActive: PLUGIN_KERNEL.getPluginGuard('ai-engine'), quotaAudit, flushValidStudy: settleValidStudy, log })) return;
+    if ((url.startsWith('/api/growth/') || url === '/api/ext/brake-context' || url === '/api/ledger/emergency' || url === '/api/ledger/pause/end') && await handleCopilotRoutes(req, res, { cloudChat: activeAiOn() ? cloudChat : null, cliAgents: activeAiOn() ? CLI_AGENTS : null, aiDispatch: activeAiOn() ? AI_DISPATCH : null, isAiPluginActive: PLUGIN_KERNEL.getPluginGuard('ai-engine'), journal: COPILOT_JOURNAL, pendingActions: COPILOT_PENDING_ACTIONS, MEMORY_STORE, embedText: activeAiOn() ? embedMemoryText : async () => null, CAMERA_STATE: activeCameraState(), OBSIDIAN: activeObsidian(), isLoopback, url, port, cors, originOk, readBody, GROWTH, QUOTA2, VALIDT, WATCH: activeWatch(), SSE_CLIENTS, MAX_SSE_CLIENTS, UNLOCK_PATH, PAGE, cfg, emitSystemPulse, getAttentionCoherence, resolveT2, modelCfgOf, chatText: activeAiOn() ? chatText : null, quotaAudit, gradeFeynmanOffline, buildFullObsidianContext: activeObsidian() ? buildFullObsidianContext : () => '', isSubstantiveNote, log })) return;
 
     if (url === '/api/ledger/adjust' && req.method === 'POST') {
       if (!originOk(req, port)) {
