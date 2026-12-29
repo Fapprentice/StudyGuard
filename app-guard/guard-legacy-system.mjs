@@ -181,7 +181,7 @@ export function createLegacySystem(deps) {
       if (s.lastBoxDate && s.lastBoxDate !== today) s.lastBoxDone = 0;
       s.lastBoxDate = today;
       s.lastBoxDone = (s.lastBoxDone || 0) + pending.boxStep;
-    } else if (s.lastBoxDate && s.lastBoxDate !== today) {
+    } else if (pendingCreatedDate !== today || (s.lastBoxDate && s.lastBoxDate !== today)) {
       s.lastBoxDate = today;
       s.lastBoxDone = 0;
     }

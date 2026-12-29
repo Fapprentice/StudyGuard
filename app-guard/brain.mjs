@@ -232,6 +232,7 @@ export function modelCfgOf(pageCfg, b = {}) {
   if (override.provider) t2.provider = override.provider;
   if (override.protocol) t2.protocol = override.protocol;
   else if (providerChanged) delete t2.protocol;
+  if (providerChanged) delete t2.kind;
   if (override.baseUrl) t2.baseUrl = override.baseUrl;
   else if (providerChanged) delete t2.baseUrl;
   if (Array.isArray(override.baseUrls)) t2.baseUrls = override.baseUrls;

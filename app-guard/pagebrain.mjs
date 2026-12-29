@@ -207,7 +207,7 @@ export function resolveT2(cfg = DEFAULT_PAGE_CFG) {
   const t2 = (cfg && cfg.t2) || {};
   const providerKey = t2.provider || (t2.kind === 'openai' ? 'custom' : 'deepseek');
   const preset = PROVIDERS[providerKey] || PROVIDERS.custom;
-  const protocol = t2.protocol || (t2.kind === 'openai' ? 'openai' : preset.protocol);
+  const protocol = t2.protocol || ((!t2.provider && t2.kind === 'openai') ? 'openai' : preset.protocol);
   const baseUrl = String(t2.baseUrl || preset.baseUrl || '').replace(/\/+$/, '');
   const model = String(t2.model || (preset.models && preset.models[0]) || '');
   const apiKey = expandKey(t2.apiKey || '', t2.disableEnvKey ? '' : (preset.keyEnv || ''));
