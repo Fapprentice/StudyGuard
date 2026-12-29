@@ -318,7 +318,7 @@ export function createQuota2({
     return { ok: true, pause: item };
   }
 
-  function endPause({ id = null, scope = null, now = nowFn() } = {}) {
+  function endPause({ id = null, scope = null, reason = null, excludeReason = null, now = nowFn() } = {}) {
     const q = p();
     const endIso = (now instanceof Date ? now : new Date(now)).toISOString();
     const endMs = toMs(endIso);
@@ -329,6 +329,8 @@ export function createQuota2({
       if (!isOpen) continue;
       if (id && it.id !== id) continue;
       if (scope && it.scope !== scope) continue;
+      if (reason && it.reason !== reason) continue;
+      if (excludeReason && it.reason === excludeReason) continue;
       it.endAt = endIso;
       closed++;
     }

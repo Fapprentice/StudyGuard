@@ -22,8 +22,15 @@ export function isPathInsideVault(vaultPath, targetPath) {
 export async function handleAiRoutes(req, res, {
   url, port, cors, originOk, tokenOk, readBody, emitSystemPulse,
   AGENT, OBSIDIAN, HEALTH, GROWTH, QUOTA2, ACTIVITY, WATCH, LOCAL_AI_RUNTIME = null,
-  getAiModelCfg, getCloudModelCfg = null, aiDispatch = null, quotaAudit,
+  getAiModelCfg, getCloudModelCfg = null, aiDispatch = null, isAiPluginActive = null, quotaAudit,
 }) {
+  const aiActive = () => (typeof isAiPluginActive === 'function' ? isAiPluginActive() : true);
+  const sendAiDisabled = () => sendJson(res, 503, {
+    ok: false,
+    error: 'plugin_disabled',
+    pluginId: 'ai-engine',
+    msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。',
+  }, cors);
   const hasModel = (mcfg) => Boolean(mcfg && (mcfg.local || mcfg.apiKey) && mcfg.baseUrl && mcfg.model);
   const canUseAi = (mcfg) => hasModel(mcfg) || Boolean(aiDispatch && aiDispatch.isAvailable({ scope: 'modules', localCfg: mcfg }));
   const fetchOpts = (deep = false) => (aiDispatch ? { fetchPost: aiDispatch.createFetchPost({ scope: 'modules', deep }) } : undefined);
@@ -32,6 +39,7 @@ export async function handleAiRoutes(req, res, {
   if (url === '/api/ai/vision-note' && req.method === 'POST') {
     if (!originOk(req, port) && !tokenOk(req, AGENT.lanToken)) return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
     const body = await readBody(req, 8 * 1024 * 1024);
+    if (!aiActive()) return sendAiDisabled();
     const localMcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
     const cloudMcfg = typeof getCloudModelCfg === 'function' ? getCloudModelCfg() : null;
     const preferCloudVision = body.useCloud !== false && cloudMcfg && !cloudMcfg.local && cloudMcfg.apiKey && cloudMcfg.baseUrl && cloudMcfg.model;
@@ -91,6 +99,7 @@ export async function handleAiRoutes(req, res, {
   if (url === '/api/ai/feynman/quiz' && req.method === 'POST') {
     if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
     const body = await readBody(req);
+    if (!aiActive()) return sendAiDisabled();
     const artifactId = String(body.artifactId || '').trim();
     const force = !!body.force;
     const q = GROWTH.loadQuests();
@@ -128,6 +137,7 @@ export async function handleAiRoutes(req, res, {
   if (url === '/api/ai/feynman/grade' && req.method === 'POST') {
     if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
     const body = await readBody(req);
+    if (!aiActive()) return sendAiDisabled();
     const artifactId = String(body.artifactId || '').trim();
     const answer = String(body.answer || '').trim();
     const q = GROWTH.loadQuests();
@@ -246,6 +256,7 @@ export async function handleAiRoutes(req, res, {
       return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
     }
     const body = await readBody(req);
+    if (!aiActive()) return sendAiDisabled();
     const artifactId = String((body && body.artifactId) || '').trim();
     const answer = String((body && (body.answer || body.userAnswer)) || '').trim();
     const rewardMin = 10;
@@ -345,6 +356,7 @@ export async function handleAiRoutes(req, res, {
       return sendJson(res, 403, { ok: false, msg: '仅接受本机或浏览器扩展调用' }, cors);
     }
     const body = await readBody(req);
+    if (!aiActive()) return sendAiDisabled();
     const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
     if (!canUseAi(mcfg)) return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
     try {
@@ -389,6 +401,7 @@ export async function handleAiRoutes(req, res, {
   if (url === '/api/ai/auto-draft' && req.method === 'POST') {
     if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
     const body = await readBody(req);
+    if (!aiActive()) return sendAiDisabled();
     const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
     if (!canUseAi(mcfg)) return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
     const q = GROWTH.loadQuests();
@@ -434,6 +447,7 @@ export async function handleAiRoutes(req, res, {
   if (url === '/api/ai/briefing' && req.method === 'POST') {
     if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
     const body = await readBody(req);
+    if (!aiActive()) return sendAiDisabled();
     const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
     if (!canUseAi(mcfg)) return sendJson(res, 400, { ok: false, error: '本地模型未就绪' }, cors);
     const profile = GROWTH.getProfile();
@@ -467,6 +481,7 @@ export async function handleAiRoutes(req, res, {
       return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
     }
     const body = await readBody(req);
+    if (!aiActive()) return sendAiDisabled();
     const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
     const q = GROWTH.loadQuests();
     const activeMain = (q.main || []).find((m) => m && m.status !== 'done') || (q.main || [])[0] || null;
@@ -507,6 +522,7 @@ export async function handleAiRoutes(req, res, {
     if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
     if (!LOCAL_AI_RUNTIME) return sendJson(res, 503, { ok: false, error: 'local AI runtime unavailable' }, cors);
     const body = await readBody(req);
+    if (!aiActive()) return sendAiDisabled();
     try {
       const saved = LOCAL_AI_RUNTIME.saveRuntimeConfig({
         executable: body && body.executable,
@@ -523,15 +539,17 @@ export async function handleAiRoutes(req, res, {
     if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
     if (!LOCAL_AI_RUNTIME) return sendJson(res, 503, { ok: false, error: 'local AI runtime unavailable' }, cors);
     const body = await readBody(req);
+    if (!aiActive()) return sendAiDisabled();
     const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
     try {
       const override = body && typeof body.executable === 'string' && body.executable.trim()
         ? { executable: body.executable, args: body.args ?? [], cwd: body.cwd ?? '' }
         : null;
-      const result = await LOCAL_AI_RUNTIME.start(mcfg, override);
+      const result = await LOCAL_AI_RUNTIME.start(mcfg, override, { isActive: aiActive });
       emitSystemPulse('local_ai_start', '本地 AI 模型服务已触发启动', { priority: 'low' });
       return sendJson(res, 200, result, cors);
     } catch (e) {
+      if (e && e.code === 'PLUGIN_DISABLED') return sendAiDisabled();
       return sendJson(res, 400, { ok: false, error: e.message || String(e) }, cors);
     }
   }
@@ -539,6 +557,7 @@ export async function handleAiRoutes(req, res, {
   if (url === '/api/ai/runtime/stop' && req.method === 'POST') {
     if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
     if (!LOCAL_AI_RUNTIME) return sendJson(res, 503, { ok: false, error: 'local AI runtime unavailable' }, cors);
+    if (!aiActive()) return sendAiDisabled();
     const mcfg = typeof getAiModelCfg === 'function' ? getAiModelCfg() : null;
     const result = await LOCAL_AI_RUNTIME.stop(mcfg);
     if (result.ok) emitSystemPulse('local_ai_stop', '本地 AI 模型服务已停止', { priority: 'low' });
@@ -551,6 +570,7 @@ export async function handleAiRoutes(req, res, {
       return sendJson(res, 403, { ok: false, msg: '需要本机调用或 Bearer Token' }, cors);
     }
     const body = await readBody(req, 10 * 1024 * 1024);
+    if (!aiActive()) return sendAiDisabled();
     const baseCfg = typeof getAiModelCfg === 'function' ? (getAiModelCfg() || {}) : {};
     const asrCfg = {
       ...baseCfg,

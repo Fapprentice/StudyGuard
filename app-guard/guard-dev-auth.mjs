@@ -134,11 +134,25 @@ export function createDevAuth(deps) {
   function setDeveloperPause(paused) {
     if (devUnlockedUntil <= Date.now()) return { ok: false, msg: '开发权限已锁定，请重新解锁' };
     const cfg = getCfg();
+    const prevDev = cfg.developer ? { ...cfg.developer } : undefined;
+    const pauseRes = paused
+      ? quota2.startPause({ durationMin: 0, scope: 'consume', reason: 'dev_pause' })
+      : quota2.endPause({ scope: 'consume', reason: 'dev_pause' });
+    if (pauseRes && pauseRes.ok === false) {
+      return { ok: false, msg: `更新额度暂停状态失败：${pauseRes.error || '写盘失败'}` };
+    }
     cfg.developer = { ...(cfg.developer || {}), quotaPaused: !!paused };
-    writeFileAtomic(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+    try {
+      writeFileAtomic(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+    } catch (err) {
+      if (prevDev === undefined) delete cfg.developer;
+      else cfg.developer = prevDev;
+      if (paused && pauseRes && pauseRes.pause && pauseRes.pause.id) {
+        quota2.endPause({ id: pauseRes.pause.id, scope: 'consume', reason: 'dev_pause' });
+      }
+      throw err;
+    }
     try { onCfgSaved(statSync(cfgPath).mtimeMs); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
-    if (paused) quota2.startPause({ durationMin: 0, scope: 'consume', reason: 'dev_pause' });
-    else quota2.endPause({ scope: 'consume' });
     log('DEV-QUOTA-PAUSE', '', paused ? '暂停额度消耗' : '恢复额度消耗');
     return { ok: true, ...devStatus() };
   }

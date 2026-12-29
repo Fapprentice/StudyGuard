@@ -275,11 +275,21 @@ export function createLocalAiRuntime({
     };
   }
 
-  async function start(mcfg = null, override = null) {
+  function assertActive(isActive) {
+    if (typeof isActive === 'function' && !isActive()) {
+      const err = new Error('能力插件「多引擎 AI 与本地模型」当前已关闭，已中止启动');
+      err.code = 'PLUGIN_DISABLED';
+      throw err;
+    }
+  }
+
+  async function start(mcfg = null, override = null, { isActive = null } = {}) {
+    assertActive(isActive);
     if (override && typeof override.executable === 'string' && override.executable.trim()) {
       saveRuntimeConfig(override);
     }
     const current = await getStatus(mcfg);
+    assertActive(isActive);
     if (current.running) {
       return { ok: true, alreadyRunning: true, status: current };
     }
@@ -333,11 +343,26 @@ export function createLocalAiRuntime({
     }
 
     const status = await getStatus(mcfg);
+    if (typeof isActive === 'function' && !isActive()) {
+      await stop(null, { managedOnly: true });
+      assertActive(isActive);
+    }
     return { ok: true, started: true, pid: managedPid, status };
   }
 
-  async function stop(mcfg = null) {
+  async function stop(mcfg = null, { managedOnly = false } = {}) {
     if (!isManagedAlive()) {
+      if (managedOnly) {
+        return { ok: true, alreadyStopped: true, managedOnly: true };
+      }
+      const baseUrl = String((mcfg && mcfg.baseUrl) || '').trim();
+      const isLocal = Boolean((mcfg && mcfg.local) || (baseUrl && isLocalEndpointUrl(baseUrl)));
+      if (baseUrl && !isLocal) {
+        return {
+          ok: false,
+          error: '当前模型为远程云端端点，无法从本机停止',
+        };
+      }
       const status = await getStatus(mcfg);
       if (!status.reachable) {
         return { ok: true, alreadyStopped: true, status };
@@ -349,7 +374,6 @@ export function createLocalAiRuntime({
           status,
         };
       }
-      const baseUrl = String((mcfg && mcfg.baseUrl) || '').trim();
       const port = resolveLocalPort(baseUrl);
       const pids = platform === 'win32' && port ? findListeningPidsWin32(port, execFileSyncFn) : [];
       if (!pids.length) {
@@ -393,6 +417,9 @@ export function createLocalAiRuntime({
       child.kill('SIGTERM');
     }
 
+    if (managedOnly) {
+      return { ok: true, stopped: true, pid: targetPid, managedOnly: true };
+    }
     const status = await getStatus(mcfg);
     return { ok: true, stopped: true, pid: targetPid, status };
   }

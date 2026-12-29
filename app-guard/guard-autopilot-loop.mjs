@@ -108,11 +108,22 @@ export function createAutopilotLoop(deps) {
 
   function pollGitCommit(dash, autopilotOn) {
     const watchRepo = String((dash.profile && dash.profile.sensors && dash.profile.sensors.watchRepo) || '').trim();
-    const isSafeLocalRepo = watchRepo && !/^(\\\\|\/\/)/.test(watchRepo) && path.isAbsolute(watchRepo) && existsSync(watchRepo) && (() => { try { return statSync(watchRepo).isDirectory(); } catch { return false; } })();
+    const isSafeLocalRepo = watchRepo && !/^(\\\\|\/\/)/.test(watchRepo) && path.isAbsolute(watchRepo) && existsSync(watchRepo) && (() => {
+      try {
+        return statSync(watchRepo).isDirectory();
+      } catch (err) {
+        log('AUTOPILOT-GIT-WARN', '', (err && err.message) || String(err));
+        return false;
+      }
+    })();
     if (!autopilotOn || !isSafeLocalRepo) return;
     const synergyMult = (dash.activeBuffs && dash.activeBuffs.expMultiplier) || 1;
     execFile('git', ['-C', watchRepo, 'log', '-1', '--format=%H%n%s'], { encoding: 'utf8', timeout: 2000, windowsHide: true }, (err, stdout) => {
-      if (err || !stdout) return;
+      if (err) {
+        log('AUTOPILOT-GIT-WARN', '', (err && err.message) || String(err));
+        return;
+      }
+      if (!stdout) return;
       const [hash, message] = String(stdout).trim().split(/\r?\n/);
       if (!hash) return;
       const gr = growth.settleGitCommit({ hash, message: message || '代码提交', synergyMult, remainMin: (quota2.summary() || {}).remainMin });

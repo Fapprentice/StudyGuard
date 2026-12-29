@@ -28,7 +28,7 @@ export function createAiHubPlugin({
 
   function stopLocalRuntime() {
     const mcfg = typeof getLocalModelCfg === 'function' ? getLocalModelCfg() : null;
-    Promise.resolve(localAiRuntime.stop(mcfg)).catch((err) => {
+    Promise.resolve(localAiRuntime.stop(mcfg, { managedOnly: true })).catch((err) => {
       if (typeof log === 'function') log('AI-PLUGIN-WARN', '', (err && err.message) || String(err));
       else console.error('[plugin-ai-hub] stop failed:', err);
     });

@@ -34,6 +34,7 @@ export async function handleIntegrationRoutes(req, res, {
   quotaAudit,
   onAfterRestore = null,
   aiDispatch = null,
+  isAiPluginActive = null,
   spawnProcess = spawn,
   platform = process.platform,
 }) {
@@ -52,7 +53,7 @@ export async function handleIntegrationRoutes(req, res, {
     return handleAiRoutes(req, res, {
       url, port, cors, originOk, tokenOk, readBody, emitSystemPulse,
       AGENT, OBSIDIAN, HEALTH, GROWTH, QUOTA2, ACTIVITY, WATCH, LOCAL_AI_RUNTIME,
-      projectRoot, getAiModelCfg, getCloudModelCfg, aiDispatch, quotaAudit,
+      projectRoot, getAiModelCfg, getCloudModelCfg, aiDispatch, isAiPluginActive, quotaAudit,
     });
   }
   return false;

@@ -126,18 +126,27 @@ export function createLegacySystem(deps) {
 
   function sysOpenBox(s, st, reason = '') {
     const loot = rollLoot(getSys());
-    s.counters.boxesOpened = (s.counters.boxesOpened || 0) + 1;
+    const nextBoxSeq = (s.counters.boxesOpened || 0) + 1;
     let applied = '';
+    let creditedValue = loot.value;
     if (loot.kind === 'minute') {
-      st.taskMin = (st.taskMin || 0) + loot.value;
+      const eventId = `legacy_box:${todayStr()}:${nextBoxSeq}`;
+      const got = quota2.addEarned(loot.value, { eventId, source: 'legacy_box' });
+      if (!(got > 0)) {
+        throw new Error('开箱额度入账失败，账本未落盘');
+      }
+      creditedValue = got;
+      s.counters.boxesOpened = nextBoxSeq;
+      st.taskMin = (st.taskMin || 0) + got;
       writeState(st);
-      const got = quota2.addEarned(loot.value, { source: 'legacy_box' });
-      if (got > 0) quotaAudit('earn_box', got, `开箱奖励：${loot.name}`);
-      applied = `额度 +${loot.value} 分钟`;
+      quotaAudit('earn_box', got, `开箱奖励：${loot.name}`, { eventId });
+      applied = `额度 +${got} 分钟`;
     } else if (loot.kind === 'item') {
+      s.counters.boxesOpened = nextBoxSeq;
       s.items[loot.item] = (s.items[loot.item] || 0) + (loot.n || 1);
       applied = '已放进背包';
     } else {
+      s.counters.boxesOpened = nextBoxSeq;
       applied = '什么都没抽到';
     }
     pushMsg(s, {
@@ -146,7 +155,7 @@ export function createLegacySystem(deps) {
       body: `触发条件：${reason || '完成任务'}。结果：${applied}。`,
     });
     log('BOX', '', `${loot.name}｜${applied}`);
-    return { ...loot, applied };
+    return { ...loot, value: creditedValue, applied };
   }
 
   function useSystemItem(key = '') {

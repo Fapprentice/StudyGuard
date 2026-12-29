@@ -311,16 +311,30 @@ export function createPageEngine(deps) {
     } catch (e) {
       return { ok: false, msg: '解密现有配置密钥失败：' + String(e.message || e) };
     }
+    if (raw.page !== undefined && (!raw.page || typeof raw.page !== 'object' || Array.isArray(raw.page))) {
+      return { ok: false, msg: '配置文件 page 结构无效，拒绝覆盖原配置' };
+    }
     raw.page = raw.page || {};
-    const t2 = Object.assign({}, raw.page.t2 || {});
+    if (raw.page.t2 !== undefined && (!raw.page.t2 || typeof raw.page.t2 !== 'object' || Array.isArray(raw.page.t2))) {
+      return { ok: false, msg: '配置文件 page.t2 结构无效，拒绝覆盖原配置' };
+    }
+    const prevT2 = Object.assign({}, raw.page.t2 || {});
+    const t2 = Object.assign({}, prevT2);
     const previousProvider = t2.provider;
+    const prevResolvedBase = String(resolveT2({ t2: prevT2 }).baseUrl || prevT2.baseUrl || '').trim().replace(/\/+$/, '');
+    const prevExplicitBase = String(prevT2.baseUrl || '').trim().replace(/\/+$/, '');
 
     for (const k of ['enabled', 'provider', 'protocol', 'baseUrl', 'model', 'timeoutMs', 'maxTextChars', 'temperature', 'keepAlive']) {
       if (body[k] !== undefined) t2[k] = body[k];
     }
     if (body.provider && body.provider !== previousProvider && body.protocol === undefined) t2.protocol = '';
+    const nextResolvedBase = String(resolveT2({ t2 }).baseUrl || t2.baseUrl || '').trim().replace(/\/+$/, '');
+    const nextExplicitBase = String(t2.baseUrl || '').trim().replace(/\/+$/, '');
+    const endpointChanged = Boolean(prevResolvedBase && nextResolvedBase && prevResolvedBase !== nextResolvedBase)
+      || (body.baseUrl !== undefined && prevExplicitBase !== nextExplicitBase);
     if (body.clearKey) t2.apiKey = '';
     else if (typeof body.apiKey === 'string' && body.apiKey.trim()) t2.apiKey = body.apiKey.trim();
+    else if (endpointChanged) t2.apiKey = '';
 
     if (resolveT2({ t2 }).local) return { ok: false, msg: '本地模型已禁用，请选择接入的 Agent 或云端模型' };
 
@@ -342,15 +356,21 @@ export function createPageEngine(deps) {
     return { ok: true, msg: '已保存，下一次灰区页面就用新模型' };
   }
 
-  async function testPageModel(body = {}) {
-    if (!isAiEnabled()) {
+  async function testPageModel(body = {}, { isActive = null } = {}) {
+    if (!isAiEnabled() || (typeof isActive === 'function' && !isActive())) {
       return { ok: false, error: 'plugin_disabled', err: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' };
     }
     const pageCfg = getPageCfg();
+    const savedT2 = (pageCfg && pageCfg.t2 && typeof pageCfg.t2 === 'object' && !Array.isArray(pageCfg.t2)) ? pageCfg.t2 : {};
     const patch = Object.assign({}, body.t2 || body || {});
-    const savedBase = String((pageCfg.t2 || {}).baseUrl || '').replace(/\/+$/, '');
-    const reqBase = String(patch.baseUrl || '').replace(/\/+$/, '');
-    const baseChanged = !!(reqBase && savedBase && reqBase !== savedBase);
+    if (patch.provider && patch.provider !== savedT2.provider && patch.protocol === undefined) patch.protocol = '';
+    const savedResolvedBase = String(resolveT2({ t2: savedT2 }).baseUrl || savedT2.baseUrl || '').trim().replace(/\/+$/, '');
+    const candidateT2 = Object.assign({}, savedT2, patch);
+    const nextResolvedBase = String(resolveT2({ t2: candidateT2 }).baseUrl || candidateT2.baseUrl || '').trim().replace(/\/+$/, '');
+    const savedBase = String(savedT2.baseUrl || '').trim().replace(/\/+$/, '');
+    const reqBase = String(patch.baseUrl || '').trim().replace(/\/+$/, '');
+    const baseChanged = Boolean(reqBase && savedBase && reqBase !== savedBase)
+      || Boolean(savedResolvedBase && nextResolvedBase && savedResolvedBase !== nextResolvedBase);
     if (!patch.apiKey) {
       if (baseChanged) {
         patch.apiKey = '';
@@ -358,8 +378,7 @@ export function createPageEngine(deps) {
         delete patch.apiKey;
       }
     }
-    if (patch.provider && patch.provider !== (pageCfg.t2 || {}).provider && patch.protocol === undefined) patch.protocol = '';
-    const merged = Object.assign({}, pageCfg, { t2: Object.assign({}, pageCfg.t2 || {}, patch) });
+    const merged = Object.assign({}, pageCfg, { t2: Object.assign({}, savedT2, patch) });
     return await testModel(merged);
   }
 

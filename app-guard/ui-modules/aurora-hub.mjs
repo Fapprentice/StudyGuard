@@ -218,18 +218,28 @@ function initAuroraHub() {
     };
     document.getElementById('hubCloudSave').onclick = async () => {
       const desiredMode = document.getElementById('hubCloudMode').value;
-      let r = await apiJson('/api/ai/cloud-chat', { method: 'POST', body: JSON.stringify(collectCloud('save')) });
+      let r;
+      try {
+        r = await apiJson('/api/ai/cloud-chat', { method: 'POST', body: JSON.stringify(collectCloud('save')) });
+      } catch (err) {
+        toast(`保存请求失败：${(err && err.message) || '网络异常'}`);
+        return;
+      }
       let modeErr = '';
       if (r && r.ok !== false && r.enabled && desiredMode && desiredMode !== r.mode) {
-        const mr = await apiJson('/api/ai/cloud-chat', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'mode', mode: desiredMode, revision: r.revision }),
-        });
-        if (mr && mr.ok !== false) r = mr;
-        else modeErr = (mr && (mr.error || mr.msg)) || '模式切换失败';
+        try {
+          const mr = await apiJson('/api/ai/cloud-chat', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'mode', mode: desiredMode, revision: r.revision }),
+          });
+          if (mr && mr.ok !== false) r = mr;
+          else modeErr = (mr && (mr.error || mr.msg)) || '模式切换失败';
+        } catch (err) {
+          modeErr = (err && err.message) || '模式切换网络异常';
+        }
       }
-      if (r.ok === false) {
-        toast(r.error || '保存失败');
+      if (!r || r.ok === false) {
+        toast((r && (r.error || r.msg)) || '保存失败');
       } else if (modeErr) {
         toast(`配置已保存，但副脑模式切换失败：${modeErr}`);
       } else {

@@ -149,3 +149,39 @@ export function createSecretStore({ dataDir, useDpapi = process.platform === 'wi
     getMode,
   };
 }
+
+export function isRawSecretKey(v) {
+  const s = String(v || '').trim();
+  return !!(s && !s.startsWith(PREFIX) && !/^\$\{[A-Z0-9_]+\}$/.test(s));
+}
+
+export function secretKeyHolders(obj) {
+  if (!obj || typeof obj !== 'object') return [];
+  const holders = [obj.brain, obj.system && obj.system.brain, obj.cloud, obj.page && obj.page.t2];
+  if (obj.page && obj.page.t2 && Array.isArray(obj.page.t2.backups)) {
+    for (const b of obj.page.t2.backups) holders.push(b);
+  }
+  return holders.filter((h) => h && typeof h === 'object');
+}
+
+export function unprotectConfigSecrets(obj, secretStore) {
+  if (!obj || typeof obj !== 'object') return false;
+  let hadPlain = false;
+  for (const holder of secretKeyHolders(obj)) {
+    if (typeof holder.apiKey === 'string' && holder.apiKey) {
+      if (isRawSecretKey(holder.apiKey)) hadPlain = true;
+      else if (holder.apiKey.startsWith(PREFIX)) holder.apiKey = secretStore.decryptString(holder.apiKey);
+    }
+  }
+  return hadPlain;
+}
+
+export function protectConfigJsonText(jsonText, secretStore) {
+  const obj = JSON.parse(jsonText);
+  for (const holder of secretKeyHolders(obj)) {
+    if (isRawSecretKey(holder.apiKey)) {
+      holder.apiKey = secretStore.encryptString(holder.apiKey);
+    }
+  }
+  return JSON.stringify(obj, null, 2);
+}

@@ -1,6 +1,7 @@
 // 外部 Agent 异步任务队列、站点裁决缓存与 pagebrain/brain 桥接
 // 全部状态文件通过 writeFileAtomic 原子落盘，避免强杀进程导致 JSON 截断。
 
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 export const AGENT_POLL_TTL_MS = 10 * 60 * 1000;
@@ -98,7 +99,13 @@ export function createAgentJobQueue(deps) {
   }
 
   function readJobs() {
-    const j = readJson(JOB_PATH, {});
+    const j = existsSync(JOB_PATH) ? readJson(JOB_PATH, null, true) : readJson(JOB_PATH, {});
+    if (!j || typeof j !== 'object' || Array.isArray(j)) {
+      throw new Error('Agent 任务队列文件结构无效，拒绝覆盖');
+    }
+    if (j.items !== undefined && !Array.isArray(j.items)) {
+      throw new Error('Agent 任务队列 items 字段无效，拒绝覆盖');
+    }
     return {
       seq: Number(j.seq) || 0,
       items: Array.isArray(j.items) ? j.items : [],
@@ -151,7 +158,13 @@ export function createAgentJobQueue(deps) {
   }
 
   function readAgentVerdict() {
-    const d = readJson(AGENT_VERDICT_PATH, {});
+    const d = existsSync(AGENT_VERDICT_PATH) ? readJson(AGENT_VERDICT_PATH, null, true) : readJson(AGENT_VERDICT_PATH, {});
+    if (!d || typeof d !== 'object' || Array.isArray(d)) {
+      throw new Error('Agent 站点裁决缓存结构无效，拒绝覆盖');
+    }
+    if (d.hosts !== undefined && (!d.hosts || typeof d.hosts !== 'object' || Array.isArray(d.hosts))) {
+      throw new Error('Agent 站点裁决缓存 hosts 字段无效，拒绝覆盖');
+    }
     return { hosts: (d && typeof d.hosts === 'object' && d.hosts) || {} };
   }
 
@@ -281,13 +294,17 @@ export function createAgentJobQueue(deps) {
       const title = String(ans.title || '').slice(0, 40);
       const body = String(ans.body || '').slice(0, 220);
       if (!title && !body) return { ok: false, msg: '得给一句 title 或 body' };
+      const s = sysLoad();
+      pushMsg(s, {
+        kind: 'say',
+        tone: 'info',
+        dedupe: `job:${it.id}:${todayStr()}`,
+        title: title || '系统',
+        body: body || '',
+      });
+      sysSave(s);
       it.status = 'done';
       writeJobs(j);
-      try {
-        const s = sysLoad();
-        pushMsg(s, { kind: 'say', tone: 'info', dedupe: '', title: title || '系统', body: body || '' });
-        sysSave(s);
-      } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
       log('JOB-ANSWER', 'text', `${it.id}｜${title}`);
       return { ok: true, msg: '已经替系统说出来了', effect: 'spoke' };
     }

@@ -269,7 +269,7 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
     });
     assert.equal(lock2.status, 400);
 
-    // 6) Short rest does not inflate emergency releaseCount, and /api/ledger/pause/end resumes billing early
+    // 6) Short rest does not inflate emergency releaseCount, and /api/ledger/pause/end does not close dev_pause
     const restRes = await fetch(`${base}/api/ledger/emergency`, {
       method: 'POST',
       headers: localJsonHeaders,
@@ -280,6 +280,46 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
     assert.equal(restJson.kind, 'short_rest');
     assert.equal(restJson.quota.paused, true);
 
+    const healthAfterRest = await (await fetch(`${base}/api/system/health`, { headers: { Origin: base } })).json();
+    const todayAct = Array.isArray(healthAfterRest.activity) ? healthAfterRest.activity[0] : null;
+    assert.equal(todayAct ? (todayAct.releaseCount || 0) : 0, 0, 'short_rest must not increment releaseCount');
+
+    // Ends only short_rest while dev_pause from step 4 remains active
+    const endShortRestRes = await fetch(`${base}/api/ledger/pause/end`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: '{}',
+    });
+    assert.equal(endShortRestRes.status, 200);
+    const endShortRestJson = await endShortRestRes.json();
+    assert.equal(endShortRestJson.closed, 1);
+    assert.equal(endShortRestJson.quota.paused, true);
+
+    // Calling pause/end when only dev_pause is active must return 409 dev_pause_active
+    const blockedDevEnd = await fetch(`${base}/api/ledger/pause/end`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: '{}',
+    });
+    assert.equal(blockedDevEnd.status, 409);
+    assert.equal((await blockedDevEnd.json()).error, 'dev_pause_active');
+
+    // Ending dev_pause via dev endpoint resumes billing cleanly
+    const devUnpause = await fetch(`${base}/api/dev/quota/pause`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ paused: false }),
+    });
+    assert.equal(devUnpause.status, 200);
+    assert.equal((await devUnpause.json()).quotaPaused, false);
+
+    // Now short_rest -> pause/end resumes paused=false cleanly
+    const restRes2 = await fetch(`${base}/api/ledger/emergency`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ kind: 'short_rest', minutes: 5, reason: '二次休整' }),
+    });
+    assert.equal(restRes2.status, 200);
     const endPauseRes = await fetch(`${base}/api/ledger/pause/end`, {
       method: 'POST',
       headers: localJsonHeaders,

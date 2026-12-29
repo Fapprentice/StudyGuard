@@ -69,7 +69,7 @@ import { createSensorBus } from './sensor-bus.mjs';
 import { createObsidianBridge } from './obsidian-bridge.mjs';
 // 统一子系统健康诊断、DPAPI 凭据加密存储与外部集成路由模块
 import { createHealthMonitor } from './health-monitor.mjs';
-import { createSecretStore } from './secret-store.mjs';
+import { createSecretStore, protectConfigJsonText, unprotectConfigSecrets } from './secret-store.mjs';
 import { handleIntegrationRoutes } from './routes-integration.mjs';
 import { isAllowedLoopbackHost, readJsonBody, writeFileAtomicUtf8 } from './http-utils.mjs';
 import { handleGrowthRoutes } from './routes-growth.mjs';
@@ -151,42 +151,16 @@ const AI_DISPATCH = createAiDispatcher({
   log: (...a) => log(...a),
 });
 
-function isRawSecretKey(v) {
-  const s = String(v || '').trim();
-  return !!(s && !s.startsWith('enc:v1:') && !/^\$\{[A-Z0-9_]+\}$/.test(s));
-}
-function secretKeyHolders(obj) {
-  if (!obj || typeof obj !== 'object') return [];
-  const holders = [obj.brain, obj.system && obj.system.brain, obj.cloud, obj.page && obj.page.t2];
-  if (obj.page && obj.page.t2 && Array.isArray(obj.page.t2.backups)) {
-    for (const b of obj.page.t2.backups) holders.push(b);
-  }
-  return holders.filter((h) => h && typeof h === 'object');
-}
 function unprotectCfgSecrets(obj) {
-  if (!obj || typeof obj !== 'object') return false;
-  let hadPlain = false;
-  for (const holder of secretKeyHolders(obj)) {
-    if (typeof holder.apiKey === 'string' && holder.apiKey) {
-      if (isRawSecretKey(holder.apiKey)) hadPlain = true;
-      else if (holder.apiKey.startsWith('enc:v1:')) holder.apiKey = SECRET_STORE.decryptString(holder.apiKey);
-    }
-  }
-  return hadPlain;
+  return unprotectConfigSecrets(obj, SECRET_STORE);
 }
 function protectCfgJsonText(jsonText) {
-  const obj = JSON.parse(jsonText);
-  for (const holder of secretKeyHolders(obj)) {
-    if (isRawSecretKey(holder.apiKey)) {
-      holder.apiKey = SECRET_STORE.encryptString(holder.apiKey);
-    }
-  }
-  return JSON.stringify(obj, null, 2);
+  return protectConfigJsonText(jsonText, SECRET_STORE);
 }
 
 let cfg = JSON.parse(readFileSync(CFG_PATH, 'utf8'));
 if (unprotectCfgSecrets(cfg)) {
-  try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+  try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch (err) { console.error('[config-boot] 密钥加密迁移写入失败：', (err && err.message) || String(err)); }
 }
 if (cfg.task?.autoDispatch && Object.prototype.hasOwnProperty.call(cfg.task.autoDispatch, 'context')) {
   delete cfg.task.autoDispatch.context;
@@ -202,11 +176,11 @@ if (!cfg.watch || typeof cfg.watch !== 'object') {
   const merged = { ...structuredClone(WATCH_DEFAULT), ...cfg.watch };
   if (JSON.stringify(merged) !== JSON.stringify(cfg.watch)) {
     cfg.watch = merged;
-    try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+    try { writeFileAtomic(CFG_PATH, JSON.stringify(cfg, null, 2), 'utf8'); } catch (err) { console.error('[config-boot] 写入 watch 默认配置失败：', (err && err.message) || String(err)); }
   }
 }
 let cfgStamp = 0;
-try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { log('GUARD-WARN', '', (err && err.message) || String(err)); }
+try { cfgStamp = statSync(CFG_PATH).mtimeMs; } catch (err) { console.error('[config-boot] 读取配置时间戳失败：', (err && err.message) || String(err)); }
 
 const MODE = cfg.mode || 'quota';
 let INTERVAL = Math.max(2, cfg.intervalSec || 4) * 1000;
@@ -3697,6 +3671,7 @@ function startUi(port) {
         getAiModelCfg: getLocalAiModelCfg,
         getCloudModelCfg: getCloudAiModelCfg,
         aiDispatch: activeAiOn() ? AI_DISPATCH : null,
+        isAiPluginActive: PLUGIN_KERNEL.getPluginGuard('ai-engine'),
         quotaAudit,
         onAfterRestore: () => {
           const ok = reloadCfgIfChanged(true);
@@ -4068,13 +4043,18 @@ function startUi(port) {
     }
 
     if (url === '/api/page/model/test' && req.method === 'POST') {
-      if (!activeAiOn()) {
+      const aiGuard = PLUGIN_KERNEL.getPluginGuard('ai-engine');
+      if (!aiGuard()) {
         res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
         return res.end(JSON.stringify({ ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }));
       }
       const body = await readBody(req);
-      const r = await testPageModel(body);
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+      if (!aiGuard()) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+        return res.end(JSON.stringify({ ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }));
+      }
+      const r = await testPageModel(body, { isActive: aiGuard });
+      res.writeHead(r && r.error === 'plugin_disabled' ? 503 : 200, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
       return res.end(JSON.stringify(r));
     }
 
@@ -4138,11 +4118,16 @@ function startUi(port) {
 
     // 试写一句：不落盘、不进消息队列，纯粹看这个人格此刻会说什么
     if (url === '/api/system/brain/test' && req.method === 'POST') {
-      if (!activeAiOn()) {
+      const aiGuard = PLUGIN_KERNEL.getPluginGuard('ai-engine');
+      if (!aiGuard()) {
         res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
         return res.end(JSON.stringify({ ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }));
       }
       const body = await readBody(req);
+      if (!aiGuard()) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', ...cors });
+        return res.end(JSON.stringify({ ok: false, error: 'plugin_disabled', pluginId: 'ai-engine', msg: '能力插件「多引擎 AI 与本地模型」当前已关闭，请在插件管理中启用。' }));
+      }
       const b = { ...(SYS.brain || DEFAULT_BRAIN), ...(body && body.brain ? body.brain : {}) };
       const savedBase = String((SYS.brain || {}).baseUrl || '').replace(/\/+$/, '');
       const reqBase = String((body && body.brain && body.brain.baseUrl) || '').replace(/\/+$/, '');

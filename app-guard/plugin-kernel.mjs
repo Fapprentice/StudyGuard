@@ -37,6 +37,7 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
   const plugins = new Map();
   let persisted = readPersistedState(statePath);
   let activated = autoActivate;
+  let disposed = false;
 
   function saveState() {
     const out = {};
@@ -123,8 +124,14 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
 
   function getService(id) {
     const entry = requireEntry(id);
-    if (!entry.enabled) return null;
+    if (disposed || !entry.enabled || (activated && !entry.active)) return null;
     return entry.plugin.service ?? null;
+  }
+
+  function getPluginGuard(id) {
+    const entry = requireEntry(id);
+    const capturedEpoch = entry.epoch;
+    return () => !disposed && entry.enabled && (!activated || entry.active) && entry.epoch === capturedEpoch;
   }
 
   function applyEnabled(id, enabled) {
@@ -132,7 +139,8 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
       throw new TypeError('setEnabled requires a boolean enabled flag');
     }
     const entry = requireEntry(id);
-    if (entry.enabled !== enabled) {
+    const needsTransition = entry.enabled !== enabled || Boolean(entry.fault) || (activated && entry.active !== enabled);
+    if (needsTransition) {
       const prevEnabled = entry.enabled;
       const prevActive = entry.active;
       entry.enabled = enabled;
@@ -148,13 +156,16 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
           }
         }
         saveState();
+        entry.fault = '';
       } catch (err) {
         let restoredActive = prevActive;
+        let rollbackMsg = '';
         if (activated && enabled && !prevActive && entry.active && typeof entry.plugin.onDisable === 'function') {
           try {
             entry.plugin.onDisable();
             restoredActive = false;
           } catch (rollbackErr) {
+            rollbackMsg = (rollbackErr && rollbackErr.message) || String(rollbackErr);
             console.error(`[plugin-kernel] rollback onDisable failed for ${entry.id}:`, rollbackErr);
             restoredActive = true;
           }
@@ -163,12 +174,14 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
             entry.plugin.onEnable();
             restoredActive = true;
           } catch (rollbackErr) {
+            rollbackMsg = (rollbackErr && rollbackErr.message) || String(rollbackErr);
             console.error(`[plugin-kernel] rollback onEnable failed for ${entry.id}:`, rollbackErr);
             restoredActive = false;
           }
         }
         entry.enabled = prevEnabled;
         entry.active = restoredActive;
+        entry.fault = (activated && entry.active !== entry.enabled) ? (rollbackMsg || (err && err.message) || 'rollback_failed') : '';
         entry.epoch += 1;
         throw err;
       }
@@ -209,19 +222,16 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
   }
 
   function describeEntrySync(entry) {
-    let status = null;
-    if (typeof entry.plugin.getStatus === 'function') {
-      const res = entry.plugin.getStatus(entry.enabled);
-      status = (res && typeof res.then === 'function') ? null : res;
-    }
     return {
       id: entry.id,
       name: entry.name,
       description: entry.description,
       category: entry.category,
       enabled: entry.enabled,
+      active: entry.active,
+      fault: entry.fault || '',
       uiSlots: entry.uiSlots.slice(),
-      status,
+      status: null,
     };
   }
 
@@ -236,6 +246,8 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
       description: entry.description,
       category: entry.category,
       enabled: entry.enabled,
+      active: entry.active,
+      fault: entry.fault || '',
       uiSlots: entry.uiSlots.slice(),
       status,
     };
@@ -262,7 +274,7 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
     for (const entry of plugins.values()) {
       if (typeof entry.plugin.matchesRoute !== 'function') continue;
       if (!entry.plugin.matchesRoute(url, req.method)) continue;
-      if (!entry.enabled) {
+      if (disposed || !entry.enabled || (activated && !entry.active)) {
         sendJson(res, 503, {
           ok: false,
           error: 'plugin_disabled',
@@ -273,7 +285,7 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
       }
       if (typeof entry.plugin.handleRoute === 'function') {
         const reqEpoch = entry.epoch;
-        const isPluginActive = () => entry.enabled && entry.epoch === reqEpoch;
+        const isPluginActive = () => !disposed && entry.enabled && (!activated || entry.active) && entry.epoch === reqEpoch;
         const handled = await entry.plugin.handleRoute(req, res, { ...ctx, isPluginActive });
         if (handled) return true;
       }
@@ -324,8 +336,10 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
   }
 
   function dispose() {
+    disposed = true;
     activated = false;
     for (const entry of plugins.values()) {
+      entry.epoch += 1;
       entry.active = false;
       if (typeof entry.plugin.dispose === 'function') {
         entry.plugin.dispose();
@@ -338,6 +352,7 @@ export function createPluginKernel({ dataDir, onChange = null, autoActivate = tr
     activate,
     isEnabled,
     getService,
+    getPluginGuard,
     setEnabled,
     reload,
     list,

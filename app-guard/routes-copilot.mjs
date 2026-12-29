@@ -1,4 +1,5 @@
 ﻿// StudyGuard 4.0 · 副脑对话、费曼追问与 SSE 实时脉冲路由（从 guard.mjs 拆出）
+import { existsSync, readFileSync } from 'node:fs';
 import { isAllowedLoopbackHost, sendJson, writeFileAtomicUtf8 } from './http-utils.mjs';
 import { BudgetExceededError, needsDepth, sensitive } from './ai-router.mjs';
 import {
@@ -618,40 +619,97 @@ export async function handleCopilotRoutes(req, res, {
     if (url === '/api/ledger/emergency' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
       const body = await readBody(req);
-      const isShortRest = body && body.kind === 'short_rest';
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return sendJson(res, 400, { ok: false, error: 'invalid_body', msg: '请求体必须是 JSON 对象' }, cors);
+      }
+      const kind = body.kind === undefined ? 'emergency' : String(body.kind);
+      if (kind !== 'emergency' && kind !== 'short_rest') {
+        return sendJson(res, 400, { ok: false, error: 'invalid_kind', msg: 'kind 只能是 emergency 或 short_rest' }, cors);
+      }
+      const isShortRest = kind === 'short_rest';
       const maxMin = isShortRest ? 10 : 30;
       const defaultMin = isShortRest ? 5 : 15;
-      const minutes = Math.max(5, Math.min(maxMin, Math.round(Number(body && body.minutes) || defaultMin)));
+      let minutes = defaultMin;
+      if (body.minutes !== undefined) {
+        const parsedMin = typeof body.minutes === 'number' ? body.minutes : Number(body.minutes);
+        if (
+          typeof body.minutes === 'boolean' || body.minutes === null || body.minutes === ''
+          || !Number.isFinite(parsedMin) || !Number.isInteger(parsedMin) || parsedMin < 5 || parsedMin > maxMin
+        ) {
+          return sendJson(res, 400, { ok: false, error: 'invalid_minutes', msg: `minutes 必须是 5~${maxMin} 的整数` }, cors);
+        }
+        minutes = parsedMin;
+      }
       const reason = String((body && body.reason) || (isShortRest ? '短时无计费休整' : '应急事务处理')).trim();
-      writeFileAtomicUtf8(UNLOCK_PATH, JSON.stringify({
-        until: new Date(Date.now() + minutes * 60000).toISOString(),
-        minutes,
-        reason,
-        emergency: !isShortRest,
-        shortRest: isShortRest,
-        at: new Date().toISOString(),
-      }, null, 2));
-      QUOTA2.startPause({ durationMin: minutes, scope: 'consume', reason: `${isShortRest ? 'short_rest' : 'emergency'}:${reason}` });
+      const pauseRes = QUOTA2.startPause({ durationMin: minutes, scope: 'consume', reason: `${kind}:${reason}` });
+      if (!pauseRes || pauseRes.ok !== true) {
+        return sendJson(res, 500, { ok: false, error: (pauseRes && pauseRes.error) || 'pause_write_failed', msg: '暂停计费落盘失败' }, cors);
+      }
+      const pauseId = (pauseRes.pause && pauseRes.pause.id) || '';
+      try {
+        writeFileAtomicUtf8(UNLOCK_PATH, JSON.stringify({
+          until: new Date(Date.now() + minutes * 60000).toISOString(),
+          minutes,
+          reason,
+          pauseId,
+          emergency: !isShortRest,
+          shortRest: isShortRest,
+          at: new Date().toISOString(),
+        }, null, 2));
+      } catch (err) {
+        if (pauseId) QUOTA2.endPause({ id: pauseId, scope: 'consume', excludeReason: 'dev_pause' });
+        else QUOTA2.endPause({ scope: 'consume', excludeReason: 'dev_pause' });
+        return sendJson(res, 500, { ok: false, error: (err && err.message) || 'unlock_write_failed', msg: '放行凭证落盘失败，已回滚暂停状态' }, cors);
+      }
       if (isShortRest) {
-        quotaAudit('short_rest_pause', 0, `短时休整 ${minutes} 分钟：${reason}`, { minutes, reason });
+        quotaAudit('short_rest_pause', 0, `短时休整 ${minutes} 分钟：${reason}`, { minutes, reason, pauseId });
         log('SHORT-REST', '', `${minutes} 分钟｜${reason}`);
       } else {
-        quotaAudit('emergency_pause', 0, `应急放行 ${minutes} 分钟：${reason}`, { minutes, reason });
+        quotaAudit('emergency_pause', 0, `应急放行 ${minutes} 分钟：${reason}`, { minutes, reason, pauseId });
         log('EMERGENCY-EXIT', '', `${minutes} 分钟｜${reason}`);
       }
-      return sendJson(res, 200, { ok: true, kind: isShortRest ? 'short_rest' : 'emergency', minutes, reason, quota: QUOTA2.summary() }, cors);
+      return sendJson(res, 200, { ok: true, kind, pauseId, minutes, reason, quota: QUOTA2.summary() }, cors);
     }
 
     if (url === '/api/ledger/pause/end' && req.method === 'POST') {
       if (!originOk(req, port)) return sendJson(res, 403, { ok: false, msg: '只接受本机调用' }, cors);
-      writeFileAtomicUtf8(UNLOCK_PATH, JSON.stringify({
-        until: null,
-        at: new Date().toISOString(),
-      }, null, 2));
-      QUOTA2.endPause({ scope: 'consume' });
-      quotaAudit('pause_end', 0, '提前结束休整/放行，恢复计费');
+      let storedPauseId = '';
+      if (UNLOCK_PATH && existsSync(UNLOCK_PATH)) {
+        try {
+          const parsedUnlock = JSON.parse(readFileSync(UNLOCK_PATH, 'utf8'));
+          if (parsedUnlock && typeof parsedUnlock === 'object' && typeof parsedUnlock.pauseId === 'string') {
+            storedPauseId = parsedUnlock.pauseId.trim();
+          }
+        } catch (err) {
+          log('PAUSE-END-WARN', '', (err && err.message) || String(err));
+        }
+      }
+      const active = typeof QUOTA2.activePauses === 'function'
+        ? QUOTA2.activePauses().filter((it) => it && (it.scope === 'consume' || it.scope === 'all'))
+        : [];
+      const nonDevActive = active.filter((it) => it.reason !== 'dev_pause');
+      const devActive = active.some((it) => it.reason === 'dev_pause');
+      if (devActive && nonDevActive.length === 0) {
+        return sendJson(res, 409, { ok: false, error: 'dev_pause_active', msg: '当前由开发者模式暂停计费，请在开发者设置中恢复' }, cors);
+      }
+      const targetId = (storedPauseId && nonDevActive.some((it) => it.id === storedPauseId)) ? storedPauseId : null;
+      const endRes = targetId
+        ? QUOTA2.endPause({ id: targetId, scope: 'consume', excludeReason: 'dev_pause' })
+        : QUOTA2.endPause({ scope: 'consume', excludeReason: 'dev_pause' });
+      if (!endRes || endRes.ok !== true) {
+        return sendJson(res, 500, { ok: false, error: (endRes && endRes.error) || 'pause_end_failed', msg: '恢复计费落盘失败' }, cors);
+      }
+      try {
+        writeFileAtomicUtf8(UNLOCK_PATH, JSON.stringify({
+          until: null,
+          at: new Date().toISOString(),
+        }, null, 2));
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err && err.message) || 'unlock_write_failed', msg: '清除放行凭证失败' }, cors);
+      }
+      quotaAudit('pause_end', 0, '提前结束休整/放行，恢复计费', { pauseId: targetId || '' });
       log('PAUSE-END', '', '界面提前恢复计费');
-      return sendJson(res, 200, { ok: true, quota: QUOTA2.summary() }, cors);
+      return sendJson(res, 200, { ok: true, closed: endRes.closed || 0, quota: QUOTA2.summary() }, cors);
     }
 
     // 30 秒 AI 费曼微追问：出题（复用本机已配置的 deepseek-flash，离线自动降级本地启发问题）
