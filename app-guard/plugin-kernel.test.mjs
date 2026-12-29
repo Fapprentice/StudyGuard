@@ -21,6 +21,7 @@ import { createPageEngine, maskKey } from './guard-page-engine.mjs';
 import { resolveT2 } from './pagebrain.mjs';
 import { modelCfgOf } from './brain.mjs';
 import { createAiDispatcher } from './ai-router.mjs';
+import { createLocalCliAgents } from './local-cli-agents.mjs';
 import { prepareOrExecuteAction } from './copilot-actions.mjs';
 import vm from 'node:vm';
 import { BACKUP_WHITELIST } from './backup-diagnostics.mjs';
@@ -2032,6 +2033,169 @@ test('Codex round-4 cross-module regressions: brain explicit key override, hybri
   } finally {
     if (prevOpenAiEnv === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = prevOpenAiEnv;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Codex round-5 cross-module regressions: brain baseUrls isolation, CLI fallback disable abort, dev_pause idempotency/reload trim & Dec31->Jan1 box recovery', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-codex-r5-'));
+  try {
+    // 1) brain.mjs clears inherited page.t2.baseUrls when brain overrides baseUrl with a new apiKey
+    const pageCfg = {
+      t2: {
+        provider: 'openai',
+        baseUrl: 'https://old.example.com/v1',
+        baseUrls: ['https://old-candidate.example.com/v1'],
+        model: 'gpt-4o-mini',
+        apiKey: 'sk-old-page',
+      },
+    };
+    const brainResolved = resolveT2(modelCfgOf(pageCfg, {
+      baseUrl: 'https://new-brain.example.com/v1',
+      apiKey: 'sk-new-brain',
+    }));
+    assert.deepEqual(brainResolved.bases, ['https://new-brain.example.com/v1']);
+    assert.equal(brainResolved.apiKey, 'sk-new-brain');
+
+    // 2) local-cli-agents stops fallback to 2nd CLI when plugin disabled while 1st CLI is pending
+    const cliFile = path.join(dir, 'cli-agents.json');
+    const cliCalls = [];
+    let rejectFirstCli;
+    let cliAiActive = true;
+    const cliAgents = createLocalCliAgents({
+      file: cliFile,
+      write: (p, data) => writeFileSync(p, data, 'utf8'),
+      detectImpl: () => [
+        { id: 'codex', name: 'Codex', installed: true, executable: '/bin/codex', version: '1.0' },
+        { id: 'claude', name: 'Claude', installed: true, executable: '/bin/claude', version: '1.0' },
+      ],
+      runImpl: (entry) => {
+        cliCalls.push(entry.id);
+        if (entry.id === 'codex') {
+          return new Promise((_resolve, reject) => { rejectFirstCli = reject; });
+        }
+        return Promise.resolve('second cli should not run');
+      },
+    });
+    const st0 = cliAgents.status({ refresh: true });
+    await cliAgents.run({
+      action: 'save',
+      revision: st0.revision,
+      enabled: true,
+      enabledAgents: ['codex', 'claude'],
+      activeAgent: 'codex',
+      fallbackOrder: true,
+      routeMode: 'agent',
+      scopes: ['modules'],
+      toolPolicy: 'none',
+    });
+    const stReady = cliAgents.status();
+    const inferP = cliAgents.infer(stReady, [{ role: 'user', content: 'hello' }], { isActive: () => cliAiActive });
+    await new Promise((r) => setTimeout(r, 15));
+    cliAiActive = false;
+    rejectFirstCli(new Error('first cli failed'));
+    await assert.rejects(() => inferP, (err) => err && err.code === 'PLUGIN_DISABLED');
+    assert.deepEqual(cliCalls, ['codex'], 'must NOT start second CLI after plugin disable');
+
+    // 3) quota2: idempotent dev_pause + reload preserves open manual pause + keepClosed===0 drops closed history
+    const qFile = path.join(dir, 'monthly-reload.json');
+    const q1 = createQuota2({ file: qFile, cfg: { quota2: { monthlyMinutes: 100 } } });
+    assert.equal(q1.startPause({ durationMin: 30, scope: 'consume', reason: 'manual_pause' }).ok, true);
+    for (let i = 0; i < 100; i++) {
+      const r = q1.startPause({ durationMin: 0, scope: 'consume', reason: 'dev_pause' });
+      assert.equal(r.ok, true);
+      if (i > 0) assert.equal(r.alreadyActive, true);
+    }
+    const q1Reload = createQuota2({ file: qFile, cfg: { quota2: { monthlyMinutes: 100 } } });
+    const openReasons = q1Reload.activePauses().map((x) => x.reason);
+    assert.equal(openReasons.includes('manual_pause'), true, 'manual pause must survive 100 dev_pause calls + reload');
+    assert.equal(openReasons.filter((r) => r === 'dev_pause').length, 1, 'dev_pause must be idempotent');
+
+    // Verify keepClosed === 0 does not accidentally retain all closed history via slice(-0)
+    const bigFile = path.join(dir, 'monthly-big.json');
+    const nowIso = new Date().toISOString();
+    const pastIso = new Date(Date.now() - 60_000).toISOString();
+    const manyClosed = Array.from({ length: 20 }, (_, i) => ({
+      id: `closed_${i}`, startAt: pastIso, endAt: pastIso, scope: 'consume', reason: 'old', epoch: 1,
+    }));
+    const manyOpen = Array.from({ length: 105 }, (_, i) => ({
+      id: `open_${i}`, startAt: nowIso, endAt: null, scope: 'consume', reason: `open_${i}`, epoch: 1,
+    }));
+    writeFileSync(bigFile, JSON.stringify({
+      version: 3, monthKey: nowIso.slice(0, 7), epoch: 1, baseSec: 6000,
+      pauseIntervals: [...manyClosed, ...manyOpen],
+    }), 'utf8');
+    const qBig = createQuota2({ file: bigFile, cfg: { quota2: { monthlyMinutes: 100 } } });
+    assert.equal(qBig.state().pauseIntervals.length, 105, 'when open >= 100, keepClosed===0 must drop closed history instead of slice(-0)');
+
+    // 4) Cross-month (Dec 31 -> Jan 1) pendingBox recovery must NOT double-credit Jan quota or inflate Jan 1 taskMin
+    const ymDir = path.join(dir, 'box-year-roll');
+    mkdirSync(ymDir, { recursive: true });
+    let fakeNow = new Date(2026, 11, 31, 23, 59, 50);
+    const todayFake = () => `${fakeNow.getFullYear()}-${String(fakeNow.getMonth() + 1).padStart(2, '0')}-${String(fakeNow.getDate()).padStart(2, '0')}`;
+    const qYm = createQuota2({
+      file: path.join(ymDir, 'monthly.json'),
+      cfg: { quota2: { monthlyMinutes: 100, carryOver: false } },
+      nowFn: () => fakeNow,
+    });
+    const stYmPath = path.join(ymDir, 'state.json');
+    const sysYmPath = path.join(ymDir, 'system.json');
+    writeFileSync(stYmPath, JSON.stringify({ date: '2026-12-31', taskMin: 0, appliedBoxEvents: [] }), 'utf8');
+    writeFileSync(sysYmPath, JSON.stringify({
+      exp: 0, level: 1, achieved: {}, counters: { boxesOpened: 0 }, items: {}, inbox: [], seen: {}, seq: 0,
+    }), 'utf8');
+    let failSysFinalOnce = true;
+    const legYm = createLegacySystem({
+      sysLoad: () => JSON.parse(readFileSync(sysYmPath, 'utf8')),
+      sysSave: (next) => {
+        if (failSysFinalOnce && !next.pendingBox) {
+          failSysFinalOnce = false;
+          throw new Error('dec31 final sysSave boom');
+        }
+        writeFileSync(sysYmPath, JSON.stringify(next, null, 2), 'utf8');
+      },
+      getCfg: () => ({ system: {} }),
+      cfgPath: path.join(ymDir, 'cfg.json'),
+      onCfgSaved: () => {},
+      getSys: () => ({ loot: [{ key: 'min12', w: 100, kind: 'minute', value: 12, name: '跨年宝箱' }] }),
+      setSys: () => {},
+      mergeSys: (x) => x,
+      getCharge: () => ({}),
+      getPage: () => ({}),
+      quota2: qYm,
+      writeFileAtomic: () => {},
+      todayStr: todayFake,
+      readState: () => JSON.parse(readFileSync(stYmPath, 'utf8')),
+      writeState: (next) => writeFileSync(stYmPath, JSON.stringify(next, null, 2), 'utf8'),
+      readStudy: () => ({}),
+      readTasks: () => ({ items: [] }),
+      exchangeRatioNow: () => ({ ratio: 2 }),
+      penaltyRatioNow: () => ({ active: false }),
+      quotaAudit: () => {},
+      isAiEnabled: () => false,
+      log: () => {},
+    });
+
+    // Dec 31: credits Dec pool (100 -> 112), writes Dec 31 taskMin=12, fails at final sysSave
+    assert.throws(() => legYm.sysOpenBox(JSON.parse(readFileSync(sysYmPath, 'utf8')), JSON.parse(readFileSync(stYmPath, 'utf8')), 'dec31'), /dec31 final sysSave boom/);
+    assert.equal(qYm.summary().remainMin, 112);
+    assert.equal(JSON.parse(readFileSync(stYmPath, 'utf8')).taskMin, 12);
+
+    // Advance across Dec 31 -> Jan 1 (month rollover + day rollover)
+    fakeNow = new Date(2027, 0, 1, 0, 0, 10);
+    writeFileSync(stYmPath, JSON.stringify({ date: '2027-01-01', taskMin: 0, appliedBoxEvents: [] }), 'utf8');
+    assert.equal(qYm.summary().monthKey, '2027-01');
+    assert.equal(qYm.summary().remainMin, 100);
+
+    // Recover pendingBox on Jan 1: must NOT credit Jan pool again and must NOT inflate Jan 1 taskMin
+    const recBox = legYm.sysOpenBox(JSON.parse(readFileSync(sysYmPath, 'utf8')), JSON.parse(readFileSync(stYmPath, 'utf8')), 'jan1');
+    assert.equal(recBox.kind, 'minute');
+    assert.equal(qYm.summary().remainMin, 100, 'Jan 1 recovery must NOT double-credit Dec 31 box into Jan pool');
+    assert.equal(JSON.parse(readFileSync(stYmPath, 'utf8')).taskMin, 0, 'Jan 1 recovery must NOT inflate Jan 1 daily taskMin');
+    const sysAfter = JSON.parse(readFileSync(sysYmPath, 'utf8'));
+    assert.equal(sysAfter.counters.boxesOpened, 1);
+    assert.equal(sysAfter.pendingBox, undefined);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -513,7 +513,7 @@ export async function handleCopilotRoutes(req, res, {
 
       const tryCliAgent = async (reason) => {
         if (!aiActive()) return false;
-        const out = await cliAgents.infer(agentState, buildScopedMessages(agentState.scopes, { toolPolicy: agentState.toolPolicy || 'none' }));
+        const out = await cliAgents.infer(agentState, buildScopedMessages(agentState.scopes, { toolPolicy: agentState.toolPolicy || 'none' }), { isActive: aiActive });
         cleanAiReply = out.reply;
         reply = `${prefix} ${out.reply}`;
         source = '本机Agent';

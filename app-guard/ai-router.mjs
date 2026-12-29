@@ -362,7 +362,7 @@ export function createAiDispatcher({
 
     const callCli = async (routeReason) => {
       assertActive(isActive);
-      const out = await cliAgents.infer(cliState, messages);
+      const out = await cliAgents.infer(cliState, messages, { isActive });
       return { text: out.reply, source: '本机Agent', agentId: out.agentId, agentName: out.agentName, model: out.agentName, local: false, routeReason };
     };
 

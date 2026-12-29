@@ -86,7 +86,21 @@ function emptyPool(monthKey, base, epoch = 1) {
 }
 
 // 兼容升级 v2 老格式 monthly.json → v3 字段补齐
-function normalizePool(raw, fallbackBase) {
+function trimPauseHistory(list, nowMs = Date.now()) {
+  const open = [];
+  const closed = [];
+  for (const it of list || []) {
+    if (!it) continue;
+    const isOpen = it.endAt == null || toMs(it.endAt) > nowMs;
+    if (isOpen) open.push(it);
+    else closed.push(it);
+  }
+  const keepClosed = Math.max(0, MAX_PAUSE_HISTORY - open.length);
+  const keptClosed = keepClosed > 0 ? closed.slice(-keepClosed) : [];
+  return [...keptClosed, ...open];
+}
+
+function normalizePool(raw, fallbackBase, nowMs = Date.now()) {
   if (!raw || typeof raw !== 'object') return null;
   const baseMin = Number.isFinite(Number(raw.base)) ? Math.round(Number(raw.base)) : Math.round(Number(fallbackBase) || 0);
   const earnedSec = raw.earnedSec != null ? toIntSec(raw.earnedSec) : toIntSec((Number(raw.earned) || 0) * 60);
@@ -116,7 +130,7 @@ function normalizePool(raw, fallbackBase) {
     carrySec,
     adjustmentSec,
     seenEventIds: Array.isArray(raw.seenEventIds) ? raw.seenEventIds.slice(-MAX_SEEN_EVENTS) : [],
-    pauseIntervals: Array.isArray(raw.pauseIntervals) ? raw.pauseIntervals.slice(-MAX_PAUSE_HISTORY) : [],
+    pauseIntervals: Array.isArray(raw.pauseIntervals) ? trimPauseHistory(raw.pauseIntervals, nowMs) : [],
     history: Array.isArray(raw.history) ? raw.history.slice(0, 12) : [],
     createdAt: raw.createdAt || new Date().toISOString(),
     updatedAt: raw.updatedAt || new Date().toISOString(),
@@ -169,7 +183,7 @@ export function createQuota2({
   function readRaw() {
     try {
       const j = JSON.parse(readFileSync(file, 'utf8'));
-      return normalizePool(j, conf().monthlyMinutes);
+      return normalizePool(j, conf().monthlyMinutes, nowFn().getTime());
     } catch {
       return null;
     }
@@ -244,6 +258,9 @@ export function createQuota2({
         const nowMs = now.getTime();
         next.pauseIntervals = prev.pauseIntervals.filter((it) => !it.endAt || toMs(it.endAt) > nowMs);
       }
+      if (prev && Array.isArray(prev.seenEventIds)) {
+        next.seenEventIds = prev.seenEventIds.slice(-MAX_SEEN_EVENTS);
+      }
       pool = next;
       pool.history = (prev && Array.isArray(prev.history) ? prev.history : []);
       if (prev && prev.monthKey !== key) {
@@ -289,25 +306,18 @@ export function createQuota2({
     return list.some((it) => it.scope === 'all' || it.scope === scope);
   }
 
-  function trimPauseHistory(list, nowMs = toMs(nowFn())) {
-    const open = [];
-    const closed = [];
-    for (const it of list || []) {
-      if (!it) continue;
-      const isOpen = it.endAt == null || toMs(it.endAt) > nowMs;
-      if (isOpen) open.push(it);
-      else closed.push(it);
-    }
-    const keepClosed = Math.max(0, MAX_PAUSE_HISTORY - open.length);
-    return [...closed.slice(-keepClosed), ...open];
-  }
-
   function startPause({ durationMin = 0, scope = 'consume', reason = '', allowOverlap = false, now = nowFn() } = {}) {
     const q = p();
     const start = now instanceof Date ? now : new Date(now);
     const dur = Number(durationMin) || 0;
     const targetScope = scope === 'all' ? 'all' : 'consume';
     const reasonStr = String(reason || '');
+    if (reasonStr === 'dev_pause') {
+      const existingDev = activePauses(start).find((it) => it && it.reason === 'dev_pause' && it.scope === targetScope);
+      if (existingDev) {
+        return { ok: true, pause: existingDev, alreadyActive: true };
+      }
+    }
     if (!allowOverlap && reasonStr !== 'dev_pause') {
       const overlapping = activePauses(start).some((it) => (
         it

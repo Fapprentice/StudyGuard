@@ -129,9 +129,11 @@ export function createLegacySystem(deps) {
     if (!pending) {
       const loot = rollLoot(getSys());
       const nextBoxSeq = (s.counters.boxesOpened || 0) + 1;
+      const createdDate = todayStr();
       pending = {
         seq: nextBoxSeq,
-        eventId: `legacy_box:${todayStr()}:${nextBoxSeq}`,
+        eventId: `legacy_box:${createdDate}:${nextBoxSeq}`,
+        createdDate,
         loot,
         reason: reason || '完成任务',
         creditedValue: loot.kind === 'minute' ? Number(loot.value) || 0 : 0,
@@ -142,6 +144,9 @@ export function createLegacySystem(deps) {
       sysSave(s);
     }
     const loot = pending.loot;
+    const pendingCreatedDate = pending.createdDate
+      || ((/(\d{4}-\d{2}-\d{2})/.exec(String(pending.eventId || '')) || [])[1])
+      || todayStr();
     let applied = '';
     let creditedValue = loot.value;
     if (loot.kind === 'minute') {
@@ -156,8 +161,9 @@ export function createLegacySystem(deps) {
         creditedValue = got;
         pending.creditedValue = got;
       }
+      const sameDayState = !st.date || st.date === pendingCreatedDate;
       const appliedEvents = Array.isArray(st.appliedBoxEvents) ? st.appliedBoxEvents : [];
-      if (!appliedEvents.includes(pending.eventId)) {
+      if (sameDayState && !appliedEvents.includes(pending.eventId)) {
         st.taskMin = (st.taskMin || 0) + creditedValue;
         st.appliedBoxEvents = [...appliedEvents, pending.eventId].slice(-20);
         writeState(st);

@@ -910,7 +910,15 @@ export function createLocalCliAgents({
     return Boolean(st && st.ready && st.routeMode !== 'local' && Array.isArray(st.scopes) && st.scopes.includes(scope));
   }
 
-  async function infer(expectedState, messages, { agentId = '', modelOverride = '', toolPolicyOverride = '', timeoutMs = 90000 } = {}) {
+  async function infer(expectedState, messages, { agentId = '', modelOverride = '', toolPolicyOverride = '', timeoutMs = 90000, isActive = null } = {}) {
+    const assertActive = () => {
+      if (typeof isActive === 'function' && !isActive()) {
+        const err = new Error('能力插件「多引擎 AI 与本地模型」当前已关闭');
+        err.code = 'PLUGIN_DISABLED';
+        throw err;
+      }
+    };
+    assertActive();
     const st = status();
     if (!agentId) {
       if (!st.ready || st.routeMode === 'local') throw new CliAgentInputError('本机 Agent 复用未启用');
@@ -958,6 +966,7 @@ export function createLocalCliAgents({
       }
 
       for (const id of validCandidates) {
+        assertActive();
         const entry = CATALOG_MAP.get(id);
         const info = detectedById.get(id);
         try {
@@ -971,6 +980,7 @@ export function createLocalCliAgents({
           });
           return { reply, agentId: id, agentName: entry.name, toolPolicy: effectiveToolPolicy };
         } catch (err) {
+          if (err && err.code === 'PLUGIN_DISABLED') throw err;
           lastError = err;
         }
       }

@@ -147,7 +147,7 @@ export function createDevAuth(deps) {
     } catch (err) {
       if (prevDev === undefined) delete cfg.developer;
       else cfg.developer = prevDev;
-      if (paused && pauseRes && pauseRes.pause && pauseRes.pause.id) {
+      if (paused && pauseRes && !pauseRes.alreadyActive && pauseRes.pause && pauseRes.pause.id) {
         const rb = quota2.endPause({ id: pauseRes.pause.id, scope: 'consume', reason: 'dev_pause' });
         if (rb && rb.ok === false) log('DEV-PAUSE-ROLLBACK-ERR', '', rb.error || 'endPause rollback failed');
       } else if (!paused && pauseRes && pauseRes.closed > 0) {
