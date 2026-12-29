@@ -1,4 +1,5 @@
 import { createDebate } from './partner-debate.mjs';
+import { createSchedule } from './partner-schedule.mjs';
 import { randomUUID } from 'node:crypto';
 import { dayOf } from './validtime.mjs';
 import { duration, union, verifiedOutput, validInterval } from './daily-activity.mjs';
@@ -155,7 +156,22 @@ export function createPartner(store, nowFn = Date.now) {
     return {...base, proof, plan, explanation, unknownSec, sessionStatus};
   }
 
-  const debate = createDebate(store,view,nowFn);
+  function commitSlots(day, card, slots) {
+    const info = read();
+    const plan = planFor(card, day);
+    plan.slots = slots;
+    plan.choice = null;
+    if (info.planDay && info.planDay !== day) store.deleteKey(planKey(info.planDay));
+    info.planDay = day;
+    info.revision++;
+    store.setJson(planKey(day), plan);
+    store.setJson('partner', info);
+    return info.revision;
+  }
+
+  let schedule;
+  const debate = createDebate(store,view,nowFn,reason => schedule?.invalidatePending(reason));
+  schedule = createSchedule(store,view,debate,{commitSlots},nowFn);
   function update(body, loadQuests) {
     return store.transaction(() => {
       const now = nowFn();
@@ -169,6 +185,7 @@ export function createPartner(store, nowFn = Date.now) {
         info.version++;
         info.card = action === 'confirm' ? confirmCard(body.card,quests.main,now,info.version) : null;
         debate.reset();
+        schedule.reset(action === 'forget');
         store.deleteKey('partner:records');
         if (info.planDay) store.deleteKey(planKey(info.planDay));
         delete info.planDay;
@@ -186,6 +203,7 @@ export function createPartner(store, nowFn = Date.now) {
             if (quests.activeSession || (body.taskId !== null && !quests.main.some(t => available(t) && t.id === body.taskId))) throw new RangeError('无法切换当前主线');
             plan.choice = body.taskId;
           }
+          schedule.invalidatePending(action);
           if (info.planDay && info.planDay !== day) store.deleteKey(planKey(info.planDay));
           info.planDay = day;
           store.setJson(planKey(day),plan);
@@ -200,6 +218,7 @@ export function createPartner(store, nowFn = Date.now) {
             const row = evidence(card,records,quests,now).items.find(i => i.id === body.id);
             if (!row || typeof body.exclude !== 'boolean' || row.excluded === body.exclude) throw new RangeError('证据已变化，请重新核对');
             records.excluded = body.exclude ? [...records.excluded,body.id] : records.excluded.filter(id => id !== body.id);
+            schedule.invalidatePending('correct');
           } else throw new TypeError('未知项目操作');
           store.setJson('partner:records',records);
         }
@@ -210,5 +229,5 @@ export function createPartner(store, nowFn = Date.now) {
       return view(quests);
     });
   }
-  return {view,update,binding,observe,next,debate};
+  return {view,update,binding,observe,next,debate,schedule};
 }

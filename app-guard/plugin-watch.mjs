@@ -15,6 +15,10 @@ export function createWatchPlugin({
   secretStore,
   sensorBus = null,
   health = null,
+  tokenOk = null,
+  getAgentToken = null,
+  getLanQuotaPayload = null,
+  emitSystemPulse = null,
   writeFileAtomic,
   log,
 }) {
@@ -51,6 +55,8 @@ export function createWatchPlugin({
       const cfg = getCfg();
       const w = (cfg && cfg.watch) || {};
       if (!w.enabled) return;
+      const st = watch.status();
+      if (st.lanSyncedAt > 0 && Date.now() - st.lanSyncedAt < 10 * 60_000) return;
       const every = Math.max(15, Number(w.pollSec) || 60) * 1000;
       if (Date.now() - lastWatchSync < every) return;
       lastWatchSync = Date.now();
@@ -106,10 +112,42 @@ export function createWatchPlugin({
     matchesRoute(url, method) {
       return (url === '/api/watch/status' && method === 'GET')
         || (url === '/api/watch/sync' && method === 'POST')
-        || (url === '/api/watch/config' && method === 'POST');
+        || (url === '/api/watch/config' && method === 'POST')
+        || (url === '/api/mobile/watch-sync' && method === 'POST')
+        || (url === '/api/mobile/jitai-policy' && method === 'GET');
     },
 
     async handleRoute(req, res, { url, port, cors, originOk, readBody }) {
+      const lanAuthed = () => originOk(req, port)
+        || (typeof tokenOk === 'function' && typeof getAgentToken === 'function' && tokenOk(req, getAgentToken()));
+      if (url === '/api/mobile/watch-sync' && req.method === 'POST') {
+        if (!lanAuthed()) {
+          sendJson(res, 403, { ok: false, msg: '需要本机来源或有效局域网 Bearer Token' }, cors);
+          return true;
+        }
+        const body = await readBody(req);
+        try {
+          const result = watch.ingestSnapshot(body);
+          if (health && typeof health.recordOk === 'function') {
+            health.recordOk('watch', '手表局域网直连同步成功', '智能手表体征');
+          }
+          if (typeof emitSystemPulse === 'function') emitSystemPulse('watch_synced', '');
+          sendJson(res, 200, result, cors);
+        } catch (err) {
+          const code = err instanceof TypeError || err instanceof RangeError ? 400 : 500;
+          sendJson(res, code, { ok: false, error: err.message || String(err) }, cors);
+        }
+        return true;
+      }
+      if (url === '/api/mobile/jitai-policy' && req.method === 'GET') {
+        if (!lanAuthed()) {
+          sendJson(res, 403, { ok: false, msg: '需要本机来源或有效局域网 Bearer Token' }, cors);
+          return true;
+        }
+        const payload = typeof getLanQuotaPayload === 'function' ? getLanQuotaPayload() : {};
+        sendJson(res, 200, { ok: true, ...payload }, { ...cors, 'Cache-Control': 'no-store' });
+        return true;
+      }
       if (url === '/api/watch/status' && req.method === 'GET') {
         sendJson(res, 200, watch.status(), cors);
         return true;

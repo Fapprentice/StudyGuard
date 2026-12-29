@@ -87,6 +87,7 @@
     <aside popover id="deskSettings" aria-label="系统设置">
       <h2>系统设置</h2>
       <button type="button" id="debateOpen">副脑质疑与复查</button>
+      <button type="button" id="scheduleOpen">计划调整与授权</button>
       <button type="button" data-click="openLocalAiHub" data-plugin-slot="ai-engine">本地 AI 运行时</button>
       <button type="button" data-click="openCloudHub" data-plugin-slot="ai-engine">云端 AI 设置</button>
       <button type="button" data-click="openCliAgentsHub" data-plugin-slot="ai-engine">本机 CLI Agent</button>
@@ -116,6 +117,7 @@
           </h2>
           <p id="deskAdvice">正在读取今日安排…</p>
           <button type="button" id="debateCard" hidden></button>
+          <div id="scheduleCard" class="schedule-card" hidden></div>
           <small id="deskSessionLabel">当前主线</small>
           <h3 id="deskTitle">同步中</h3>
           <div class="desk-meter"><progress id="deskProgress" max="100" aria-label="专注进度"></progress><span id="deskValue"></span></div>
@@ -212,6 +214,7 @@
                 </div>
               </div>
               <button id="projectOpen" type="button">项目与时段 <span id="projectHint">关联主线，安排今天 →</span></button>
+              <div id="taskScheduleStrip" class="schedule-strip" hidden></div>
               <div id="mainList"></div>
               <button type="button" class="ghost" id="planToday">锁定今日核心任务</button>
               <dialog id="corePlanDlg">

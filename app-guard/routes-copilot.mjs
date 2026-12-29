@@ -270,6 +270,19 @@ export async function handleCopilotRoutes(req, res, {
       }
       const message = String(body.message || '').trim() || (rawImage ? '请结合我发给你的这张图进行观察和分析，并给出清晰实用的建议。' : '');
       if (!message) return sendJson(res, 400, { ok: false, error: '请输入想对系统说的话' }, cors);
+      if (!rawImage && /^(?:排程授权|自动排程|计划调整|排程回执)[？?。]?$/.test(message) && GROWTH.partner) {
+        if (!isLoopback || !req.headers.origin || !isAllowedLoopbackHost(req.headers.host,port) ||
+            !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) return sendJson(res,403,{ok:false,error:'请从本机副脑操作'},cors);
+        const s = GROWTH.partner.schedule.handle({action:'read'}, GROWTH.loadQuests(), false);
+        const latest = s.todayReceipts?.at(-1);
+        const reply = !s.active ? '目前没有有效项目卡。请在任务页「项目与时段」确认项目后再配置计划调整。'
+          : latest ? `今日最新调整回执（${latest.auto ? '限权自动交换' : '单次确认'} · ${latest.status === 'undone' ? '已撤销' : '已生效'}）：${latest.summary}。依据：${latest.basis}。可在「项目与时段 → 计划调整」查看或撤销。`
+          : s.proposal ? `当前有 1 条待确认的时段调整提案：${s.proposal.summary}。请在任务页「项目与时段 → 计划调整」核对前后差异后单次确认（对话本身不能授权或改计划）。`
+          : !s.auth ? '尚未配置排程授权。请在任务页「项目与时段 → 计划调整」先做模拟检查，再按需启用窄授权。'
+          : !s.auth.enabled || s.auth.revokedAt ? '排程授权当前未启用或已撤回。可在「项目与时段 → 计划调整」重新启用。'
+          : `排程授权 v${s.authVersion}（${s.auth.mode === 'auto' ? '限权自动交换' : '单次确认'}，窗口 ${s.auth.windowStart}–${s.auth.windowEnd}，最大移动 ${s.auth.maxShiftMin} 分，有效至 ${s.auth.expires}）。当前状态：${s.simulation?.feasible ? '满足交换条件' : (s.simulation?.reason || '等待条件满足')}。`;
+        return sendJson(res,200,{ok:true,reply,usedAi:false,source:'本机排程记录'},cors);
+      }
       if (!rawImage && /^(?:当前异议|副脑质疑|复查记录)[？?。]?$/.test(message) && GROWTH.partner) {
         if (!isLoopback || !req.headers.origin || !isAllowedLoopbackHost(req.headers.host,port) ||
             !/^application\/json(?:;|$)/i.test(req.headers['content-type'])) return sendJson(res,403,{ok:false,error:'请从本机副脑操作'},cors);

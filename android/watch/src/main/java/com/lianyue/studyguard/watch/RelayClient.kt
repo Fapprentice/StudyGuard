@@ -39,7 +39,9 @@ object RelayClient {
 
     fun postHealth(prefs: Prefs, payload: String): String? {
         if (prefs.lanConfigured()) {
-            return postHealthLan(prefs, payload)
+            val lanErr = postHealthLan(prefs, payload)
+            if (lanErr == null) return null
+            if (prefs.relayUrl.trim().isBlank() || prefs.token.trim().isBlank()) return lanErr
         }
         val base = prefs.relayUrl.trim().trimEnd('/')
         val device = prefs.deviceId.trim()
@@ -116,9 +118,45 @@ object RelayClient {
         }
     }
 
+    private fun parseQuotaJson(q: JSONObject, updatedAt: String): Quota {
+        val activeObj = q.optJSONObject("activeSession")
+        val activeTitle = q.optString("pcFocusTitle", "")
+        val activeSessionJson = when {
+            activeObj != null -> activeObj.toString()
+            q.optBoolean("pcFocusActive", false) && activeTitle.isNotBlank() ->
+                JSONObject().put("title", activeTitle).toString()
+            else -> ""
+        }
+        return Quota(
+            monthKey = q.optString("monthKey", ""),
+            remainMin = q.optDouble("remainMin", 0.0),
+            totalMin = q.optDouble("totalMin", q.optDouble("remainMin", 0.0)),
+            usedMin = q.optInt("usedMin", 0),
+            usedMobileMin = q.optInt("usedMobileMin", 0),
+            updatedAt = updatedAt.ifBlank { q.optString("updatedAt", "") },
+            nextQuestTitle = q.optString("nextQuestTitle", ""),
+            nudgeUntilMs = q.optLong("nudgeUntilMs"),
+            activeSessionJson = activeSessionJson,
+            eventsJson = q.optJSONArray("events")?.toString() ?: "[]",
+            dailyJson = q.optJSONArray("daily")?.toString() ?: "[]",
+            flowLabel = q.optJSONObject("flowChannel")?.optString("label", "") ?: "",
+            flowRecMin = q.optJSONObject("flowChannel")?.optInt("recommendedMin", 25) ?: 25,
+            ultradianAlert = q.optJSONObject("chronobiology")?.optBoolean("ultradianAlert", false) ?: false,
+            goldenSlotLabel = q.optJSONObject("chronobiology")?.optString("goldenSlotLabel", "") ?: "",
+            readinessScore = q.optJSONObject("readiness")?.optInt("score", -1) ?: -1,
+            readinessLabel = q.optJSONObject("readiness")?.optString("label", "") ?: "",
+            coins = q.optInt("coins", 0),
+            dopamineScore = q.optJSONObject("dopamineBaseline")?.optInt("score", -1) ?: -1,
+            relapseHazard = q.optJSONObject("relapseRadar")?.optInt("hazardScore", -1) ?: -1,
+            relapseLevel = q.optJSONObject("relapseRadar")?.optString("level", "") ?: "",
+        )
+    }
+
     fun fetchQuota(prefs: Prefs): QuotaResult {
         if (prefs.lanConfigured()) {
-            return fetchQuotaLan(prefs)
+            val lanRes = fetchQuotaLan(prefs)
+            if (lanRes.quota != null) return lanRes
+            if (prefs.relayUrl.trim().isBlank() || prefs.token.trim().isBlank()) return lanRes
         }
         val base = prefs.relayUrl.trim().trimEnd('/')
         val device = prefs.deviceId.trim()
@@ -147,31 +185,7 @@ object RelayClient {
             } else {
                 val root = JSONObject(text)
                 val q = root.getJSONObject("quota")
-                QuotaResult(
-                    Quota(
-                        monthKey = q.optString("monthKey", ""),
-                        remainMin = q.optDouble("remainMin", 0.0),
-                        totalMin = q.optDouble("totalMin", 0.0),
-                        usedMin = q.optInt("usedMin", 0),
-                        usedMobileMin = q.optInt("usedMobileMin", 0),
-                        updatedAt = root.optString("updatedAt", q.optString("updatedAt", "")),
-                        nextQuestTitle = q.optString("nextQuestTitle", ""),
-                        nudgeUntilMs = q.optLong("nudgeUntilMs"),
-                        activeSessionJson = q.optJSONObject("activeSession")?.toString() ?: "",
-                        eventsJson = q.optJSONArray("events")?.toString() ?: "[]",
-                        dailyJson = q.optJSONArray("daily")?.toString() ?: "[]",
-                        flowLabel = q.optJSONObject("flowChannel")?.optString("label", "") ?: "",
-                        flowRecMin = q.optJSONObject("flowChannel")?.optInt("recommendedMin", 25) ?: 25,
-                        ultradianAlert = q.optJSONObject("chronobiology")?.optBoolean("ultradianAlert", false) ?: false,
-                        goldenSlotLabel = q.optJSONObject("chronobiology")?.optString("goldenSlotLabel", "") ?: "",
-                        readinessScore = q.optJSONObject("readiness")?.optInt("score", -1) ?: -1,
-                        readinessLabel = q.optJSONObject("readiness")?.optString("label", "") ?: "",
-                        coins = q.optInt("coins", 0),
-                        dopamineScore = q.optJSONObject("dopamineBaseline")?.optInt("score", -1) ?: -1,
-                        relapseHazard = q.optJSONObject("relapseRadar")?.optInt("hazardScore", -1) ?: -1,
-                        relapseLevel = q.optJSONObject("relapseRadar")?.optString("level", "") ?: "",
-                    )
-                )
+                QuotaResult(parseQuotaJson(q, root.optString("updatedAt", "")))
             }
         } catch (e: Exception) {
             checkSyncCancellation(e)
@@ -201,21 +215,7 @@ object RelayClient {
                 QuotaResult(null, "LAN $code: ${msg.take(120)}")
             } else {
                 val root = JSONObject(text)
-                val activeTitle = root.optString("pcFocusTitle", "")
-                val activeSessionJson = if (root.optBoolean("pcFocusActive", false) && activeTitle.isNotBlank()) {
-                    JSONObject().put("title", activeTitle).toString()
-                } else ""
-                QuotaResult(
-                    Quota(
-                        monthKey = "",
-                        remainMin = root.optDouble("remainMin", 0.0),
-                        totalMin = root.optDouble("remainMin", 0.0),
-                        usedMin = 0,
-                        usedMobileMin = 0,
-                        updatedAt = SyncCoordinator.isoTime(System.currentTimeMillis()),
-                        activeSessionJson = activeSessionJson,
-                    )
-                )
+                QuotaResult(parseQuotaJson(root, SyncCoordinator.isoTime(System.currentTimeMillis())))
             }
         } catch (e: Exception) {
             checkSyncCancellation(e)

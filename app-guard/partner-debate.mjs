@@ -89,8 +89,28 @@ function localReply(item, body) {
     condition:'实际验收结果、例外或修正后的记录可以改变判断。'};
 }
 
-export function createDebate(store, view, nowFn) {
+export function createDebate(store, view, nowFn, onFreeze = null) {
   function reset() { store.deleteKey(key); }
+  function disableAll() {
+    const state = store.getJson(key);
+    if (!state) return;
+    if (!state.enabled && !state.item) return;
+    state.enabled = false;
+    state.item = null;
+    persist(state, 'disabled', nowFn());
+  }
+  function freezeStatus(day) {
+    const state = store.getJson(key);
+    if (!state) return {frozen: false, reason: ''};
+    if (state.item && state.item.day === day && state.item.turns.length > 0) {
+      return {frozen: true, reason: '正在针对预算/计划进行多轮讨论'};
+    }
+    const rejected = state.log.findLast(l => dayOf(l.at) === day && (l.decision === 'insist' || l.decision === 'wrong'));
+    if (rejected) {
+      return {frozen: true, reason: rejected.decision === 'insist' ? '你今日已明确坚持原计划' : '你今日已指出判断有误'};
+    }
+    return {frozen: false, reason: ''};
+  }
   function move(previous, slots) {
     const state = store.getJson(key);
     if (!state?.enabled) return;
@@ -183,6 +203,7 @@ export function createDebate(store, view, nowFn) {
           if (follow) item.questions++;
           const detail = {text:message(body.text),reply};
           item.turns.push({kind:body.kind,stance:reply.stance,model:!!modelReply,...(state.retain ? {detail} : {})});
+          if (typeof onFreeze === 'function') onFreeze('debate_reply');
           persist(state,action,now);
           return {...snapshot(),detail,follow};
         } else if (action === 'close') {
@@ -196,6 +217,7 @@ export function createDebate(store, view, nowFn) {
           if (decision === 'missed' && body.checked !== true) throw new TypeError('请先核对线下成果、反例和外部依赖');
           if (item.topic === 'review' && decision !== 'later') state.misses = decision === 'missed' ? state.misses+1 : 0;
           if (item.topic === 'review' || reviewAt !== null) state.reviewAt = reviewAt;
+          if ((decision === 'insist' || decision === 'wrong') && typeof onFreeze === 'function') onFreeze('debate_' + decision);
           state.log.push({at:now,topic:item.topic,event:item.event,decision,rating,reviewAt,turns:item.turns});
           state.item = null;
         } else throw new TypeError('未知讨论操作');
@@ -204,5 +226,5 @@ export function createDebate(store, view, nowFn) {
       return snapshot();
     });
   }
-  return {scan,handle,reset,move};
+  return {scan,handle,reset,move,freezeStatus,disableAll};
 }

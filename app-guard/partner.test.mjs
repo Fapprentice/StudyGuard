@@ -409,3 +409,224 @@ test('debate AI route enforces loopback model, strict evidenceId, no tools, and 
   assert.equal(ok.body.item.turns[0].model,true);
   assert.equal(Object.hasOwn(ok.body.item.turns[0],'detail'),false);
 });
+
+test('Phase 3 schedule: dry-run simulation, confirm idempotency across reopen, auto-swap, undo, and cross-surface sync',t => {
+  const {now,dir,db,g,partner,a,b,card,save} = fixture(t);
+  const q = () => g.loadQuests();
+  const readSched = () => partner.schedule.handle({action:'read'},q(),true);
+  const sched = (action,params={}) => {
+    const s = readSched();
+    return partner.schedule.handle({action,day:s.day,revision:s.revision,seq:s.seq,...params},q(),true);
+  };
+
+  // 1) Confirm project with 45 min budget and two equal 25-min slots inside 19:00-21:00
+  save('confirm',{card:{...card,budgetMin:45,rest:[{start:'12:00',end:'13:00'},{start:'21:00',end:'22:00'}]}});
+  const eveningSlots = [
+    {id:1,taskId:a,start:'20:00',end:'20:25',fixed:false},
+    {id:2,taskId:b,start:'20:25',end:'20:50',fixed:false},
+  ];
+  save('plan',{slots:eveningSlots});
+
+  // 2) 9 Git commits without measured/manual evidence MUST NOT exhaust budget or trigger swap
+  const gitQuests = q();
+  gitQuests.artifacts = Array.from({length:9},(_,i)=>({
+    id:'p3-git-'+i,questId:a,projectId:'course',status:'verified',evidenceType:'git_commit',
+    autoSettled:true,sessionValidSec:1500,ts:new Date().toISOString(),
+  }));
+  const authBase = {
+    enabled:true, mode:'confirm', fromTaskId:a, toTaskId:b,
+    windowStart:'19:00', windowEnd:'21:00', maxShiftMin:30, maxPerDay:1, expires:'2027-01-03',
+  };
+  const simGit = partner.schedule.handle({action:'simulate',auth:authBase},gitQuests,true);
+  assert.equal(simGit.simulation.feasible,false);
+  assert.equal(simGit.simulation.code,'budget_not_exhausted');
+
+  // 3) Exhaust 45 min budget with confirmed manual evidence (after card.since)
+  t.mock.timers.tick(50*60000);
+  save('manual',{taskId:a,start:now+60000,end:now+47*60000,note:'动效实测投入 46 分钟'});
+
+  // 4) Dry-run simulation shows exact before/after diff without mutating plan
+  const simOk = partner.schedule.handle({action:'simulate',auth:authBase},q(),true);
+  assert.equal(simOk.simulation.feasible,true);
+  assert.equal(simOk.simulation.shiftMin,25);
+  assert.equal(simOk.simulation.after[0].taskId,b);
+  assert.equal(simOk.simulation.after[1].taskId,a);
+  assert.equal(partner.view(q()).plan.slots[0].taskId,a);
+
+  // 5) Save confirm-mode auth -> scan creates pending proposal (no auto mutation!)
+  sched('saveAuth',{auth:authBase});
+  assert.equal(partner.schedule.scan(q(),true),true);
+  const pending = readSched();
+  assert.ok(pending.proposal);
+  assert.equal(partner.view(q()).plan.slots[0].taskId,a);
+
+  // 6) Confirm proposal once -> swaps slots, updates Home/Tasks/HUD/device nextTask in lockstep
+  const proposalId = pending.proposal.id;
+  const confirmed = sched('confirm',{proposalId,authVersion:pending.authVersion});
+  assert.equal(confirmed.receipt.status,'applied');
+  assert.equal(confirmed.receipt.auto,false);
+  assert.equal(partner.view(q()).plan.slots[0].taskId,b);
+  assert.equal(g.getDashboard().quests.nextTaskId,b);
+  assert.equal(deviceTask(g.getDashboard().quests,null,null,Date.now()).title,'准备第二次实验');
+
+  // 7) Duplicate confirm (double-click / lost response / restart reopen) is strictly idempotent
+  const dup = partner.schedule.handle({action:'confirm',proposalId,day:pending.day,revision:pending.revision,seq:pending.seq,authVersion:pending.authVersion},q(),true);
+  assert.equal(dup.idempotent,true);
+  assert.equal(dup.receipt.id,confirmed.receipt.id);
+  const revAfterConfirm = partner.view(q()).revision;
+
+  const reopenedDb = openStateDb(path.join(dir,'state.sqlite'));
+  try {
+    const reopenedPartner = createPartner(reopenedDb);
+    const dupAfterRestart = reopenedPartner.schedule.handle({action:'confirm',proposalId,day:pending.day,revision:pending.revision,seq:pending.seq,authVersion:pending.authVersion},q(),true);
+    assert.equal(dupAfterRestart.idempotent,true);
+    assert.equal(reopenedPartner.view(q()).revision,revAfterConfirm);
+  } finally {
+    reopenedDb.close();
+  }
+
+  // 8) One-click undo restores exact original slots and blocks re-proposing/re-confirming the same plan today
+  const undone = sched('undo',{receiptId:confirmed.receipt.id});
+  assert.equal(undone.receipt.status,'undone');
+  assert.equal(partner.view(q()).plan.slots[0].taskId,a);
+  assert.equal(g.getDashboard().quests.nextTaskId,a);
+  assert.equal(partner.schedule.scan(q(),true),false);
+  assert.throws(() => partner.schedule.handle({action:'confirm',proposalId,day:pending.day,revision:pending.revision,seq:pending.seq,authVersion:pending.authVersion},q(),true),/已撤销/);
+
+  // 9) Next day: enable auto-swap mode -> scan auto-swaps once without user click and stays <= 1/day
+  t.mock.timers.tick(86400000);
+  save('plan',{slots:eveningSlots});
+  sched('saveAuth',{auth:{...authBase,mode:'auto',enabled:true}});
+  assert.equal(partner.schedule.scan(q(),true),true);
+  assert.equal(partner.view(q()).plan.slots[0].taskId,b);
+  assert.equal(readSched().todayReceipts.length,1);
+  assert.equal(readSched().todayReceipts[0].auto,true);
+  assert.equal(partner.schedule.scan(q(),true),false);
+});
+
+test('Phase 3 schedule rejects every unauthorized, out-of-bounds, locked, debated, revoked, or manually-edited case',t => {
+  const {now,db,g,partner,a,b,card,save} = fixture(t);
+  const q = () => g.loadQuests();
+  const readSched = () => partner.schedule.handle({action:'read'},q(),true);
+  const sched = (action,params={}) => {
+    const s = readSched();
+    return partner.schedule.handle({action,day:s.day,revision:s.revision,seq:s.seq,...params},q(),true);
+  };
+  const other = g.createQuest({title:'跨项目任务',projectId:'other'}).id;
+
+  save('confirm',{card:{...card,budgetMin:30,rest:[{start:'12:00',end:'13:00'},{start:'21:00',end:'22:00'}]}});
+  t.mock.timers.tick(40*60000);
+  save('manual',{taskId:a,start:now+60000,end:now+35*60000,note:'投入 34 分钟'});
+
+  const validAuth = {
+    enabled:true, mode:'auto', fromTaskId:a, toTaskId:b,
+    windowStart:'19:00', windowEnd:'21:00', maxShiftMin:30, maxPerDay:1, expires:'2027-01-03',
+  };
+
+  // Invalid auth definitions must throw
+  for (const bad of [
+    {enabled:'yes'},
+    {mode:'force'},
+    {fromTaskId:a,toTaskId:a},
+    {fromTaskId:a,toTaskId:other},
+    {windowStart:'21:00',windowEnd:'19:00'},
+    {maxShiftMin:0},
+    {maxShiftMin:31},
+    {maxPerDay:2},
+    {expires:'2027-01-10'}, // > 7 days & > card.expires
+    {expires:'2026-12-20'}, // past
+  ]) {
+    assert.throws(() => sched('saveAuth',{auth:{...validAuth,...bad}}));
+  }
+
+  // Shift > 30 min rejected
+  save('plan',{slots:[{id:1,taskId:a,start:'19:00',end:'19:25',fixed:false},{id:2,taskId:b,start:'19:35',end:'20:00',fixed:false}]});
+  assert.equal(partner.schedule.handle({action:'simulate',auth:validAuth},q(),true).simulation.code,'shift_too_large');
+
+  // Unequal durations rejected
+  save('plan',{slots:[{id:1,taskId:a,start:'20:00',end:'20:25',fixed:false},{id:2,taskId:b,start:'20:25',end:'20:55',fixed:false}]});
+  assert.equal(partner.schedule.handle({action:'simulate',auth:validAuth},q(),true).simulation.code,'unequal_duration');
+
+  // Outside window rejected
+  save('plan',{slots:[{id:1,taskId:a,start:'18:00',end:'18:25',fixed:false},{id:2,taskId:b,start:'18:25',end:'18:50',fixed:false}]});
+  assert.equal(partner.schedule.handle({action:'simulate',auth:validAuth},q(),true).simulation.code,'outside_window');
+
+  // Fixed slot rejected
+  save('plan',{slots:[{id:1,taskId:a,start:'20:00',end:'20:25',fixed:true},{id:2,taskId:b,start:'20:25',end:'20:50',fixed:false}]});
+  assert.equal(partner.schedule.handle({action:'simulate',auth:validAuth},q(),true).simulation.code,'slot_fixed');
+
+  // Reset card to clear fixed slot, then test core lock, active session, debate freeze, pause, revoke, evidence correction
+  save('confirm',{card:{...card,budgetMin:30,rest:[{start:'12:00',end:'13:00'},{start:'21:00',end:'22:00'}]}});
+  const cardNow = Date.now();
+  t.mock.timers.tick(40*60000);
+  save('manual',{taskId:a,start:cardNow+60000,end:cardNow+35*60000,note:'再次投入 34 分钟'});
+  const goodSlots = [{id:1,taskId:a,start:'20:00',end:'20:25',fixed:false},{id:2,taskId:b,start:'20:25',end:'20:50',fixed:false}];
+  save('plan',{slots:goodSlots});
+
+  // Active focus session blocks swap
+  const started = g.startSession(a,{directStart:true});
+  assert.equal(started.ok,true);
+  assert.equal(partner.schedule.handle({action:'simulate',auth:validAuth},q(),true).simulation.code,'focusing');
+  g.clearSession(started.session.sessionId);
+
+  // Debate objection freezes pending proposal immediately
+  sched('saveAuth',{auth:{...validAuth,mode:'confirm',enabled:true}});
+  sched('propose');
+  assert.ok(readSched().proposal);
+  const d0 = partner.debate.handle({action:'read'},q(),true);
+  partner.debate.handle({action:'settings',day:d0.day,revision:d0.revision,seq:d0.seq,enabled:true,retain:false},q(),true);
+  partner.debate.scan(q(),true);
+  const d1 = partner.debate.handle({action:'read'},q(),true);
+  partner.debate.handle({action:'reply',day:d1.day,revision:d1.revision,seq:d1.seq,id:d1.item.id,kind:'blocker',text:'按钮无响应，先排障'},q(),true);
+  assert.equal(readSched().proposal,null);
+  assert.equal(readSched().simulation.code,'debate_frozen');
+  const d2 = partner.debate.handle({action:'read'},q(),true);
+  partner.debate.handle({action:'close',day:d2.day,revision:d2.revision,seq:d2.seq,id:d2.item.id,decision:'insist',rating:'helpful',reviewAt:null},q(),true);
+  assert.equal(readSched().simulation.code,'debate_frozen');
+
+  // StopAll disables both debate and schedule without touching manual quests/artifacts
+  const mainCountBefore = g.loadQuests().main.length;
+  sched('stopAll');
+  assert.equal(partner.debate.handle({action:'read'},q(),true).enabled,false);
+  assert.equal(readSched().auth.enabled,false);
+  assert.ok(readSched().auth.revokedAt);
+  assert.equal(g.loadQuests().main.length,mainCountBefore);
+
+  // Next day: test pauseToday, revoke cancelling queued proposal, core-locked rejection, and manual-edit blocking undo
+  t.mock.timers.tick(86400000);
+  save('plan',{slots:goodSlots});
+  sched('saveAuth',{auth:{...validAuth,mode:'confirm',enabled:true}});
+  sched('propose');
+  const pRevoke = readSched().proposal;
+  assert.ok(pRevoke);
+  sched('revoke');
+  assert.equal(readSched().proposal,null);
+  assert.throws(() => sched('confirm',{proposalId:pRevoke.id,authVersion:pRevoke.authVersion}),/失效|作废/);
+
+  // Re-enable -> pauseToday blocks scan
+  sched('saveAuth',{auth:{...validAuth,mode:'auto',enabled:true}});
+  sched('pauseToday');
+  assert.equal(partner.schedule.scan(q(),true),false);
+
+  // Re-enable -> execute swap -> user manually edits plan -> undo MUST refuse overwrite!
+  sched('saveAuth',{auth:{...validAuth,mode:'auto',enabled:true}});
+  assert.equal(partner.schedule.scan(q(),true),true);
+  const receiptId = readSched().todayReceipts[0].id;
+  save('plan',{slots:[{id:1,taskId:b,start:'19:30',end:'19:55',fixed:false},{id:2,taskId:a,start:'20:25',end:'20:50',fixed:false}]});
+  const afterManual = readSched();
+  assert.equal(afterManual.todayReceipts[0].undo.canUndo,false);
+  assert.equal(afterManual.todayReceipts[0].undo.mode,'partial');
+  assert.throws(() => sched('undo',{receiptId}),/手动修改/);
+  assert.equal(partner.view(q()).plan.slots[0].start,'19:30');
+
+  // Core locked task blocks swap on next day
+  t.mock.timers.tick(86400000);
+  save('plan',{slots:goodSlots});
+  createDailyActivity(db).lockPlan([a],q().main);
+  assert.equal(readSched().simulation.code,'slot_locked');
+  assert.equal(partner.schedule.scan(q(),true),false);
+
+  // Auth expiry blocks swap after expires date
+  t.mock.timers.tick(4*86400000);
+  assert.equal(readSched().simulation.code,'expired');
+});

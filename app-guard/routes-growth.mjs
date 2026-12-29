@@ -153,13 +153,35 @@ export async function handleGrowthRoutes(req, res, {
     const directStart = () => isLoopback && Boolean(req.headers.origin) && originOk(req,port) && isAllowedLoopbackHost(req.headers.host,port)
       && /^application\/json(?:;|$)/i.test(req.headers['content-type']);
     const discussion = url === '/api/growth/partner/debate';
-    if ((discussion || url === '/api/growth/partner') && req.method === 'POST') {
+    const scheduling = url === '/api/growth/partner/schedule';
+    if ((discussion || scheduling || url === '/api/growth/partner') && req.method === 'POST') {
       if (!directStart()) {
         return sendJson(res,403,{ok:false,error:'请在本机项目卡中操作'},cors);
       }
       const partner = GROWTH.partner;
       try {
         const body = await readBody(req, 16384);
+        if (scheduling) {
+          if (!['read','simulate','saveAuth','pauseToday','revoke','stopAll','propose','confirm','dismiss','undo'].includes(body.action)) {
+            throw new TypeError('未知排程操作');
+          }
+          if (body.action === 'read' && typeof scanDebate === 'function') scanDebate();
+          const handleSched = (action) => {
+            const quests = GROWTH.loadQuests();
+            const allowed = typeof debateAllowed === 'function' ? debateAllowed(quests) : false;
+            return partner.schedule.handle({...body, action}, quests, allowed);
+          };
+          let result = handleSched(body.action);
+          if (body.action === 'saveAuth' && result.auth?.enabled && typeof scanDebate === 'function') {
+            scanDebate();
+            result = handleSched('read');
+          }
+          if (!['read','simulate'].includes(body.action)) {
+            emitSystemPulse('schedule_changed', '');
+            if (body.action === 'stopAll') emitSystemPulse('debate_changed', '');
+          }
+          return sendJson(res, 200, {ok: true, ...result}, cors);
+        }
         let localModel;
         if (discussion ? body.action === 'replyAI' : body.action === 'draft') {
           const model = resolveT2(modelCfgOf(PAGE, cfg.system?.brain || cfg.brain || {}));

@@ -26,16 +26,21 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-// StudyGuard 3.0 手表端：三页可滑动圆屏卡片（额度页 / 下一步页 / 宿主状态页）
+// StudyGuard 4.0 手表端：四页可滑动圆屏卡片（极光光脑页 / 额度页 / 下一步页 / 宿主状态页）
 internal fun watchTimerActive(start: Long, end: Long, now: Long): Boolean =
     start > 0 && start <= now && now < end
 
 class MainActivity : Activity() {
     private lateinit var prefs: Prefs
+    private lateinit var orbView: AuroraOrbView
     private lateinit var ring: QuotaRingView
     private lateinit var flipper: ViewFlipper
     private lateinit var dotsText: TextView
     private lateinit var gestureDetector: GestureDetector
+
+    // Page 0: 极光光脑主面（纯实时 3D 光球 + 底部状态胶囊）
+    private lateinit var orbPrimaryText: TextView
+    private lateinit var orbSubText: TextView
 
     // Page 1: 额度页（推进中自动切换为同款圆环倒计时）
     private lateinit var remainText: TextView
@@ -56,6 +61,8 @@ class MainActivity : Activity() {
     private var cachedQuotaTotal = 0.0
     private var cachedQuotaUsed = 0
     private var cachedQuotaMonth = ""
+    private var cachedUltradianAlert = false
+    private var cachedRelapseCritical = false
     private var hasCachedQuota = false
 
     private val tickRunnable = object : Runnable {
@@ -106,8 +113,9 @@ class MainActivity : Activity() {
                 val dx = e2.x - e1.x
                 val dy = e2.y - e1.y
                 if (abs(dx) > abs(dy) && abs(dx) > dp(28)) {
-                    if (dx < 0) showPage((flipper.displayedChild + 1) % 3)
-                    else showPage((flipper.displayedChild + 2) % 3)
+                    val count = flipper.childCount
+                    if (dx < 0) showPage((flipper.displayedChild + 1) % count)
+                    else showPage((flipper.displayedChild + count - 1) % count)
                     return true
                 }
                 return false
@@ -134,6 +142,15 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (::orbView.isInitialized && flipper.displayedChild == 0) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    val w = window.decorView.width.coerceAtLeast(1)
+                    orbView.setPointerTilt((ev.x / w) - 0.5f)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> orbView.setPointerTilt(0f)
+            }
+        }
         gestureDetector.onTouchEvent(ev)
         return super.dispatchTouchEvent(ev)
     }
@@ -141,6 +158,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (::orbView.isInitialized) orbView.setRunning(true)
         if (::prefs.isInitialized) {
             refreshCache()
             updateFooter()
@@ -151,6 +169,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        if (::orbView.isInitialized) orbView.setRunning(false)
         handler.removeCallbacks(tickRunnable)
         handler.removeCallbacks(pollRunnable)
     }
@@ -178,6 +197,11 @@ class MainActivity : Activity() {
 
     private fun buildUi(): View {
         val root = FrameLayout(this).apply { background = auroraSky() }
+        orbView = AuroraOrbView(this)
+        root.addView(orbView, FrameLayout.LayoutParams(dp(186), dp(186)).apply {
+            gravity = Gravity.CENTER
+            bottomMargin = dp(8)
+        })
         ring = QuotaRingView(this)
         root.addView(ring, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -193,9 +217,9 @@ class MainActivity : Activity() {
         }
         root.addView(shell)
 
-        dotsText = label("●  ○  ○", 9f, MUTED, mono()).apply {
+        dotsText = label("●  ○  ○  ○", 9f, MUTED, mono()).apply {
             setPadding(dp(12), dp(4), dp(12), dp(6))
-            setOnClickListener { showPage((flipper.displayedChild + 1) % 3) }
+            setOnClickListener { showPage((flipper.displayedChild + 1) % flipper.childCount) }
         }
         shell.addView(dotsText)
 
@@ -205,12 +229,50 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
+        flipper.addView(buildOrbPage())
         flipper.addView(buildQuotaPage())
         flipper.addView(buildNextPage())
         flipper.addView(buildVitalPage())
         shell.addView(flipper)
 
         return root
+    }
+
+    // 第 0 页：极光光脑主面（纯净 3D 实时光球 + 底部状态胶囊，点击光球脉动并同步）
+    private fun buildOrbPage(): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val tapSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(150), dp(116))
+            setOnClickListener {
+                orbView.triggerPulse()
+                if (!busy && prefs.configured()) fetchQuota(force = true)
+            }
+        }
+        box.addView(tapSpacer)
+
+        val badge = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = pill(this@MainActivity, Color.argb(196, 252, 253, 255), HAIR, 1f)
+            setPadding(dp(14), dp(5), dp(14), dp(6))
+            setOnClickListener { showPage(1) }
+        }
+        orbPrimaryText = label("自由 — 分", 13.5f, INK, serifBold())
+        orbSubText = label("待命 · 点光脑刷新", 8.5f, MUTED, mono()).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, 0)
+        }
+        badge.addView(orbPrimaryText)
+        badge.addView(orbSubText)
+        box.addView(badge, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        return box
     }
 
     // 第 1 页：额度页（清晰大字 + 42dp 主触控按钮）
@@ -331,9 +393,29 @@ class MainActivity : Activity() {
             }
         }
         dotsText.text = when (index) {
-            0 -> "●  ○  ○"
-            1 -> "○  ●  ○"
-            else -> "○  ○  ●"
+            0 -> "●  ○  ○  ○"
+            1 -> "○  ●  ○  ○"
+            2 -> "○  ○  ●  ○"
+            else -> "○  ○  ○  ●"
+        }
+        val heroOrb = index == 0
+        val targetAlpha = if (heroOrb) 1f else 0.24f
+        val targetScale = if (heroOrb) 1f else 0.86f
+        val targetTy = if (heroOrb) 0f else dp(8).toFloat()
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            orbView.animate().cancel()
+            orbView.animate()
+                .alpha(targetAlpha)
+                .scaleX(targetScale)
+                .scaleY(targetScale)
+                .translationY(targetTy)
+                .setDuration(240L)
+                .start()
+        } else {
+            orbView.alpha = targetAlpha
+            orbView.scaleX = targetScale
+            orbView.scaleY = targetScale
+            orbView.translationY = targetTy
         }
     }
 
@@ -471,6 +553,9 @@ class MainActivity : Activity() {
         val dopamineScore = q.optInt("dopamineScore", -1)
         val relapseHazard = q.optInt("relapseHazard", -1)
         val relapseLevel = q.optString("relapseLevel", "")
+        cachedUltradianAlert = ultradianAlert
+        cachedRelapseCritical = relapseLevel == "critical"
+        updateOrbDisplay()
         if (relapseLevel == "critical") {
             list.add(0, WatchQuestItem(
                 kindLabel = "⚠ 心魔风险 $relapseHazard%",
@@ -533,6 +618,7 @@ class MainActivity : Activity() {
             }
             monthText.text = sess.title
             syncButton.text = "刷新状态"
+            updateOrbDisplay()
             return
         }
 
@@ -547,6 +633,31 @@ class MainActivity : Activity() {
             remainText.text = "—"
             monthText.text = "等待电脑同步"
             ring.setValues(0.0, 1.0, false)
+        }
+        updateOrbDisplay()
+    }
+
+    private fun updateOrbDisplay() {
+        if (!::orbView.isInitialized) return
+        val sess = activeSession
+        val mode = resolveWatchOrbMode(
+            syncing = busy,
+            alert = cachedRelapseCritical,
+            rest = cachedUltradianAlert,
+            focusing = sess != null,
+        )
+        orbView.setMode(mode)
+        if (sess != null) {
+            val now = System.currentTimeMillis()
+            val diffSec = ((sess.endAtMs - now + 999L) / 1000L).coerceAtLeast(0L)
+            orbPrimaryText.text = String.format(Locale.US, "专注 %02d:%02d", diffSec / 60L, diffSec % 60L)
+            orbSubText.text = sess.title.ifBlank { mode.label }
+        } else if (hasCachedQuota && cachedQuotaTotal > 0.0) {
+            orbPrimaryText.text = "自由 ${Math.round(cachedQuotaRemain)} 分"
+            orbSubText.text = "${mode.label} · 点光脑刷新"
+        } else {
+            orbPrimaryText.text = "StudyGuard"
+            orbSubText.text = "${mode.label} · 等待同步"
         }
     }
 
@@ -599,7 +710,7 @@ class MainActivity : Activity() {
     private fun updateFooter() {
         val network = networkLabel()
         if (!prefs.configured()) {
-            statusText.text = "$network · 未配置（滑到第2页点设置）"
+            statusText.text = "$network · 未配置（滑到第3页点设置）"
             return
         }
         val time = if (prefs.lastUploadAt > 0) {
@@ -641,11 +752,12 @@ class MainActivity : Activity() {
     private fun doSync(measureHr: Boolean, measureBp: Boolean) {
         if (busy) return
         if (!prefs.configured()) {
-            Toast.makeText(this, "请滑到第 2 页点“设置”填写 relay 和 token", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "请滑到第 3 页点“设置”填写 relay 和 token", Toast.LENGTH_LONG).show()
             startActivity(Intent(this, SettingsActivity::class.java))
             return
         }
         busy = true
+        updateOrbDisplay()
         syncButton.isEnabled = false
         measureButton.isEnabled = false
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -660,6 +772,7 @@ class MainActivity : Activity() {
                 syncButton.isEnabled = true
                 measureButton.isEnabled = true
                 refreshCache()
+                updateOrbDisplay()
                 statusText.text = result.msg.take(26)
                 Toast.makeText(this, result.msg, Toast.LENGTH_SHORT).show()
             }

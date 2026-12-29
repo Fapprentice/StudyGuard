@@ -270,3 +270,71 @@ test('watch: LAN ingestSnapshot updates state without cloud relay and rejects in
   assert.equal(st.latest.metricMeta.sleep.quality, 'ok');
   assert.equal(st.latest.metricMeta.sleep.stale, false);
 });
+
+test('watch plugin LAN routes enforce bearer token, reject invalid snapshots, and return full quota payload', async (t) => {
+  const { createWatchPlugin } = await import('./plugin-watch.mjs');
+  const now = Date.parse('2026-12-29T14:00:00Z');
+  const dir = makeWatchDir([]);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const watch = createWatchSync({
+    dataDir: dir,
+    getConfig: () => ({ watch: { enabled: true, device: 'watch-grasslte', relayBaseUrl: '' } }),
+    nowFn: () => now,
+  });
+  let pulsed = 0;
+  const plugin = createWatchPlugin({
+    watch,
+    watchDefault: { enabled: true, device: 'watch-grasslte' },
+    getCfg: () => ({ watch: { enabled: true, device: 'watch-grasslte' } }),
+    cfgPath: path.join(dir, 'config.json'),
+    dataDir: dir,
+    tokenOk: (req, tok) => req.headers.authorization === `Bearer ${tok}`,
+    getAgentToken: () => 'lan-secret-token',
+    getLanQuotaPayload: () => ({ monthKey: '2026-12', remainMin: 120, totalMin: 150, usedMin: 30, nextQuestTitle: '真实场景验证' }),
+    emitSystemPulse: () => { pulsed++; },
+    writeFileAtomic: () => {},
+    log: () => {},
+  });
+
+  const call = async (url, method, headers = {}, body = {}) => {
+    let status = 0;
+    let payload = null;
+    const handled = await plugin.handleRoute(
+      { method, headers },
+      { writeHead(code) { status = code; }, end(text) { payload = JSON.parse(text); } },
+      { url, port: 39100, cors: {}, originOk: () => false, readBody: async () => body },
+    );
+    return { handled, status, payload };
+  };
+
+  assert.equal(plugin.matchesRoute('/api/mobile/watch-sync', 'POST'), true);
+  assert.equal(plugin.matchesRoute('/api/mobile/jitai-policy', 'GET'), true);
+
+  // Missing or wrong bearer token rejected with 403
+  assert.equal((await call('/api/mobile/watch-sync', 'POST', {}, {})).status, 403);
+  assert.equal((await call('/api/mobile/jitai-policy', 'GET', { authorization: 'Bearer wrong' })).status, 403);
+
+  // Invalid snapshot rejected with 400
+  const bad = await call('/api/mobile/watch-sync', 'POST', { authorization: 'Bearer lan-secret-token' }, { capturedAt: 'bad' });
+  assert.equal(bad.status, 400);
+
+  // Valid LAN snapshot accepted with 200 and updates watch status
+  const measuredMs = Date.parse('2026-12-29T13:55:00Z');
+  const okSync = await call('/api/mobile/watch-sync', 'POST', { authorization: 'Bearer lan-secret-token' }, {
+    batchId: 'lan-http-1',
+    device: 'watch-grasslte',
+    capturedAt: '2026-12-29T13:58:00Z',
+    metrics: { hr: 67, spo2: 100, stress: 30, sleep: { hours: 7.2, score: 80 } },
+    metricTimes: { hr: measuredMs, spo2: measuredMs, stress: measuredMs, sleep: measuredMs },
+  });
+  assert.equal(okSync.status, 200);
+  assert.equal(okSync.payload.ok, true);
+  assert.equal(pulsed, 1);
+  assert.equal(watch.status().latest.metrics.hr, 67);
+
+  // LAN quota pull returns full payload
+  const okQuota = await call('/api/mobile/jitai-policy', 'GET', { authorization: 'Bearer lan-secret-token' });
+  assert.equal(okQuota.status, 200);
+  assert.equal(okQuota.payload.remainMin, 120);
+  assert.equal(okQuota.payload.nextQuestTitle, '真实场景验证');
+});

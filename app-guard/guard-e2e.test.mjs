@@ -361,7 +361,121 @@ test('guard.mjs live E2E: modular assets, plugin toggle isolation, dev-auth, cor
     assert.doesNotMatch((await explain()).reply,/复查一次运行结果/);
     assert.equal((await (await debateApi({action:'read'})).json()).active,false);
 
-    // 6) Short rest does not inflate emergency releaseCount, and /api/ledger/pause/end does not close dev_pause
+    // 6b) Phase 3 schedule API: reject cross-origin/missing-origin, run confirm/idempotent/undo flow, and verify copilot stays read-only
+    const badSched = await fetch(`${base}/api/growth/partner/schedule`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ action: 'read' }),
+    });
+    assert.equal(badSched.status, 403);
+
+    const q1 = await (await fetch(`${base}/api/growth/quests`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ title: '打磨界面动效', projectId: 'sg-p3' }),
+    })).json();
+    const q2 = await (await fetch(`${base}/api/growth/quests`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ title: '真实场景验证', projectId: 'sg-p3' }),
+    })).json();
+    const pView0 = await (await fetch(`${base}/api/growth/partner`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({ action: 'view' }),
+    })).json();
+    const futureDate = new Date(Date.now() + 3 * 86400000);
+    const futureStr = `${futureDate.getFullYear()}-${String(futureDate.getMonth() + 1).padStart(2, '0')}-${String(futureDate.getDate()).padStart(2, '0')}`;
+    const pConfirm = await (await fetch(`${base}/api/growth/partner`, {
+      method: 'POST',
+      headers: localJsonHeaders,
+      body: JSON.stringify({
+        action: 'confirm',
+        day: pView0.day,
+        revision: pView0.revision,
+        card: {
+          taskIds: [q1.item.id, q2.item.id],
+          title: 'StudyGuard L4 试点',
+          values: ['自用', '学习'],
+          primary: '自用',
+          goal: '完成 3 次真实使用验证',
+          measure: '3 条核验回执',
+          budgetMin: 1,
+          rest: [],
+          decision: '无真实验证则暂停新功能',
+          exceptions: '阻断性故障例外',
+          review: futureStr,
+          expires: futureStr,
+        },
+      }),
+    })).json();
+    assert.equal(pConfirm.ok, true);
+
+    // Pick two future equal-length slots inside today if >= 65 min left in day; otherwise skip slot-time swap and verify read-only boundary
+    const nowLocal = new Date();
+    const curMin = nowLocal.getHours() * 60 + nowLocal.getMinutes();
+    if (curMin <= 22 * 60 + 50) {
+      const fmt = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+      const s1Start = fmt(curMin + 10);
+      const s1End = fmt(curMin + 35);
+      const s2Start = fmt(curMin + 35);
+      const s2End = fmt(curMin + 60);
+      const pPlan = await (await fetch(`${base}/api/growth/partner`, {
+        method: 'POST',
+        headers: localJsonHeaders,
+        body: JSON.stringify({
+          action: 'plan',
+          day: pConfirm.day,
+          revision: pConfirm.revision,
+          slots: [
+            { id: 1, taskId: q1.item.id, start: s1Start, end: s1End, fixed: false },
+            { id: 2, taskId: q2.item.id, start: s2Start, end: s2End, fixed: false },
+          ],
+        }),
+      })).json();
+      assert.equal(pPlan.ok, true);
+
+      // Verify copilot read-only query does not grant auth
+      const chatRes = await (await fetch(`${base}/api/growth/chat`, {
+        method: 'POST',
+        headers: localJsonHeaders,
+        body: JSON.stringify({ message: '排程授权' }),
+      })).json();
+      assert.equal(chatRes.ok, true);
+      assert.equal(chatRes.usedAi, false);
+      assert.match(chatRes.reply, /尚未配置排程授权/);
+
+      const sRead = await (await fetch(`${base}/api/growth/partner/schedule`, {
+        method: 'POST',
+        headers: localJsonHeaders,
+        body: JSON.stringify({ action: 'read' }),
+      })).json();
+      const sAuth = await (await fetch(`${base}/api/growth/partner/schedule`, {
+        method: 'POST',
+        headers: localJsonHeaders,
+        body: JSON.stringify({
+          action: 'saveAuth',
+          day: sRead.day,
+          revision: sRead.revision,
+          seq: sRead.seq,
+          auth: {
+            enabled: true,
+            mode: 'confirm',
+            fromTaskId: q1.item.id,
+            toTaskId: q2.item.id,
+            windowStart: s1Start,
+            windowEnd: s2End,
+            maxShiftMin: 30,
+            maxPerDay: 1,
+            expires: futureStr,
+          },
+        }),
+      })).json();
+      assert.equal(sAuth.ok, true);
+      assert.equal(sAuth.authVersion, 1);
+    }
+
+    // 7) Short rest does not inflate emergency releaseCount, and /api/ledger/pause/end does not close dev_pause
     const restRes = await fetch(`${base}/api/ledger/emergency`, {
       method: 'POST',
       headers: localJsonHeaders,

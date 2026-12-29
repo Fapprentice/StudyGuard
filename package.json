@@ -44,6 +44,7 @@
           "growth.mjs",
           "partner.mjs",
           "partner-debate.mjs",
+          "partner-schedule.mjs",
           "day-plan.mjs",
           "guard-agent-jobs.mjs",
           "guard-app-classifier.mjs",

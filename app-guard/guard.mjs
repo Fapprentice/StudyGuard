@@ -473,7 +473,7 @@ function activityBuildId() {
   const hash = createHash('sha256');
   for (const name of ['guard.mjs','guard-autopilot-loop.mjs','guard-page-engine.mjs','daily-activity.mjs','validtime.mjs','guard-app-classifier.mjs','causal-insights.mjs',
     'routes-ai.mjs','routes-system.mjs','routes-integration.mjs','sensor-bus.mjs','local-ai.mjs','local-ai-runtime.mjs',
-    'partner.mjs','partner-debate.mjs','day-plan.mjs','growth.mjs','quota2.mjs','routes-growth.mjs','routes-copilot.mjs',
+    'partner.mjs','partner-debate.mjs','partner-schedule.mjs','day-plan.mjs','growth.mjs','quota2.mjs','routes-growth.mjs','routes-copilot.mjs',
     'host3.html','ui-modules/host3-app.js','ui-modules/partner.js','ui-modules/hud-app.js']) hash.update(readFileSync(path.join(DIR, name)));
   return hash.digest('hex').slice(0, 12);
 }
@@ -545,6 +545,27 @@ function buildExtraQuotaPayload() {
     log('WATCH-EXTRA-ERR', '', e && e.message ? e.message : String(e));
     return {};
   }
+}
+
+function buildLanWatchQuotaPayload() {
+  const q = QUOTA2.summary();
+  const extra = buildExtraQuotaPayload();
+  const active = extra.activeSession && extra.activeSession.title ? extra.activeSession : null;
+  return {
+    monthKey: q.monthKey,
+    baseMin: q.baseMin,
+    carryMin: q.carryMin,
+    earnedMin: q.earnedMin,
+    bonusMin: q.bonusMin,
+    penaltyMin: q.penaltyMin,
+    usedMin: q.usedMin,
+    totalMin: q.totalMin,
+    remainMin: q.remainMin,
+    ...extra,
+    pcFocusActive: Boolean(active),
+    pcFocusTitle: active ? active.title : '',
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 function publishWatchQuota() {
@@ -665,6 +686,10 @@ PLUGIN_KERNEL.register(createWatchPlugin({
   secretStore: SECRET_STORE,
   sensorBus: SENSOR_BUS,
   health: HEALTH,
+  tokenOk,
+  getAgentToken: () => AGENT.lanToken,
+  getLanQuotaPayload: buildLanWatchQuotaPayload,
+  emitSystemPulse,
   writeFileAtomic,
   log,
 }));
@@ -689,9 +714,13 @@ function debateAllowed(quests) {
   return !ctx.quiet && !ctx.paused && !ctx.focused && GROWTH.getProfile().rules.autopilot === true;
 }
 function scanDebate() {
-  if (!STATE_DB.getJson('partner:debate')?.enabled) return;
+  const hasDebate = Boolean(STATE_DB.getJson('partner:debate')?.enabled);
+  const hasSchedule = Boolean(STATE_DB.getJson('partner:schedule')?.auth?.enabled);
+  if (!hasDebate && !hasSchedule) return;
   const quests = GROWTH.loadQuests();
-  if (PARTNER.debate.scan(quests,debateAllowed(quests))) emitSystemPulse('debate_changed','');
+  const allowed = debateAllowed(quests);
+  if (hasDebate && PARTNER.debate.scan(quests, allowed)) emitSystemPulse('debate_changed', '');
+  if (hasSchedule && PARTNER.schedule.scan(quests, allowed)) emitSystemPulse('schedule_changed', '');
 }
 const AUTOPILOT_LOOP = createAutopilotLoop({
   scanDebate,
@@ -3391,9 +3420,10 @@ function startUi(port) {
     const remoteIp = String((req.socket && req.socket.remoteAddress) || '');
     const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
     if (!isLoopback) {
-      const allowedLan = (url === '/api/devices/ingest' || url === '/api/ai/vision-note' || url === '/api/ai/icebreaker')
-        && req.method === 'POST'
-        && tokenOk(req, AGENT.lanToken);
+      const allowedLan = (
+        ((url === '/api/devices/ingest' || url === '/api/ai/vision-note' || url === '/api/ai/icebreaker' || url === '/api/mobile/watch-sync') && req.method === 'POST')
+        || (url === '/api/mobile/jitai-policy' && req.method === 'GET')
+      ) && tokenOk(req, AGENT.lanToken);
       if (!allowedLan) {
         res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
         return res.end(JSON.stringify({ ok: false, error: 'lan_forbidden' }));
@@ -3410,7 +3440,9 @@ function startUi(port) {
     const isDeviceIngestWithToken = (
       url === '/api/devices/ingest' ||
       url === '/api/ai/vision-note' ||
-      url === '/api/ai/icebreaker'
+      url === '/api/ai/icebreaker' ||
+      url === '/api/mobile/watch-sync' ||
+      url === '/api/mobile/jitai-policy'
     ) && tokenOk(req, AGENT.lanToken);
     const isMutating = req.method !== 'GET' && req.method !== 'HEAD';
     const isSensitiveGet = req.method === 'GET' && SENSITIVE_GET_PREFIXES.some((p) => url === p || url.startsWith(p + '/'));
